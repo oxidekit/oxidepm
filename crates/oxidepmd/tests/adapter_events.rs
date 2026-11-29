@@ -390,6 +390,7 @@ fn seqs(queue: &oxidepmd::adapters::events::ServiceQueue) -> Vec<(u64, Option<u6
         let seq = match taken.payload {
             oxidepmd::adapters::events::Payload::Lifecycle(ev) => ev.seq,
             oxidepmd::adapters::events::Payload::Adapter(ev) => ev.seq,
+            oxidepmd::adapters::events::Payload::Approval(ev) => ev.seq,
         };
         out.push((seq, taken.dropped_before));
         queue.finished();
