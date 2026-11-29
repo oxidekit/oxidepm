@@ -449,6 +449,45 @@ fn reap_lists_survivors_of_a_finished_build() {
 }
 
 #[test]
+fn automatic_cleanup_reaps_survivors_of_a_cancelled_build() {
+    let rig = runtime_rig(
+        |work| {
+            let body = "set -m; sleep 15 </dev/null >/dev/null 2>&1 & echo $! > build.pid; wait";
+            script(
+                json!([step("build", json!(["bash", "-c", body]), 10)]),
+                sleep_plan(work, "15"),
+            )
+        },
+        &["bash", "sleep"],
+        &[],
+        &[],
+    );
+    let pid_file = rig.work.join("build.pid");
+    std::thread::scope(|scope| {
+        let start = scope.spawn(|| {
+            rig.start(
+                "build-worker",
+                json!({"reap_on_exit": true, "kill_timeout_ms": 100}),
+            )
+        });
+        let mut pid = None::<u32>;
+        assert!(wait_for(6, || {
+            pid = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok());
+            pid.is_some_and(|pid| cmdline_of(pid).starts_with("sleep 15"))
+        }));
+        assert_eq!(rig.stop("build-worker")["type"], "stopped");
+        let cancelled = start.join().unwrap();
+        assert_eq!(code_of(&cancelled), "E_CANCELLED", "{cancelled}");
+        assert!(wait_for(4, || {
+            cmdline_of(pid.unwrap()).is_empty()
+                && rig.audit_text().contains("\"op\":\"reap_on_exit\"")
+        }));
+    });
+}
+
+#[test]
 fn node_app_runs_through_the_runtime_adapter() {
     let m = marker();
     let rig = runtime_rig(

@@ -1657,6 +1657,11 @@ mod tests {
         });
         r.end_user = Some("e".repeat(500));
         r.text = Some("t".repeat(2000));
+        r.reap = Some(ReapAudit {
+            method: "pgid/session scan".into(),
+            pids: vec![123],
+            list: false,
+        });
         r.hold = Some(HoldAudit {
             reason_sha256: Some("a".repeat(64)),
             expires: Some(now_ts()),

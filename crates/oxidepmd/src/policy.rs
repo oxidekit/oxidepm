@@ -188,7 +188,7 @@ pub fn classify(request: &Request, reveal: bool) -> Classified {
         Request::Logs { .. } => (Tier::Safe, "logs", false, false),
         Request::DaemonStatus => (Tier::Safe, "daemon_status", false, false),
         Request::Stop { .. } => (Tier::Caution, "stop", true, false),
-        Request::Reap { list: true, .. } => (Tier::Safe, "reap --list", false, false),
+        Request::Reap { list: true, .. } => (Tier::Safe, "reap", false, false),
         Request::Reap { .. } => (Tier::Caution, "reap", true, false),
         Request::Restart { .. } => (Tier::Caution, "restart", true, false),
         Request::SetHold { .. } | Request::ClearHold { .. } => {
@@ -833,7 +833,7 @@ mod tests {
         let mut names: Vec<&str> = all.iter().map(|(r, ..)| r.name()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 22, "one entry per request: {names:?}");
+        assert_eq!(names.len(), 23, "one entry per request: {names:?}");
         for (request, tier, mutates) in &all {
             let c = classify(request, false);
             assert_eq!((c.tier, c.mutates), (*tier, *mutates), "{}", request.name());

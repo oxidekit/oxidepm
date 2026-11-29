@@ -11,9 +11,8 @@ use oxidepm_ipc::protocol::ReapJob;
 use oxidepm_runtime::spawn::JobWatch;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -50,40 +49,72 @@ impl Stat {
 struct Process {
     pid: u32,
     start: u64,
-    dir: File,
+    fd: OwnedFd,
 }
 
 impl Process {
     fn open(pid: u32) -> Option<(Self, Stat)> {
-        let dir = File::open(format!("/proc/{pid}")).ok()?;
-        let stat = Self::read_stat(&dir)?;
+        let raw_pid = i32::try_from(pid).ok()?;
+        // SAFETY: pidfd_open takes a PID and flags, and returns a new close-on-exec fd.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, 0u32) };
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: the successful syscall returned ownership of this descriptor.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+        let stat = Self::read_stat(pid)?;
+        if !Self::fd_matches(&fd, pid) {
+            return None;
+        }
         Some((
             Self {
                 pid,
                 start: stat.start,
-                dir,
+                fd,
             },
             stat,
         ))
     }
 
-    fn read_stat(dir: &File) -> Option<Stat> {
-        let bytes = std::fs::read(format!("/proc/self/fd/{}/stat", dir.as_raw_fd())).ok()?;
+    fn read_stat(pid: u32) -> Option<Stat> {
+        let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
         Stat::parse(&bytes)
     }
 
+    // fdinfo reports -1 after the pinned process is reaped. Checking it after the numeric
+    // /proc read proves that the PID could not have been recycled before that read.
+    fn fd_matches(fd: &OwnedFd, pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))
+            .ok()
+            .and_then(|info| {
+                info.lines()
+                    .find_map(|line| line.strip_prefix("Pid:"))?
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+            == Some(pid)
+    }
+
     fn stat(&self) -> Option<Stat> {
-        Self::read_stat(&self.dir).filter(|stat| stat.start == self.start)
+        let stat = Self::read_stat(self.pid)?;
+        (stat.start == self.start && Self::fd_matches(&self.fd, self.pid)).then_some(stat)
     }
 
     fn live(&self) -> bool {
-        self.stat().is_some_and(|stat| !stat.zombie)
+        let mut poll = libc::pollfd {
+            fd: self.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll can write to the one initialized pollfd and the timeout is zero.
+        // Keep the process under observation if poll is interrupted.
+        (unsafe { libc::poll(&mut poll, 1, 0) }) <= 0
     }
 
     fn owned(&self) -> Option<()> {
         let uid = geteuid().as_raw();
-        let status =
-            std::fs::read(format!("/proc/self/fd/{}/status", self.dir.as_raw_fd())).ok()?;
+        let status = std::fs::read(format!("/proc/{}/status", self.pid)).ok()?;
         let uids = status
             .split(|&byte| byte == b'\n')
             .find_map(|line| line.strip_prefix(b"Uid:"))?;
@@ -114,12 +145,12 @@ impl Process {
         if self.eligible().is_none() {
             return Ok(false);
         }
-        // SAFETY: Linux accepts the open /proc/PID directory as a process descriptor. It
-        // refers to the original task even if it exits between this check and the syscall.
+        // SAFETY: the owned pidfd still refers to the original task if it exits between
+        // the checks and the syscall. Linux will not deliver the signal to a recycled PID.
         let result = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
-                self.dir.as_raw_fd(),
+                self.fd.as_raw_fd(),
                 signal as libc::c_int,
                 std::ptr::null::<libc::siginfo_t>(),
                 0u32,
@@ -276,10 +307,10 @@ struct Targets {
 impl Targets {
     async fn end(mut self) -> ReapJob {
         self.send(Signal::SIGTERM);
-        self.wait(self.grace).await;
-        if self.processes.iter().any(|process| process.live()) {
+        wait_for_exit(self.grace, || self.any_live()).await;
+        if self.any_live() {
             self.send(Signal::SIGKILL);
-            self.wait(KILL_WAIT).await;
+            wait_for_exit(KILL_WAIT, || self.any_live()).await;
         }
         self.entry.remaining = self
             .processes
@@ -301,15 +332,19 @@ impl Targets {
         }
     }
 
-    async fn wait(&self, grace: Duration) {
-        let until = tokio::time::Instant::now() + grace;
-        while self.processes.iter().any(|process| process.live()) {
-            let now = tokio::time::Instant::now();
-            if now >= until {
-                break;
-            }
-            tokio::time::sleep_until(until.min(now + SCAN_INTERVAL)).await;
+    fn any_live(&self) -> bool {
+        self.processes.iter().any(|process| process.live())
+    }
+}
+
+async fn wait_for_exit(grace: Duration, live: impl Fn() -> bool) {
+    let until = tokio::time::Instant::now() + grace;
+    while live() {
+        let now = tokio::time::Instant::now();
+        if now >= until {
+            break;
         }
+        tokio::time::sleep_until(until.min(now + SCAN_INTERVAL)).await;
     }
 }
 
@@ -451,6 +486,14 @@ impl Reaper {
     }
 
     async fn automatic(&self, key: u64) {
+        let leader = self
+            .jobs
+            .lock()
+            .get(&key)
+            .map(|job| Arc::clone(&job.leader));
+        let Some(leader) = leader else { return };
+        // A cancelled build's child handle can drop before the killed leader leaves /proc.
+        wait_for_exit(KILL_WAIT, || leader.live()).await;
         let _actions = self.actions.lock().await;
         let targets = self.collect(|job, _| job == key);
         if targets.is_empty() {
