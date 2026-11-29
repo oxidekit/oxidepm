@@ -180,6 +180,55 @@ fn code_of(response: &Value) -> &str {
     response["code"].as_str().unwrap_or("")
 }
 
+#[tokio::test]
+async fn status_snapshot_and_pull_logs_are_available_to_an_ordinary_read_grant() {
+    let rig = Rig::new("observer", grant(HostLevel::Read, HostScope::OptedIn)).await;
+    let mut app = rig.h.cmd(
+        "readable",
+        &format!("printf '%s\\n' \"$TOKEN\"; exec sleep {}", rig.h.marker()),
+    );
+    app.env.insert("TOKEN".into(), "configured-token".into());
+    let id = rig.h.start(app).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let row = loop {
+        let reply = rig.ask(json!({"type": "status_snapshot"})).await;
+        assert_eq!(reply["type"], "status_snapshot", "{reply}");
+        let row = &reply["apps"][0];
+        if row["tree"]["process_count"] == 1 && row["seconds_since_output"].is_u64() {
+            break row.clone();
+        }
+        assert!(Instant::now() < deadline, "{reply}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(row["id"], id);
+    assert_eq!(row["name"], "readable");
+    assert!(row["tree"]["cpu_percent"].as_f64().unwrap() >= 0.0);
+    assert!(row["tree"]["memory_bytes"].as_u64().unwrap() > 0);
+
+    let file = rig.h.paths.log_path("readable", "out");
+    assert!(wait_until(5, || file.metadata().is_ok_and(|m| m.len() > 0)).await);
+    let pulled = rig
+        .ask(json!({
+            "type": "logs", "selector": by_name("readable"), "lines": 10,
+            "follow": false, "stdout": true, "stderr": false
+        }))
+        .await;
+    assert_eq!(pulled["type"], "log_lines", "{pulled}");
+    let text = pulled.to_string();
+    assert!(
+        text.contains("<redacted>") && !text.contains("configured-token"),
+        "{text}"
+    );
+
+    rig.h.stop("readable").await.unwrap();
+    let stopped = rig.ask(json!({"type": "status_snapshot"})).await;
+    assert_eq!(stopped["apps"][0]["tree"]["process_count"], 0);
+    assert_eq!(
+        stopped["apps"][0].get("seconds_since_output"),
+        Some(&Value::Null)
+    );
+}
+
 // ---- 27a: the grant ----------------------------------------------------------------------------
 
 #[tokio::test]
