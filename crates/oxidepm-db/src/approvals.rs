@@ -114,22 +114,40 @@ impl ApprovalsRepository {
         previous: ApprovalState,
         still_live: impl FnOnce() -> bool + Send,
     ) -> Result<()> {
+        use ApprovalState::{Approved, Cancelled, Consumed, Denied, Expired, Pending};
+
+        let mut update: QueryBuilder<Sqlite> = QueryBuilder::new("UPDATE approvals SET state = ");
+        update.push_bind(row.state.as_str());
+        match (previous, row.state) {
+            (Pending, Approved | Denied) if row.decider.is_some() && row.decided_at.is_some() => {
+                update
+                    .push(", decider = ")
+                    .push_bind(&row.decider)
+                    .push(", decided_at = ")
+                    .push_bind(row.decided_at.map(stamp))
+                    .push(", decision_note = ")
+                    .push_bind(&row.decision_note);
+            }
+            (Approved, Consumed) if row.consumed_at.is_some() => {
+                update
+                    .push(", consumed_at = ")
+                    .push_bind(row.consumed_at.map(stamp));
+            }
+            (Pending, Cancelled | Expired) | (Approved, Expired) => {}
+            _ => {
+                return Err(Error::ApprovalConflict(
+                    "invalid approval transition".into(),
+                ))
+            }
+        }
+        update
+            .push(" WHERE id = ")
+            .push_bind(&row.id)
+            .push(" AND state = ")
+            .push_bind(previous.as_str());
+
         let mut tx = self.pool.begin().await.map_err(db_error)?;
-        let updated = sqlx::query(
-            "UPDATE approvals
-             SET state = ?, decider = ?, decided_at = ?, decision_note = ?, consumed_at = ?
-             WHERE id = ? AND state = ?",
-        )
-        .bind(row.state.as_str())
-        .bind(&row.decider)
-        .bind(row.decided_at.map(stamp))
-        .bind(&row.decision_note)
-        .bind(row.consumed_at.map(stamp))
-        .bind(&row.id)
-        .bind(previous.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(db_error)?;
+        let updated = update.build().execute(&mut *tx).await.map_err(db_error)?;
         if updated.rows_affected() == 0 {
             return Err(Error::ApprovalConflict("the approval state changed".into()));
         }
