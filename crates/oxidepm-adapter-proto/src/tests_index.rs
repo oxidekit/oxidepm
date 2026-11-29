@@ -407,6 +407,14 @@ fn index_offer_respects_daemon_and_protocol() {
     v["adapters"][0]["releases"] = json!([release("0.1.0"), newer, proto2]);
     let i = parse_index(&v).unwrap();
     assert_eq!(versions(&i, TARGET), ["0.1.0"]);
+    let previous = "0.5.0-rc.2".parse().unwrap();
+    assert_eq!(
+        i.latest_offer("notifier", TARGET, &previous, &[1])
+            .unwrap()
+            .release
+            .version,
+        "0.1.0"
+    );
     assert_eq!(
         i.offered(
             "notifier",

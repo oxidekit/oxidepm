@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::manifest::{Manifest, Rule, FIXED_RESERVED_NAMES};
+use crate::manifest::{Manifest, Rule, ValidateCtx, FIXED_RESERVED_NAMES};
 use crate::testutil::*;
 
 #[test]
@@ -9,6 +9,40 @@ fn manifest_valid_examples_pass() {
     assert_eq!(m.name, "runtime-demo");
     assert_eq!(m.permissions.memory_mb, 64);
     validate(&service_manifest()).unwrap();
+}
+
+#[test]
+fn live_logs_require_a_service_and_a_compatible_daemon() {
+    let previous = ValidateCtx::new("0.5.0-rc.2".parse().unwrap());
+    let next = ValidateCtx::new("0.5.0".parse().unwrap());
+    let mut service = service_manifest();
+    service["permissions"]["events"] = json!(["lifecycle", "log"]);
+    for min in ["0.4.0", "0.5.0-rc.2", "0.5.0-rc.2+other"] {
+        service["min_daemon"] = json!(min);
+        assert_eq!(
+            validate_with(&service, &next).unwrap_err().rule,
+            Rule::MinDaemon
+        );
+    }
+    service["min_daemon"] = json!("0.5.0");
+    assert_eq!(
+        validate_with(&service, &previous).unwrap_err().rule,
+        Rule::MinDaemon
+    );
+    validate_with(&service, &next).unwrap();
+
+    let mut tool = base_manifest();
+    tool["min_daemon"] = service["min_daemon"].clone();
+    tool["permissions"]["events"] = json!(["log"]);
+    assert_eq!(
+        validate_with(&tool, &next).unwrap_err().rule,
+        Rule::KindMismatch
+    );
+    service["permissions"]["events"] = json!(["unknown"]);
+    assert_eq!(
+        validate_with(&service, &next).unwrap_err().rule,
+        Rule::Permissions
+    );
 }
 
 #[test]

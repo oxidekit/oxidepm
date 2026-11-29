@@ -13,8 +13,9 @@ pub const DEFAULT_MEMORY_MB: u32 = 128;
 pub const MAX_MEMORY_MB: u32 = 512;
 pub const DEFAULT_HOST_IN_FLIGHT: u32 = 32;
 pub const MAX_HOST_IN_FLIGHT: u32 = 128;
+pub(crate) const LOG_EVENT_FAMILY: &str = "log";
 /// The only event families of protocol 1.
-pub const EVENT_FAMILIES: &[&str] = &["lifecycle", "adapter", "approval"];
+pub const EVENT_FAMILIES: &[&str] = &["lifecycle", "adapter", "approval", LOG_EVENT_FAMILY];
 
 /// How much of the daemon's API an adapter may use through `host.request`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -278,12 +279,18 @@ impl Permissions {
     pub fn is_pure_class(&self) -> bool {
         self.host.level == HostLevel::Read
             && !self.host.admission
+            && !self.requests_live_logs()
             && self.network.mode == NetworkMode::None
             && self.spawn.mode == SpawnMode::None
             && self.env_pass.is_empty()
             && self.connect_env_socket.is_empty()
             && self.fs.read.iter().all(|p| Self::automatic_read_path(p))
             && self.fs.write.iter().all(|p| p == "$STATE")
+    }
+
+    /// Whether the adapter requests live output from apps that opt in.
+    pub fn requests_live_logs(&self) -> bool {
+        self.events.iter().any(|event| event == LOG_EVENT_FAMILY)
     }
 
     /// Broad permissions to highlight when showing what an adapter requests.
@@ -313,6 +320,9 @@ impl Permissions {
         }
         if self.host.admission {
             out.push("host.admission = true".to_string());
+        }
+        if self.requests_live_logs() {
+            out.push("events.log = live app logs from opted-in apps".to_string());
         }
         match self.host.level {
             HostLevel::Read => {}

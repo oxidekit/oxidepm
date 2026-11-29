@@ -147,3 +147,51 @@ fn admission_preserves_legacy_grants_and_fingerprints() {
         .any(|g| g.field == "host.admission"));
     assert!(!admission.permissions.is_pure_class());
 }
+
+#[test]
+fn live_logs_grow_permissions_and_require_explicit_consent() {
+    use oxidepm_adapter_proto::Manifest;
+
+    let mut value = serde_json::json!({
+        "schema": 1, "name": "notifier", "kind": "service", "version": "0.1.0",
+        "summary": "Send notifications", "protocol": [1], "exec": "notifier", "min_daemon": "0.4.0",
+        "permissions": {"host": {"level": "read", "scope": "opted-in"}}
+    });
+    let old: Manifest = serde_json::from_value(value.clone()).unwrap();
+    let hash = "a".repeat(64);
+    assert_eq!(old.fingerprint(&hash), "6c250bd853c11744");
+    assert!(old.permissions.is_pure_class());
+
+    value["permissions"]["events"] = serde_json::json!(["log"]);
+    let new: Manifest = serde_json::from_value(value).unwrap();
+    assert!(!new.permissions.is_pure_class());
+    assert!(new
+        .permissions
+        .broad_items()
+        .iter()
+        .any(|item| item.contains("live app logs")));
+    assert!(new
+        .grows_over(&old)
+        .iter()
+        .any(|item| item.field == "events"));
+    assert_ne!(new.fingerprint(&hash), old.fingerprint(&hash));
+}
+
+#[test]
+fn live_log_batch_uses_protocol_one_wire_values() {
+    let data = serde_json::json!({
+        "lines": [{
+            "stream": "stderr",
+            "seq": 17,
+            "ts": "2026-01-16T12:00:00.001Z",
+            "level": "warn",
+            "line": "[WARN] missing cache entry",
+            "untrusted": true
+        }]
+    });
+    let batch: LogBatchData = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!(batch.lines[0].stream, LogStream::Stderr);
+    assert_eq!(batch.lines[0].level, LogLevel::Warn);
+    assert_eq!(serde_json::to_value(batch).unwrap(), data);
+    assert_eq!(oxidepm_adapter_proto::SUPPORTED_PROTOCOLS, &[1]);
+}
