@@ -1,0 +1,3 @@
+NAME    KIND     VERSION    STATE            TRUST
+ui-tui  tool     0.4.0      disabled         signed test-key
+        Restart to apply changes
