@@ -40,6 +40,21 @@ pub struct PeerCred {
 pub struct AdapterGrant {
     pub level: HostLevel,
     pub scope: HostScope,
+    pub admission: bool,
+}
+
+impl AdapterGrant {
+    pub fn can_write(self) -> bool {
+        self.level > HostLevel::Read || self.admission
+    }
+
+    pub fn read_only(self) -> Self {
+        Self {
+            level: HostLevel::Read,
+            admission: false,
+            ..self
+        }
+    }
 }
 
 /// Who a main-socket peer turned out to be, when an adapter process was alive at accept time.
@@ -1005,7 +1020,11 @@ mod tests {
     // ---- adapters: the grant ---------------------------------------------------------
 
     fn grant(level: HostLevel, scope: HostScope) -> AdapterGrant {
-        AdapterGrant { level, scope }
+        AdapterGrant {
+            level,
+            scope,
+            admission: false,
+        }
     }
 
     fn adapter(name: &str) -> ActorId {

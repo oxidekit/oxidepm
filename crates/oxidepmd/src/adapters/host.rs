@@ -447,6 +447,7 @@ impl AdapterHost {
                 None
             }
         };
+        let admission = grant_permissions.as_ref().is_some_and(|p| p.host.admission);
         let permissions =
             grant_permissions.or_else(|| manifest.as_ref().map(|m| m.permissions.clone()));
         let (level, scope, env_pass) = match &permissions {
@@ -514,6 +515,7 @@ impl AdapterHost {
                 memory_mb,
             },
             grant: Grant { level, scope },
+            admission,
             slot,
             ai_driven: manifest.as_ref().is_some_and(|m| m.ai_driven),
             verbs: manifest
@@ -544,7 +546,11 @@ impl AdapterHost {
             host_in_flight_for(requested, &entry_cfg.conn.limits);
         let host_api = HostApi::new(
             &row.name,
-            AdapterGrant { level, scope },
+            AdapterGrant {
+                level,
+                scope,
+                admission,
+            },
             Arc::clone(&self.link),
             audit.clone(),
         );

@@ -195,6 +195,7 @@ mod tests {
     fn perms() -> Permissions {
         Permissions {
             host: HostPerm {
+                admission: false,
                 level: HostLevel::Read,
                 scope: HostScope::All,
                 max_in_flight: None,

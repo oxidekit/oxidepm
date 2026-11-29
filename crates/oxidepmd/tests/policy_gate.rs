@@ -172,6 +172,7 @@ async fn broken_stored_apps_preserve_protection() {
     let adapter = ReqCtx::for_adapter(
         "deployer",
         AdapterGrant {
+            admission: false,
             level: HostLevel::Admin,
             scope: HostScope::All,
         },

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oxidepm_adapter_proto::messages::{ActorView, InvokeParams, InvokeResult};
-use oxidepm_adapter_proto::{HostLevel, Verb, VerbMode, VerbTier};
+use oxidepm_adapter_proto::{Verb, VerbMode, VerbTier};
 use oxidepm_core::runtime_hints::VERB_ADAPTER;
 use oxidepm_core::{Error, Result};
 use oxidepm_ipc::{VerbTable, VerbTableEntry};
@@ -35,8 +35,7 @@ pub struct ResolvedVerb {
     pub adapter: String,
     pub entry: Arc<AdapterEntry>,
     pub verb: Verb,
-    /// The host level the user granted the adapter.
-    pub level: HostLevel,
+    pub grant: crate::policy::AdapterGrant,
     /// The manifest marks the adapter `ai_driven`.
     pub ai_driven: bool,
 }
@@ -177,13 +176,13 @@ impl AdapterHost {
         }
         let names: Vec<String> = enabled.iter().map(|(a, ..)| a.clone()).collect();
         let (adapter, entry, verb) = enabled.swap_remove(choose(name, &names, &disabled)?);
-        let level = entry.grant().level;
+        let grant = entry.grant();
         let ai_driven = entry.ai_driven();
         Ok(ResolvedVerb {
             adapter,
             entry,
             verb,
-            level,
+            grant,
             ai_driven,
         })
     }

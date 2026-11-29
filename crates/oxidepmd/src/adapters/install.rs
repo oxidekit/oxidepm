@@ -31,7 +31,7 @@ use oxidepm_adapter_proto::signing::{
     BUNDLED_VERIFIED_TRUST,
 };
 use oxidepm_adapter_proto::{
-    host_target, Index, Invalid, Kind, Manifest, Permissions, ValidateCtx, VerifiedIndex,
+    host_target, Growth, Index, Invalid, Kind, Manifest, Permissions, ValidateCtx, VerifiedIndex,
     INDEX_MAX_BYTES,
 };
 use oxidepm_core::constants::ADAPTERS_DIR;
@@ -1742,7 +1742,7 @@ impl AdapterHost {
         }
 
         // what grew (an adapter that is not enabled holds no rights: consent comes at enable)
-        let growth = manifest.grows_over(&old_manifest);
+        let mut growth = manifest.grows_over(&old_manifest);
         let old_grant: Option<Permissions> = old
             .grant_json
             .as_deref()
@@ -1751,6 +1751,15 @@ impl AdapterHost {
         let mut grant_fingerprint = old.grant_fingerprint.clone();
         let mut enforced_json = old.enforced_json.clone();
         if old.enabled {
+            if manifest.permissions.host.admission
+                && !old_grant.as_ref().is_some_and(|g| g.host.admission)
+                && !growth.iter().any(|item| item.field == "host.admission")
+            {
+                growth.push(Growth {
+                    field: "host.admission",
+                    detail: "may set and clear app holds".to_string(),
+                });
+            }
             if !growth.is_empty() {
                 let accepted = args
                     .accept

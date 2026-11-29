@@ -40,7 +40,11 @@ use tempfile::TempDir;
 // ---- helpers ---------------------------------------------------------------------------------
 
 fn grant(level: HostLevel, scope: HostScope) -> AdapterGrant {
-    AdapterGrant { level, scope }
+    AdapterGrant {
+        level,
+        scope,
+        admission: false,
+    }
 }
 
 fn by_name(name: &str) -> Value {

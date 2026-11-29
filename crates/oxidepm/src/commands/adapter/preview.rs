@@ -96,7 +96,12 @@ fn level_text(p: &Permissions) -> String {
     } else {
         format!(" Events: {}.", p.events.join(", "))
     };
-    format!("{level}.{scope}{events}")
+    let admission = if p.host.admission {
+        " Admission: may set and clear app holds."
+    } else {
+        ""
+    };
+    format!("{level}.{admission}{scope}{events}")
 }
 
 fn grows(growth: &[Growth], field: &str) -> &'static str {

@@ -63,6 +63,9 @@ pub enum Enforce {
 pub struct HostPerm {
     pub level: HostLevel,
     pub scope: HostScope,
+    /// May set and clear app admission holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub admission: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_in_flight: Option<u32>,
 }
@@ -199,6 +202,9 @@ impl Permissions {
                 format!("{:?} to {:?}", old.host.level, self.host.level).to_lowercase(),
             ));
         }
+        if self.host.admission && !old.host.admission {
+            out.push(growth("host.admission", "may set and clear app holds"));
+        }
         if self.host.scope > old.host.scope {
             out.push(growth("host.scope", "from opted-in apps to all apps"));
         }
@@ -271,6 +277,7 @@ impl Permissions {
     /// allowed paths and the available enforcement on this machine before enabling it.
     pub fn is_pure_class(&self) -> bool {
         self.host.level == HostLevel::Read
+            && !self.host.admission
             && self.network.mode == NetworkMode::None
             && self.spawn.mode == SpawnMode::None
             && self.env_pass.is_empty()
@@ -303,6 +310,9 @@ impl Permissions {
         }
         if self.network.mode == NetworkMode::Outbound {
             out.push("network = outbound".to_string());
+        }
+        if self.host.admission {
+            out.push("host.admission = true".to_string());
         }
         match self.host.level {
             HostLevel::Read => {}

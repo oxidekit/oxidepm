@@ -105,3 +105,41 @@ fn golden_frames_roundtrip() {
         "a golden file was added or removed; update the table above"
     );
 }
+
+#[test]
+fn admission_preserves_legacy_grants_and_fingerprints() {
+    use oxidepm_adapter_proto::manifest::Manifest;
+
+    let fixture = include_bytes!("golden/initialize.request.json");
+    let frame = parse_frame(&fixture[..fixture.len() - 1]).unwrap();
+    typed::<InitializeParams>(&frame, &serde_json::from_slice(fixture).unwrap());
+
+    let value = serde_json::json!({
+        "schema": 1, "name": "notifier", "kind": "service", "version": "0.1.0",
+        "summary": "Send notifications", "protocol": [1], "exec": "notifier", "min_daemon": "0.4.0",
+        "permissions": {"host": {"level": "read", "scope": "opted-in"}}
+    });
+    let legacy: Manifest = serde_json::from_value(value.clone()).unwrap();
+    let hash = "a".repeat(64);
+    let legacy_fingerprint = legacy.fingerprint(&hash);
+    assert_eq!(legacy_fingerprint, "6c250bd853c11744");
+    assert!(!legacy.permissions.host.admission);
+    assert!(
+        serde_json::to_value(&legacy).unwrap()["permissions"]["host"]
+            .get("admission")
+            .is_none()
+    );
+
+    let mut explicit = value;
+    explicit["permissions"]["host"]["admission"] = false.into();
+    let no_admission: Manifest = serde_json::from_value(explicit.clone()).unwrap();
+    assert_eq!(no_admission.fingerprint(&hash), legacy_fingerprint);
+    explicit["permissions"]["host"]["admission"] = true.into();
+    let admission: Manifest = serde_json::from_value(explicit).unwrap();
+    assert_ne!(admission.fingerprint(&hash), legacy_fingerprint);
+    assert!(admission
+        .grows_over(&legacy)
+        .iter()
+        .any(|g| g.field == "host.admission"));
+    assert!(!admission.permissions.is_pure_class());
+}

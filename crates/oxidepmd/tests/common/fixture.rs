@@ -405,6 +405,7 @@ impl Rig {
                 sandbox,
                 memory_mb,
             },
+            admission: false,
             grant: Grant {
                 level: HostLevel::Read,
                 scope: HostScope::All,

@@ -25,6 +25,7 @@ use oxidepm_adapter_proto::codes::{self, rpc};
 use oxidepm_adapter_proto::messages::{
     method, AuditNoteParams, HostRequestParams, HostRequestResult,
 };
+#[cfg(test)]
 use oxidepm_adapter_proto::permissions::HostLevel;
 use oxidepm_adapter_proto::{to_params, ErrorObject, Params};
 use oxidepm_core::actor::Via;
@@ -180,10 +181,11 @@ impl HostApi {
             ));
         };
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
-        let mut grant = self.grant;
-        if READ_ONLY_HOST.try_with(|_| ()).is_ok() {
-            grant.level = HostLevel::Read;
-        }
+        let grant = if READ_ONLY_HOST.try_with(|_| ()).is_ok() {
+            self.grant.read_only()
+        } else {
+            self.grant
+        };
         let ctx = ReqCtx::for_adapter(
             &self.name,
             grant,
@@ -322,6 +324,7 @@ mod tests {
         let host = ReadOnlyHost(HostApi::new(
             "tools",
             AdapterGrant {
+                admission: false,
                 level: HostLevel::Lifecycle,
                 scope: HostScope::All,
             },

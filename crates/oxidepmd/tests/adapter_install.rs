@@ -3833,3 +3833,47 @@ fn an_index_archive_404_keeps_the_installed_version() {
     assert_eq!(kit.adapters_tree(), before);
     drop(daemon);
 }
+
+#[test]
+fn admission_requires_explicit_consent() {
+    let legacy = Pkg::tool("alpha", "0.1.0").package();
+    let upgraded = Pkg::tool("alpha", "0.2.0")
+        .perms(json!({"host": {"level": "read", "scope": "opted-in", "admission": true}}))
+        .package();
+    let other = Pkg::tool("beta", "0.1.0")
+        .perms(json!({"host": {"level": "read", "scope": "opted-in", "admission": true}}))
+        .package();
+    let kit = Kit::new();
+    kit.publish(&[&legacy, &other], &seq(1));
+    let _daemon = kit.daemon();
+    import(&kit, "beta");
+    let preview = kit.run(&["adapter", "enable", "beta", "--yes"]);
+    assert_eq!(preview.code, 2, "{}", preview.all());
+    assert!(preview.all().contains("admission"), "{}", preview.all());
+    assert_eq!(info_json(&kit, "beta")["enabled"], false);
+
+    import(&kit, "alpha");
+    assert_eq!(enable_with_fingerprint(&kit, &legacy).code, 0);
+    assert!(info_json(&kit, "alpha")["grant"]["host"]
+        .get("admission")
+        .is_none());
+    kit.publish(&[&legacy, &upgraded], &seq(2));
+
+    let refused = kit.run(&["adapter", "update", "alpha"]);
+    assert_eq!(refused.code, 2, "{}", refused.all());
+    assert!(
+        refused.all().contains("host.admission"),
+        "{}",
+        refused.all()
+    );
+    assert_eq!(version_of(&kit, "alpha"), "0.1.0");
+    let ok = kit.run(&[
+        "adapter",
+        "update",
+        "alpha",
+        "--accept",
+        &upgraded.fingerprint(),
+    ]);
+    assert_eq!(ok.code, 0, "{}", ok.all());
+    assert_eq!(info_json(&kit, "alpha")["grant"]["host"]["admission"], true);
+}

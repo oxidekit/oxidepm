@@ -292,6 +292,7 @@ pub struct EntrySpec {
     pub kind: Kind,
     pub launch: Launch,
     pub grant: Grant,
+    pub admission: bool,
     /// Identifies the adapter in `adapter-pids.json`.
     pub slot: u32,
     /// The verbs the manifest declares.
@@ -497,6 +498,7 @@ impl AdapterEntry {
         crate::policy::AdapterGrant {
             level: self.spec.grant.level,
             scope: self.spec.grant.scope,
+            admission: self.spec.admission,
         }
     }
 
@@ -2027,6 +2029,7 @@ mod tests {
                     sandbox: None,
                     memory_mb: 0,
                 },
+                admission: false,
                 grant: Grant {
                     level: HostLevel::Read,
                     scope: oxidepm_adapter_proto::permissions::HostScope::OptedIn,

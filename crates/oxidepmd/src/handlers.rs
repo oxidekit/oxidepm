@@ -6,7 +6,7 @@
 //! request cannot be carried out without the witness the policy hands out.
 
 use oxidepm_adapter_proto::messages::{ActorView as ActorWire, OutputStream};
-use oxidepm_adapter_proto::{HostLevel, VerbTier};
+use oxidepm_adapter_proto::VerbTier;
 use oxidepm_core::actor::ActorClass;
 use oxidepm_core::Tier;
 use oxidepm_core::{redact_spec, scrub_text, AppInfo, AppSpec, Error, Result, Selector};
@@ -742,12 +742,12 @@ impl RequestHandler {
                         policy::tier_word(verb.tier)
                     ));
                 }
-                if resolved.level > HostLevel::Read {
+                if resolved.grant.can_write() {
                     return Some(format!(
-                        "{who} may not run the verb '{}': its adapter '{}' holds the host level '{}', and an AI may use only the verbs of an adapter that can do no more than read",
+                        "{who} may not run the verb '{}': its adapter '{}' has '{}' host access, and an AI may use only the verbs of an adapter that can do no more than read",
                         verb.name,
                         resolved.adapter,
-                        policy::level_name(resolved.level)
+                        if resolved.grant.admission { "admission" } else { policy::level_name(resolved.grant.level) }
                     ));
                 }
                 if !self.ai_may_work_in(cwd).await {
@@ -959,12 +959,12 @@ impl RequestHandler {
                 resolved.verb.name, resolved.adapter
             ));
         }
-        if resolved.level > HostLevel::Read {
+        if resolved.grant.can_write() {
             return Some(format!(
-                "{who} may not open the verb '{}': its adapter '{}' holds the host level '{}', and an AI may open only the sessions of an adapter that can do no more than read",
+                "{who} may not open the verb '{}': its adapter '{}' has '{}' host access, and an AI may open only the sessions of an adapter that can do no more than read",
                 resolved.verb.name,
                 resolved.adapter,
-                policy::level_name(resolved.level)
+                if resolved.grant.admission { "admission" } else { policy::level_name(resolved.grant.level) }
             ));
         }
         None

@@ -235,6 +235,7 @@ mod tests {
     fn profile(require: Vec<Enforce>) -> Profile {
         let perms = Permissions {
             host: HostPerm {
+                admission: false,
                 level: HostLevel::Read,
                 scope: HostScope::All,
                 max_in_flight: None,
