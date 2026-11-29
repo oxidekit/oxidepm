@@ -968,8 +968,11 @@ fn socket_answers_before_resurrect_completes() {
 fn resurrect_request_during_boot_resurrect_joins_it() {
     let tmp = TempDir::new().expect("temp dir");
     let home = tmp.path().join("home");
-    save_slow_app(&home, &tmp.path().join("work"), 2500, "306.5");
-    let daemon = DaemonProc::spawn(&home);
+    let workdir = tmp.path().join("work");
+    let seconds = "316.51";
+    save_slow_app(&home, &workdir, 2500, seconds);
+    let workdir = workdir.canonicalize().unwrap();
+    let mut daemon = DaemonProc::spawn(&home);
     let hello = daemon.rpc(json!({ "type": "hello", "client": "test" }));
     assert_eq!(hello["phase"]["state"], "resurrecting", "{hello}");
 
@@ -980,12 +983,17 @@ fn resurrect_request_during_boot_resurrect_joins_it() {
         "the boot resurrect started it, not this request: {reply}"
     );
     assert!(ms >= 1000, "it waited for the boot resurrect ({ms} ms)");
+    let processes: Vec<_> = Harness::procs_with_cmdline(&format!("sleep {seconds}"))
+        .into_iter()
+        .filter(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).is_ok_and(|cwd| cwd == workdir))
+        .collect();
     assert_eq!(
-        Harness::procs_with_cmdline("sleep 306.5").len(),
-        1,
-        "one process, not two"
+        processes,
+        [pid_of(&daemon, "slow-boot")],
+        "only the saved app is running in its working directory"
     );
     let _ = daemon.rpc(json!({ "type": "kill" }));
+    assert!(daemon.wait_exit().success());
 }
 
 /// The registry is the database: a daemon that boots with a saved file it cannot read still
