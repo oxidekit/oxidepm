@@ -1,7 +1,8 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::{check_version, install_file_atomic, FetchError, StagedFile};
 
@@ -25,15 +26,23 @@ fn install_replaces_a_running_binary() {
     let running = dir.path().join("worker");
     std::fs::copy("/bin/bash", &running).unwrap();
     std::fs::set_permissions(&running, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut child = Guard(
-        Command::new(&running)
-            .args(["-c", "printf 'ready\\n'; IFS= read -r line"])
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
+    let mut fixture = Command::new(&running);
+    fixture
+        .args(["-c", "printf 'ready\\n'; IFS= read -r line"])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    // A concurrent fork can briefly inherit the write descriptor for the copied fixture.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut child = loop {
+        match fixture.spawn() {
+            Ok(child) => break Guard(child),
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => panic!("spawn the fixture: {e}"),
+        }
+    };
     let mut ready = String::new();
     BufReader::new(child.0.stdout.take().unwrap())
         .read_line(&mut ready)
