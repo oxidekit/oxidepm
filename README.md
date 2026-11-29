@@ -126,6 +126,10 @@ Place `oxidepm`, `oxidepmd` and `oxidepm-sandbox` in your prefix's `bin`, and co
 Releases before 0.4.0-rc.4 are unsigned and their `oxidepm update` does not verify
 signatures, so upgrade from them with the manual install and verification steps above.
 
+Use `oxidepm update` for standalone installs, including the install script’s default
+`/usr/local/bin` location. For a package-managed install, use `sudo pacman -Syu oxidepm`
+or your AUR helper on Arch, or `sudo apt upgrade oxidepm` on Debian.
+
 After `oxidepm update`, restart the daemon and run `oxidepm adapter update --all`
 to update your installed bundled adapters from the new release.
 

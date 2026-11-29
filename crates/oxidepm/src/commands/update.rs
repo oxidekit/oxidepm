@@ -11,10 +11,13 @@
 
 use anyhow::{bail, Context, Result};
 use colored::Colorize;
+use std::collections::BTreeSet;
 use std::fs;
+use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use crate::output::print_plan;
@@ -43,6 +46,7 @@ const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 const DAEMON_STOP_WAIT: Duration = Duration::from_secs(150);
 /// How long `oxidepm --version` of the installed file may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const PACKAGE_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// The executables of a release archive, in the order they are installed. The first is required;
 /// the others are installed when the archive has them (`oxidepm-sandbox` arrives with the
@@ -57,12 +61,157 @@ struct Env {
     opts: FetchOpts,
     /// The running `oxidepm`; its directory is where the files are installed.
     current_exe: PathBuf,
+    package_queries: PackageQueries,
     current_version: String,
     target: String,
     release_keys: Vec<IndexKey>,
     client: IpcClient,
     adapter_db: Option<PathBuf>,
     daemon_wait: Duration,
+}
+
+struct PackageQueries {
+    pacman: PathBuf,
+    dpkg_query: PathBuf,
+}
+
+#[derive(Clone, Copy)]
+enum PackageManager {
+    Pacman,
+    Dpkg,
+}
+
+impl PackageManager {
+    fn from_marker(path: &Path) -> Option<Self> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut marker = String::new();
+        file.take(32).read_to_string(&mut marker).ok()?;
+        match marker.trim() {
+            "pacman" => Some(Self::Pacman),
+            "dpkg" => Some(Self::Dpkg),
+            _ => None,
+        }
+    }
+
+    fn upgrade_command(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Pacman => ("pacman", "sudo pacman -Syu oxidepm"),
+            Self::Dpkg => ("dpkg", "sudo apt upgrade oxidepm"),
+        }
+    }
+
+    async fn owns(self, tool: &Path, path: &Path) -> bool {
+        let arg = match self {
+            Self::Pacman => "-Qqo",
+            Self::Dpkg => "-S",
+        };
+        let Ok(mut child) = tokio::process::Command::new(tool)
+            .arg(arg)
+            .arg(path)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+        else {
+            return false;
+        };
+        match tokio::time::timeout(PACKAGE_QUERY_TIMEOUT, child.wait()).await {
+            Ok(status) => status.is_ok_and(|status| status.success()),
+            Err(_) => {
+                let _ = child.kill().await;
+                false
+            }
+        }
+    }
+}
+
+impl PackageQueries {
+    async fn owner(
+        &self,
+        invoked_exe: &Path,
+        binaries: &[PathBuf],
+        bundle: &Path,
+    ) -> Result<Option<PackageManager>> {
+        let mut paths = BTreeSet::from([invoked_exe.to_path_buf()]);
+        for binary in binaries {
+            // Check both the entry that would be replaced and any target it resolves to.
+            paths.insert(binary.clone());
+            if let Ok(resolved) = binary.canonicalize() {
+                paths.insert(resolved);
+            }
+        }
+        for path in &paths {
+            let marker = oxidepm_core::release_bundle::directory(path)
+                .ok()
+                .and_then(|bundle| {
+                    PackageManager::from_marker(&bundle.with_file_name("packaged-by"))
+                });
+            if let Some(manager) = marker {
+                return Ok(Some(manager));
+            }
+        }
+
+        let tools: Vec<_> = [
+            (PackageManager::Pacman, self.pacman.as_path()),
+            (PackageManager::Dpkg, self.dpkg_query.as_path()),
+        ]
+        .into_iter()
+        .filter(|(_, tool)| tool.is_file())
+        .collect();
+        if tools.is_empty() {
+            return Ok(None);
+        }
+
+        paths.extend(binaries.iter().map(|binary| backup_path(binary)));
+        for path in paths {
+            if let Some(manager) = query_package_owner(&tools, &path).await {
+                return Ok(Some(manager));
+            }
+        }
+
+        // Replacing a bundle also replaces its contents and can remove the previous backup.
+        let mut pending = vec![backup_path(bundle), bundle.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            if let Some(manager) = query_package_owner(&tools, &path).await {
+                return Ok(Some(manager));
+            }
+            match path.symlink_metadata() {
+                Ok(metadata) if metadata.is_dir() => {
+                    for entry in path.read_dir()? {
+                        pending.push(entry?.path());
+                    }
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("Could not inspect {}", path.display()))
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+async fn query_package_owner(
+    tools: &[(PackageManager, &Path)],
+    path: &Path,
+) -> Option<PackageManager> {
+    for &(manager, tool) in tools {
+        if manager.owns(tool, path).await {
+            return Some(manager);
+        }
+    }
+    None
 }
 
 impl Env {
@@ -72,6 +221,10 @@ impl Env {
             opts: FetchOpts::default(),
             current_exe: std::env::current_exe()
                 .context("Cannot determine the path of the running oxidepm")?,
+            package_queries: PackageQueries {
+                pacman: "/usr/bin/pacman".into(),
+                dpkg_query: "/usr/bin/dpkg-query".into(),
+            },
             current_version: CURRENT_VERSION.to_string(),
             target: host_target(),
             release_keys: official_keys(),
@@ -79,12 +232,6 @@ impl Env {
             adapter_db: Paths::from_env().ok().map(|paths| paths.adapters_db()),
             daemon_wait: DAEMON_STOP_WAIT,
         })
-    }
-
-    fn install_dir(&self) -> Result<&Path> {
-        self.current_exe
-            .parent()
-            .context("Cannot determine the directory of the running oxidepm")
     }
 }
 
@@ -105,9 +252,8 @@ struct Release {
     signature_url: Option<String>,
 }
 
-/// `update`. With `dry_run` the release is looked up, the archive is downloaded, verified and
-/// unpacked in a private temporary directory that is deleted again, and the plan printed;
-/// nothing is installed and no daemon is stopped.
+/// Refuse package-managed installations before looking up a release. With `dry_run`, verify the
+/// release in a private temporary directory and print the plan without replacing installed files.
 async fn execute_at(
     env: &Env,
     version: Option<String>,
@@ -123,7 +269,26 @@ async fn execute_at(
         }
         None => None,
     };
-    let dir = env.install_dir()?;
+    let executable = env.current_exe.canonicalize().with_context(|| {
+        format!(
+            "Cannot resolve the running executable {}",
+            env.current_exe.display()
+        )
+    })?;
+    let dir = executable
+        .parent()
+        .context("Cannot determine the directory of the running oxidepm")?;
+    let bundle_destination = oxidepm_core::release_bundle::directory(&executable)?;
+    let binaries = BINARIES.map(|name| binary_destination(&executable, name));
+    if let Some(manager) = env
+        .package_queries
+        .owner(&env.current_exe, &binaries, &bundle_destination)
+        .await?
+    {
+        let (name, command) = manager.upgrade_command();
+        bail!("OxidePM is managed by {name}. Update it with `{command}`.");
+    }
+
     let _lock = if dry_run {
         None
     } else {
@@ -196,12 +361,17 @@ async fn execute_at(
     }
 
     let bundle_source = unpacked.join(BUNDLE_PATH);
-    let bundle_destination = oxidepm_core::release_bundle::directory(&env.current_exe)?;
     let has_bundle = bundle_source.is_dir();
     if dry_run {
         let daemon_up = env.client.connect().await.is_ok();
         let mut plan = update_plan(
-            env, &release, &verified, &key_id, &new_files, dir, daemon_up,
+            env,
+            &release,
+            &verified,
+            &key_id,
+            &new_files,
+            &executable,
+            daemon_up,
         );
         if has_bundle {
             plan.items.push(
@@ -216,12 +386,7 @@ async fn execute_at(
     // 1. stage every file next to its destination: a failure here changes nothing installed
     let mut staged = Vec::new();
     for (name, source) in &new_files {
-        // the running CLI is replaced where it is, whatever it is called
-        let destination = if *name == "oxidepm" {
-            env.current_exe.clone()
-        } else {
-            dir.join(name)
-        };
+        let destination = binary_destination(&executable, name);
         staged.push((
             destination.clone(),
             StagedFile::stage(source, &destination, 0o755)
@@ -255,7 +420,7 @@ async fn execute_at(
                 .with_context(|| format!("Could not install {}", bundle_destination.display()))?;
             println!("  {} {}", "Updated".green(), bundle_destination.display());
         }
-        probe(&env.current_exe, &release.version)
+        probe(&executable, &release.version)
             .await
             .context("The new oxidepm does not work")
     }
@@ -312,6 +477,14 @@ async fn execute_at(
     .await
     .ok()
     .flatten())
+}
+
+fn binary_destination(executable: &Path, name: &str) -> PathBuf {
+    if name == "oxidepm" {
+        executable.to_path_buf()
+    } else {
+        executable.with_file_name(name)
+    }
 }
 
 struct InstallationLock(fs::File);
@@ -504,7 +677,7 @@ fn update_plan(
     verified: &oxidepm_fetch::Verified,
     key_id: &str,
     new_files: &[(&'static str, PathBuf)],
-    dir: &Path,
+    executable: &Path,
     daemon_up: bool,
 ) -> DryRunPlan {
     let mut items = vec![
@@ -525,13 +698,12 @@ fn update_plan(
         );
     }
     for (name, _) in new_files {
+        let destination = binary_destination(executable, name);
         items.push(
-            PlannedItem::new(None, dir.join(name).display().to_string(), "replace").detail(
-                format!(
-                    "v{} -> {} (the old file is kept as {}.pre-update)",
-                    env.current_version, release.tag, name
-                ),
-            ),
+            PlannedItem::new(None, destination.display().to_string(), "replace").detail(format!(
+                "v{} -> {} (the old file is kept as {}.pre-update)",
+                env.current_version, release.tag, name
+            )),
         );
     }
     DryRunPlan::allowed(
@@ -1027,9 +1199,13 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            Self::at("bin")
+        }
+
+        fn at(bin: &str) -> Self {
             let dir = private_tempdir().unwrap();
-            let bin = dir.path().join("bin");
-            fs::create_dir(&bin).unwrap();
+            let bin = dir.path().join(bin);
+            fs::create_dir_all(&bin).unwrap();
             for name in ["oxidepm", "oxidepmd"] {
                 fs::write(bin.join(name), format!("old {name}")).unwrap();
                 fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
@@ -1046,6 +1222,10 @@ mod tests {
                     ..FetchOpts::default()
                 },
                 current_exe: self.bin.join("oxidepm"),
+                package_queries: PackageQueries {
+                    pacman: self.dir.path().join("pacman"),
+                    dpkg_query: self.dir.path().join("dpkg-query"),
+                },
                 current_version: OLD_VERSION.to_string(),
                 target: host_target(),
                 release_keys: [&server.signer, &server.next_signer]
@@ -1083,6 +1263,190 @@ mod tests {
             &[(asset_name(), tarball)],
             Checksums::Honest,
         );
+    }
+
+    fn mock_package_query(path: &Path, script: &str) {
+        fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    async fn assert_package_update_refused(env: &Env, fx: &Fixture, server: &Server, hint: &str) {
+        let before = fx.listing();
+        let daemon = tokio::net::UnixListener::bind(&fx.socket).unwrap();
+        for dry_run in [false, true] {
+            let result = tokio::select! {
+                biased;
+                connection = daemon.accept() => panic!("update contacted the daemon: {connection:?}"),
+                result = execute_at(env, None, true, dry_run) => result,
+            };
+            let error = result.expect_err("a package-managed installation must refuse self-update");
+            assert!(error.to_string().contains(hint), "{error:#}");
+            assert!(server.requests().is_empty(), "{:?}", server.requests());
+            assert!(tokio::time::timeout(Duration::ZERO, daemon.accept())
+                .await
+                .is_err());
+            assert_eq!(fx.listing(), before);
+            assert_eq!(fx.read("oxidepm"), "old oxidepm");
+        }
+    }
+
+    #[tokio::test]
+    async fn update_refuses_package_markers() {
+        for (manager, hint) in [
+            ("pacman", "sudo pacman -Syu oxidepm"),
+            ("dpkg", "sudo apt upgrade oxidepm"),
+        ] {
+            let fx = Fixture::at("usr/bin");
+            let marked = fx.dir.path().join("usr/share/oxidepm");
+            fs::create_dir_all(&marked).unwrap();
+            fs::write(marked.join("packaged-by"), format!("{manager}\n")).unwrap();
+            let server = Server::start().await;
+            standard_release(&server, None);
+            assert_package_update_refused(&fx.env(&server), &fx, &server, hint).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn update_refuses_pacman_owned_binaries() {
+        let fx = Fixture::at("usr/bin");
+        let server = Server::start().await;
+        standard_release(&server, None);
+        let env = fx.env(&server);
+        mock_package_query(
+            &env.package_queries.pacman,
+            r#"test "$#" -eq 2 && test "$1" = -Qqo && test "$2" = "${0%/*}/usr/bin/oxidepm""#,
+        );
+        assert_package_update_refused(&env, &fx, &server, "sudo pacman -Syu oxidepm").await;
+    }
+
+    #[tokio::test]
+    async fn update_refuses_dpkg_owned_binaries() {
+        let fx = Fixture::at("usr/bin");
+        let server = Server::start().await;
+        standard_release(&server, None);
+        let env = fx.env(&server);
+        mock_package_query(
+            &env.package_queries.dpkg_query,
+            r#"test "$#" -eq 2 && test "$1" = -S && test "$2" = "${0%/*}/usr/bin/oxidepmd""#,
+        );
+        assert_package_update_refused(&env, &fx, &server, "sudo apt upgrade oxidepm").await;
+        assert_eq!(fx.read("oxidepmd"), "old oxidepmd");
+    }
+
+    #[tokio::test]
+    async fn update_checks_where_binary_symlinks_point() {
+        use std::os::unix::fs::symlink;
+
+        for name in BINARIES {
+            let fx = Fixture::new();
+            fs::write(fx.bin.join("oxidepm-sandbox"), "old launcher").unwrap();
+            let server = Server::start().await;
+            standard_release(&server, None);
+            let env = fx.env(&server);
+            let target = fx.bin.join("packaged-binary");
+            fs::rename(fx.bin.join(name), &target).unwrap();
+            symlink("packaged-binary", fx.bin.join(name)).unwrap();
+            mock_package_query(
+                &env.package_queries.pacman,
+                r#"test "$1" = -Qqo && test "$2" = "${0%/*}/bin/packaged-binary""#,
+            );
+            assert_package_update_refused(&env, &fx, &server, "sudo pacman -Syu oxidepm").await;
+            assert!(fs::symlink_metadata(fx.bin.join(name))
+                .unwrap()
+                .is_symlink());
+        }
+    }
+
+    #[tokio::test]
+    async fn update_refuses_package_owned_bundle_files() {
+        for directory in ["adapters", "adapters.pre-update"] {
+            let fx = Fixture::new();
+            let server = Server::start().await;
+            let cli = script(NEW_VERSION, None);
+            let tarball = archive(&[
+                ("oxidepm", &cli),
+                ("share/oxidepm/adapters/index.json", b"{}"),
+            ]);
+            server.publish(
+                &format!("v{NEW_VERSION}"),
+                &[(asset_name(), tarball)],
+                Checksums::Honest,
+            );
+            let bundle = fx.dir.path().join("share/oxidepm/adapters");
+            fs::create_dir_all(&bundle).unwrap();
+            let nested = bundle.with_file_name(directory).join("nested");
+            fs::create_dir_all(&nested).unwrap();
+            let owned = nested.join("installed.tar.gz");
+            fs::write(&owned, b"old bundle").unwrap();
+            let env = fx.env(&server);
+            mock_package_query(
+                &env.package_queries.dpkg_query,
+                &format!(
+                    r#"test "$1" = -S && test "$2" = "${{0%/*}}/share/oxidepm/{directory}/nested/installed.tar.gz""#
+                ),
+            );
+            assert_package_update_refused(&env, &fx, &server, "sudo apt upgrade oxidepm").await;
+            assert_eq!(fs::read(&owned).unwrap(), b"old bundle");
+        }
+    }
+
+    #[tokio::test]
+    async fn update_allows_an_unowned_local_install() {
+        let fx = Fixture::at("usr/local/bin");
+        let system = fx.dir.path().join("usr/share/oxidepm");
+        fs::create_dir_all(&system).unwrap();
+        fs::write(system.join("packaged-by"), "pacman\n").unwrap();
+        let server = Server::start().await;
+        standard_release(&server, None);
+        let env = fx.env(&server);
+        for tool in [&env.package_queries.pacman, &env.package_queries.dpkg_query] {
+            mock_package_query(tool, r#"test "$2" = "${0%/*}/usr/bin/oxidepm""#);
+        }
+        execute_at(&env, None, false, false).await.unwrap();
+        assert_eq!(
+            fx.read("oxidepm"),
+            String::from_utf8(script(NEW_VERSION, None)).unwrap()
+        );
+        assert_eq!(fx.read("oxidepmd"), "new oxidepmd");
+        assert_eq!(
+            fs::read_to_string(system.join("packaged-by")).unwrap(),
+            "pacman\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_tolerates_missing_package_query_tools() {
+        let fx = Fixture::new();
+        let server = Server::start().await;
+        standard_release(&server, None);
+        let env = fx.env(&server);
+        assert!(!env.package_queries.pacman.exists() && !env.package_queries.dpkg_query.exists());
+        execute_at(&env, None, false, false).await.unwrap();
+        assert_eq!(fx.read("oxidepmd"), "new oxidepmd");
+    }
+
+    #[tokio::test]
+    async fn update_tolerates_a_package_query_timeout() {
+        let fx = Fixture::new();
+        let server = Server::start().await;
+        standard_release(&server, None);
+        let env = fx.env(&server);
+        mock_package_query(
+            &env.package_queries.pacman,
+            r#"test "$2" = "${0%/*}/bin/oxidepm" || exit 1
+echo "$$" > "${0%/*}/query.pid"
+exec sleep 20"#,
+        );
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            execute_at(&env, None, false, false),
+        )
+        .await
+        .expect("the package query must be bounded")
+        .unwrap();
+        let pid = fs::read_to_string(fx.dir.path().join("query.pid")).unwrap();
+        assert!(!Path::new("/proc").join(pid.trim()).exists());
+        assert_eq!(fx.read("oxidepmd"), "new oxidepmd");
     }
 
     async fn assert_update_refused(
@@ -2337,7 +2701,7 @@ mod tests {
             &verified,
             &key_id,
             &files,
-            Path::new("/opt/bin"),
+            Path::new("/opt/bin/oxidepm"),
             true,
         );
         assert_eq!(plan.op, "update");
