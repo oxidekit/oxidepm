@@ -2,6 +2,9 @@
 
 mod common;
 
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
+
 use common::daemon::DaemonProc;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -27,7 +30,7 @@ fn claim(id: &Value, subject: &str) -> Value {
     json!({"type":"approval.consume","id":id,"kind":"repo.publish","subject":subject})
 }
 
-fn spawn_with_noninteractive_decisions(home: &std::path::Path) -> DaemonProc {
+fn spawn_with_noninteractive_decisions(home: &Path) -> DaemonProc {
     std::fs::create_dir_all(home).unwrap();
     std::fs::write(
         home.join("daemon.toml"),
@@ -35,6 +38,32 @@ fn spawn_with_noninteractive_decisions(home: &std::path::Path) -> DaemonProc {
     )
     .unwrap();
     DaemonProc::spawn(home)
+}
+
+fn restart_after_crash(mut daemon: DaemonProc) -> DaemonProc {
+    let home = daemon.home().to_path_buf();
+    daemon.sigkill();
+    assert_eq!(daemon.wait_exit().signal(), Some(libc::SIGKILL));
+    drop(daemon);
+    DaemonProc::spawn(&home)
+}
+
+fn show(daemon: &DaemonProc, id: &Value) -> Value {
+    daemon.rpc(json!({"type":"approval.show","id":id}))["approval"].clone()
+}
+
+async fn set_past_expiry(home: &Path, id: &Value) {
+    let db = oxidepm_db::Database::new(&home.join("state.db"))
+        .await
+        .unwrap();
+    let changed = sqlx::query("UPDATE approvals SET expires_at = ? WHERE id = ?")
+        .bind("2020-01-01T00:00:00Z")
+        .bind(id.as_str().unwrap())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    db.close().await;
 }
 
 /// Send a decision from a fresh session, varying stdin and the controlling terminal independently.
@@ -314,20 +343,14 @@ async fn pending_requests_survive_restart_and_stale_requests_expire() {
     daemon.rpc(json!({"type":"kill"}));
     assert!(daemon.wait_exit().success());
 
-    let path = home.join("state.db");
-    let db = oxidepm_db::Database::new(&path).await.unwrap();
-    sqlx::query("UPDATE approvals SET expires_at = ? WHERE id = ?")
-        .bind("2020-01-01T00:00:00Z")
-        .bind(stale.as_str().unwrap())
-        .execute(db.pool())
-        .await
-        .unwrap();
-    db.close().await;
+    set_past_expiry(&home, stale).await;
 
     let daemon = DaemonProc::spawn(&home);
     // Wait for the daemon to serve requests without invoking the inbox.
     assert_eq!(daemon.rpc(json!({"type":"ping"}))["type"], "pong");
-    let db = oxidepm_db::Database::new(&path).await.unwrap();
+    let db = oxidepm_db::Database::new(&home.join("state.db"))
+        .await
+        .unwrap();
     let row = db
         .approvals()
         .get(stale.as_str().unwrap())
@@ -339,6 +362,113 @@ async fn pending_requests_survive_restart_and_stale_requests_expire() {
     for (id, state) in [(pending, "pending"), (stale, "expired")] {
         let row = daemon.rpc(json!({"type":"approval.show","id":id}));
         assert_eq!(row["approval"]["state"], state, "{row}");
+    }
+}
+
+#[test]
+fn pending_approval_can_be_decided_after_restart() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = spawn_with_noninteractive_decisions(&tmp.path().join("home"));
+    let pending = daemon.rpc(request("release-notes"))["approval"].clone();
+    assert_eq!(pending["state"], "pending", "{pending}");
+    let id = &pending["id"];
+
+    let daemon = restart_after_crash(daemon);
+    assert_eq!(show(&daemon, id), pending);
+    let approved = daemon.rpc(decide(id));
+    assert_eq!(approved["approval"]["state"], "approved", "{approved}");
+}
+
+#[test]
+fn approved_request_can_be_claimed_after_restart() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = spawn_with_noninteractive_decisions(&tmp.path().join("home"));
+    let owner = Some("ai:publisher");
+    let mut create = request("release-notes");
+    create["subject_sha256"] = json!("a".repeat(64));
+    let pending = agent(&daemon, owner, create);
+    let id = &pending["approval"]["id"];
+    let mut decision = decide(id);
+    decision["decision_note"] = json!("Checked the release notes");
+    let approved = daemon.rpc(decision)["approval"].clone();
+    assert_eq!(approved["state"], "approved", "{approved}");
+    assert_eq!(approved["decision_note"], "Checked the release notes");
+
+    let daemon = restart_after_crash(daemon);
+    assert_eq!(show(&daemon, id), approved);
+    assert_eq!(daemon.rpc(decide(id))["code"], "E_APPROVAL_CONFLICT");
+    let mut matching = claim(id, "release-notes");
+    matching["subject_sha256"] = approved["subject_sha256"].clone();
+    let consumed = agent(&daemon, owner, matching)["approval"].clone();
+    assert_eq!(consumed["state"], "consumed", "{consumed}");
+    assert_eq!(consumed["decision_note"], approved["decision_note"]);
+}
+
+#[test]
+fn consumed_approval_cannot_be_claimed_after_restart() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = spawn_with_noninteractive_decisions(&tmp.path().join("home"));
+    let pending = daemon.rpc(request("release-notes"));
+    let id = &pending["approval"]["id"];
+    assert_eq!(daemon.rpc(decide(id))["approval"]["state"], "approved");
+    let matching = claim(id, "release-notes");
+    let consumed = daemon.rpc(matching.clone())["approval"].clone();
+    assert_eq!(consumed["state"], "consumed", "{consumed}");
+    assert!(consumed["consumed_at"].is_string(), "{consumed}");
+
+    let daemon = restart_after_crash(daemon);
+    assert_eq!(show(&daemon, id), consumed);
+    assert_eq!(daemon.rpc(matching)["code"], "E_APPROVAL_CONFLICT");
+    assert_eq!(daemon.rpc(decide(id))["code"], "E_APPROVAL_CONFLICT");
+    assert_eq!(show(&daemon, id), consumed);
+}
+
+#[tokio::test]
+async fn expired_approval_cannot_be_used_after_restart() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let mut daemon = spawn_with_noninteractive_decisions(&home);
+    let pending = daemon.rpc(request("release-notes"));
+    let id = &pending["approval"]["id"];
+    let approved = daemon.rpc(decide(id))["approval"].clone();
+    assert_eq!(approved["state"], "approved", "{approved}");
+    daemon.rpc(json!({"type":"kill"}));
+    assert!(daemon.wait_exit().success());
+    drop(daemon);
+    set_past_expiry(&home, id).await;
+
+    let mut daemon = DaemonProc::spawn(&home);
+    let expired = show(&daemon, id);
+    assert_eq!(expired["state"], "expired", "{expired}");
+    assert_eq!(expired["decided_at"], approved["decided_at"]);
+    assert_eq!(expired["decider"], approved["decider"]);
+    assert!(expired["consumed_at"].is_null(), "{expired}");
+    daemon.rpc(json!({"type":"kill"}));
+    assert!(daemon.wait_exit().success());
+    drop(daemon);
+
+    let mut daemon = DaemonProc::spawn(&home);
+    assert_eq!(show(&daemon, id), expired);
+    assert_eq!(daemon.rpc(decide(id))["code"], "E_APPROVAL_EXPIRED");
+    assert_eq!(
+        daemon.rpc(claim(id, "release-notes"))["code"],
+        "E_APPROVAL_EXPIRED"
+    );
+    assert_eq!(show(&daemon, id), expired);
+    daemon.rpc(json!({"type":"kill"}));
+    assert!(daemon.wait_exit().success());
+    for file in ["audit.jsonl", "audit-security.jsonl"] {
+        let log = std::fs::read_to_string(home.join("audit").join(file)).unwrap();
+        let entries = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        assert_eq!(
+            entries
+                .filter(|entry| entry["op"] == "approval.expire" && entry["approval"]["id"] == *id)
+                .count(),
+            1,
+            "{file}"
+        );
     }
 }
 
