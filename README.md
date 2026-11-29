@@ -426,6 +426,8 @@ The command line has the four hooks above; a config file also has `on_error`, wh
 
 ## Configuration File
 
+To import an existing `Procfile` or `Procfile.dev`, see [Run a Procfile with OxidePM](docs/PROCFILE.md).
+
 Create `oxidepm.config.toml` or `ecosystem.config.toml`:
 
 ```toml

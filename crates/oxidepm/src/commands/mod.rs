@@ -8,6 +8,7 @@ pub mod delete;
 pub mod describe;
 pub mod env_cmd;
 pub mod flush;
+pub mod import;
 pub mod kill;
 pub mod logs;
 pub mod ping;

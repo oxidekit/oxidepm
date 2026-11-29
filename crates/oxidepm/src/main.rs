@@ -13,7 +13,7 @@ mod cli;
 mod commands;
 mod output;
 
-use cli::{Cli, Commands, DryRun, PolicyCommands};
+use cli::{Cli, Commands, DryRun, ImportCommand, PolicyCommands};
 use commands::*;
 
 #[tokio::main]
@@ -83,6 +83,9 @@ async fn main() -> Result<()> {
     // Handle commands
     let result = match cli.command {
         Commands::Start(args) => start::execute(args).await,
+        Commands::Import {
+            command: ImportCommand::Procfile(args),
+        } => import::execute(args),
         Commands::Stop { selector } => stop::execute(&selector).await,
         Commands::Restart { selector } => restart::execute(&selector).await,
         Commands::Delete { selector } => delete::execute(&selector).await,

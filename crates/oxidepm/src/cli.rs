@@ -71,6 +71,7 @@ impl Commands {
             | Commands::Top
             | Commands::Completions { .. }
             | Commands::ManPage => DryRun::ReadOnly,
+            Commands::Import { .. } => DryRun::None,
             Commands::Adapter(args) => match args.command {
                 // the rehearsal fetches, verifies and unpacks in the CLI and prints the preview
                 AdapterCommand::Import(_) | AdapterCommand::Update(_) => DryRun::Own,
@@ -90,6 +91,7 @@ impl Commands {
         let name = match self {
             Commands::Start(args) if args.check => "start --check",
             Commands::Start(_) => "start",
+            Commands::Import { .. } => "import procfile",
             Commands::Stop { .. } => "stop",
             Commands::Restart { .. } => "restart",
             Commands::Delete { .. } => "delete",
@@ -120,10 +122,44 @@ impl Commands {
 }
 
 #[derive(Subcommand)]
+pub enum ImportCommand {
+    /// Convert a Procfile or Procfile.dev to oxidepm.config.toml
+    Procfile(ImportProcfileArgs),
+}
+
+#[derive(Args)]
+pub struct ImportProcfileArgs {
+    /// Procfile path (defaults to ./Procfile.dev if present, then ./Procfile)
+    pub path: Option<PathBuf>,
+
+    /// Prefix and tag for imported apps (defaults to the directory name)
+    #[arg(long)]
+    pub project: Option<String>,
+
+    /// Base port (defaults to 3000 for Procfile.dev and 5000 otherwise)
+    #[arg(long, value_name = "BASE", value_parser = clap::value_parser!(u16).range(1..))]
+    pub port: Option<u16>,
+
+    /// Print the TOML to stdout
+    #[arg(long)]
+    pub stdout: bool,
+
+    /// Replace an existing config file
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // Parsed once per invocation.
 pub enum Commands {
     /// Start a process
     Start(StartArgs),
+
+    /// Convert a process definition file into an OxidePM config
+    Import {
+        #[command(subcommand)]
+        command: ImportCommand,
+    },
 
     /// Stop process(es)
     Stop {
