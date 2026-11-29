@@ -69,7 +69,7 @@ pub struct Ticket {
 /// Request handler for IPC commands. Every handler returns the response, or the error that
 /// `dispatch` turns into one (the only place a failure becomes a response).
 pub struct RequestHandler {
-    approvals: crate::approvals::ApprovalInbox,
+    approvals: Arc<crate::approvals::ApprovalInbox>,
     supervisor: Arc<Supervisor>,
     /// Restarts and reloads by non-human actors (the per-app cooldown).
     limiter: Mutex<RestartLimiter>,
@@ -96,7 +96,7 @@ impl RequestHandler {
     pub fn with_audit(supervisor: Arc<Supervisor>, audit: Arc<Audit>) -> Self {
         supervisor.bind_reap_audit(Arc::clone(&audit));
         Self {
-            approvals: crate::approvals::ApprovalInbox::new(supervisor.approvals()),
+            approvals: Arc::new(crate::approvals::ApprovalInbox::new(supervisor.approvals())),
             supervisor,
             limiter: Mutex::new(RestartLimiter::default()),
             audit,
@@ -121,7 +121,10 @@ impl RequestHandler {
 
     pub(crate) async fn load_approvals(&mut self, max_ttl_secs: u64) -> Result<()> {
         let events = self.adapters.as_ref().map(|host| host.events().as_ref());
-        self.approvals.load(max_ttl_secs, &self.audit, events).await
+        Arc::get_mut(&mut self.approvals)
+            .ok_or_else(|| Error::Internal("the approval inbox is already shared".into()))?
+            .load(max_ttl_secs, &self.audit, events)
+            .await
     }
 
     pub(crate) async fn expire_approvals(&self) {
@@ -187,23 +190,27 @@ impl RequestHandler {
             }
         }
         if request.is_approval() {
-            let result = if dry {
-                Err(Error::DryRunUnsupported(format!(
+            if dry {
+                let result = Err(Error::DryRunUnsupported(format!(
                     "'{}' has no dry run",
                     request.name()
-                )))
-            } else {
-                self.approvals
-                    .handle(
-                        ctx,
-                        request,
-                        &self.audit,
-                        self.adapters.as_ref().map(|host| host.events().as_ref()),
-                    )
-                    .await
-            };
-            self.finish(ticket, &result);
-            return result;
+                )));
+                self.finish(ticket, &result);
+                return result;
+            }
+            let inbox = Arc::clone(&self.approvals);
+            let ctx = ctx.clone();
+            let audit = Arc::clone(&self.audit);
+            let events = self.adapters.as_ref().map(|host| Arc::clone(host.events()));
+            // A host channel can disconnect while SQLite commits. Finish the index and audit
+            // updates even if the caller is gone. A read can also expire requests.
+            return tokio::spawn(async move {
+                let result = inbox.handle(&ctx, request, &audit, events.as_deref()).await;
+                Self::finish_with_hold(&audit, ticket, &result, None);
+                result
+            })
+            .await
+            .map_err(|error| Error::Internal(format!("approval request failed: {error}")))?;
         }
         if hold_selector(&request).is_some() {
             let id = auth.ids()[0];
@@ -1218,6 +1225,7 @@ impl RequestHandler {
 
     /// Checkpoint and close the database (graceful shutdown)
     pub async fn close_db(&self) {
+        self.approvals.close().await;
         self.supervisor.close_db().await;
     }
 

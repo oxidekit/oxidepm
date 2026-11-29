@@ -40,7 +40,8 @@ impl Deadline {
 pub(crate) struct ApprovalInbox {
     repo: ApprovalsRepository,
     // The lock keeps the database, deadlines and event order together.
-    deadlines: Mutex<HashMap<String, Deadline>>,
+    // Closing drains the current operation and takes the index out of service.
+    deadlines: Mutex<Option<HashMap<String, Deadline>>>,
     max_ttl_secs: u64,
 }
 
@@ -48,7 +49,7 @@ impl ApprovalInbox {
     pub(crate) fn new(repo: ApprovalsRepository) -> Self {
         Self {
             repo,
-            deadlines: Mutex::new(HashMap::new()),
+            deadlines: Mutex::new(Some(HashMap::new())),
             max_ttl_secs: HARD_MAX_TTL_SECS,
         }
     }
@@ -62,7 +63,7 @@ impl ApprovalInbox {
         self.max_ttl_secs = max_ttl_secs;
         let active = self.repo.active().await?;
         let (wall, monotonic) = (Utc::now(), Instant::now());
-        let mut deadlines = self.deadlines.lock().await;
+        let mut deadlines = HashMap::new();
         for row in active {
             let remaining = (row.expires_at - wall).to_std().unwrap_or_default();
             deadlines.insert(
@@ -73,12 +74,20 @@ impl ApprovalInbox {
                 },
             );
         }
-        self.expire_due(&mut deadlines, audit, events).await
+        self.expire_due(&mut deadlines, audit, events).await?;
+        *self.deadlines.get_mut() = Some(deadlines);
+        Ok(())
     }
 
     pub(crate) async fn expire(&self, audit: &Audit, events: Option<&EventHub>) -> Result<()> {
-        let mut deadlines = self.deadlines.lock().await;
-        self.expire_due(&mut deadlines, audit, events).await
+        if let Some(deadlines) = self.deadlines.lock().await.as_mut() {
+            self.expire_due(deadlines, audit, events).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn close(&self) {
+        *self.deadlines.lock().await = None;
     }
 
     async fn expire_due(
@@ -114,8 +123,9 @@ impl ApprovalInbox {
         audit: &Audit,
         events: Option<&EventHub>,
     ) -> Result<Response> {
-        let mut deadlines = self.deadlines.lock().await;
-        self.expire_due(&mut deadlines, audit, events).await?;
+        let mut guard = self.deadlines.lock().await;
+        let deadlines = guard.as_mut().ok_or(Error::ShuttingDown)?;
+        self.expire_due(deadlines, audit, events).await?;
         let actor = &ctx.actor;
         let wire = actor.wire();
         let op = request.name();
@@ -193,7 +203,7 @@ impl ApprovalInbox {
                 let mut row = self.find(ctx, &id, is_human(actor)).await?;
                 require_state(&row, ApprovalState::Pending)?;
                 row.state = ApprovalState::Cancelled;
-                self.transition(&row, ApprovalState::Pending, &mut deadlines, audit, events)
+                self.transition(&row, ApprovalState::Pending, deadlines, audit, events)
                     .await?;
                 row
             }
@@ -220,7 +230,7 @@ impl ApprovalInbox {
                 row.decision_note = decision_note.map(|note| sanitize_text(&note));
                 ack(audit, ctx, op, &row).await?;
                 row.decided_at = Some(Utc::now());
-                self.transition(&row, ApprovalState::Pending, &mut deadlines, audit, events)
+                self.transition(&row, ApprovalState::Pending, deadlines, audit, events)
                     .await?;
                 row
             }
@@ -238,7 +248,7 @@ impl ApprovalInbox {
                 row.state = ApprovalState::Consumed;
                 ack(audit, ctx, op, &row).await?;
                 row.consumed_at = Some(Utc::now());
-                self.transition(&row, ApprovalState::Approved, &mut deadlines, audit, events)
+                self.transition(&row, ApprovalState::Approved, deadlines, audit, events)
                     .await?;
                 row
             }
@@ -575,6 +585,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_disconnected_caller_cannot_interrupt_an_admitted_claim() {
+        use std::sync::Arc;
+
+        let rig = Rig::new().await;
+        let human = ctx(Via::Main, None);
+        let row = rig.call(&human, create()).await.unwrap();
+        rig.call(&human, decide(&row)).await.unwrap();
+
+        let paths = Arc::new(rig.paths.clone());
+        let audit = Arc::new(rig.audit);
+        let db = Database::new(&paths.db()).await.unwrap();
+        let pool = db.pool().clone();
+        let supervisor = Arc::new(
+            crate::supervisor::Supervisor::new(db, Arc::clone(&paths))
+                .await
+                .unwrap(),
+        );
+        let mut handler =
+            crate::handlers::RequestHandler::with_audit(supervisor, Arc::clone(&audit));
+        handler.load_approvals(HARD_MAX_TTL_SECS).await.unwrap();
+
+        // Delay the state change so the caller can disconnect after the claim was admitted.
+        let write_lock = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let claim = Request::ApprovalConsume(binding(&row));
+        let caller = tokio::spawn(async move { handler.guarded(&human, claim).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !std::fs::read_to_string(paths.audit_log())
+                .unwrap_or_default()
+                .lines()
+                .any(|line| {
+                    let Ok(record) = serde_json::from_str::<Record>(line) else {
+                        return false;
+                    };
+                    record.phase == Phase::Decision
+                        && record.op.as_deref() == Some("approval.consume")
+                        && record.approval.is_some()
+                })
+            {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("the claim was admitted");
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        write_lock.rollback().await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while rig.inbox.repo.get(&row.id).await.unwrap().unwrap().state
+                != ApprovalState::Consumed
+            {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("the admitted claim finished");
+        audit.close(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
     async fn requests_and_approved_grants_expire_on_either_clock() {
         let rig = Rig::new().await;
         let requester = ctx(Via::Agent, Some("ai:publisher"));
@@ -583,7 +653,8 @@ mod tests {
         let accepted = rig.call(&requester, create()).await.unwrap();
         rig.call(&human, decide(&accepted)).await.unwrap();
         {
-            let mut deadlines = rig.inbox.deadlines.lock().await;
+            let mut guard = rig.inbox.deadlines.lock().await;
+            let deadlines = guard.as_mut().unwrap();
             deadlines.get_mut(&pending.id).unwrap().monotonic = Instant::now();
             deadlines.get_mut(&accepted.id).unwrap().wall = Utc::now();
         }

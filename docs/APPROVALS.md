@@ -42,7 +42,7 @@ text without secrets or full command lines. The digest, when supplied, is exactl
 text so readers can see who supplied it.
 
 Requests expire after 10 minutes by default. Set `approval_max_ttl_secs` in
-`daemon.toml` for a shorter maximum, up to the hard cap of 3,600 seconds. Pending
+`daemon.toml` to set the maximum for new requests, up to 3,600 seconds. Pending
 requests and unused approvals survive a daemon restart until they expire.
 An actor can have up to 16 pending requests, and the inbox can have up to 64.
 Creation is limited to five requests per minute with a burst of ten. All labels
@@ -50,5 +50,5 @@ on `agent.sock` share one allowance.
 
 Both audit logs record state changes. Decisions and claims require an
 acknowledged audit entry before the daemon changes state. An adapter subscribed
-to the `approval` event family receives state changes for its own requests. Each
+to the `approval` event family receives state changes for its own requests while connected. Each
 notification carries the ID, kind, requester, state, and expiry.
