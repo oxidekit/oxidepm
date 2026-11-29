@@ -7,18 +7,21 @@
 //! - `Delete`: the row goes first, and the actor exits only if that worked.
 
 use super::handle::AppId;
+use super::holds::Holds;
 use oxidepm_core::{AppSpec, Desired, Result};
-use oxidepm_db::{AppRecord, Database};
+use oxidepm_db::{AppHold, AppRecord, Database, NewHold};
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct AppStore {
     db: Arc<Database>,
+    pub(super) holds: Arc<Holds>,
 }
 
 impl AppStore {
-    pub fn new(db: Arc<Database>) -> Self {
-        Self { db }
+    pub async fn new(db: Arc<Database>) -> Result<Self> {
+        let holds = Arc::new(Holds::load(db.holds().list().await?)?);
+        Ok(Self { db, holds })
     }
 
     /// A new row. `AppAlreadyExists` if the name is taken.
@@ -63,7 +66,18 @@ impl AppStore {
     }
 
     pub async fn delete(&self, id: AppId) -> Result<bool> {
-        self.db.apps().delete(id).await
+        let _mutation = self.holds.mutations.lock().await;
+        let deleted = self.db.apps().delete(id).await?;
+        self.holds.remove(id);
+        Ok(deleted)
+    }
+
+    pub(super) async fn set_hold(&self, id: AppId, value: NewHold) -> Result<AppHold> {
+        self.db.holds().set(id, value).await
+    }
+
+    pub(super) async fn clear_hold(&self, id: AppId, revision: &str) -> Result<bool> {
+        self.db.holds().clear(id, revision).await
     }
 
     /// Every stored app, oldest first (unreadable rows as `Broken`).

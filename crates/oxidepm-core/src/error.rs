@@ -145,6 +145,9 @@ pub enum Error {
     #[error("{0}")]
     IndexStale(String),
 
+    #[error("{0}")]
+    BadRequest(String),
+
     #[error("Invalid selector: {0}")]
     InvalidSelector(String),
 
@@ -184,6 +187,7 @@ impl Error {
             Error::DependencyTimeout(_) => ErrorCode::DependencyTimeout,
             Error::BuildFailed(_) => ErrorCode::BuildFailed,
             Error::ProcessStartFailed(_) => ErrorCode::SpawnFailed,
+            Error::BadRequest(_) => ErrorCode::BadRequest,
             Error::InvalidSelector(_) => ErrorCode::InvalidSelector,
             Error::InvalidSpec(msg)
                 if ["app name ", "invalid app name ", "a cluster name "]

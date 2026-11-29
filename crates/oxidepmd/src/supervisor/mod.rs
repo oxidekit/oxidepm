@@ -11,7 +11,9 @@ mod events;
 mod group;
 mod handle;
 mod health_task;
+mod holds;
 mod hooks;
+pub(crate) use holds::HoldChange;
 mod persist;
 mod pids;
 mod plan;
@@ -259,6 +261,7 @@ pub struct Supervisor {
     /// Set by the first shutdown; later ones find the work done.
     closing: AtomicBool,
     _metrics: AbortOnDrop,
+    hold_expiry: parking_lot::Mutex<Option<AbortOnDrop>>,
 }
 
 impl Supervisor {
@@ -334,7 +337,7 @@ impl Supervisor {
 
         let registry = Registry::new();
         let ctx = Arc::new(ActorCtx {
-            store: AppStore::new(Arc::clone(&db)),
+            store: AppStore::new(Arc::clone(&db)).await?,
             paths: Arc::clone(&paths),
             lifecycle: Arc::new(Lifecycle::new(sinks)),
             registry: Arc::downgrade(&registry),
@@ -358,6 +361,7 @@ impl Supervisor {
             resurrect_lock: tokio::sync::Mutex::new(()),
             closing: AtomicBool::new(false),
             _metrics: metrics,
+            hold_expiry: parking_lot::Mutex::new(None),
         })
     }
 
@@ -535,6 +539,7 @@ impl Supervisor {
 
     /// Checkpoint and close the database (graceful shutdown)
     pub async fn close_db(&self) {
+        self.hold_expiry.lock().take();
         self.db.close().await;
     }
 
@@ -1124,10 +1129,16 @@ impl Supervisor {
         let Some(handle) = self.registry.get(id) else {
             return Ok(None);
         };
+        let held = self.effective_hold(&handle, cause.cause()).is_some();
+        if held && holds::has_live_child(&handle, self) {
+            return Err(holds::held_restart(&handle.snapshot().spec.name));
+        }
         // A restart ends the running child before it asks the runtime adapter for the new
         // launch. With the adapter down that would kill a healthy app and leave it errored, so
         // the look is taken first and the app keeps running.
-        self.ctx.runtimes.ready(&handle.snapshot().spec.mode)?;
+        if !held {
+            self.ctx.runtimes.ready(&handle.snapshot().spec.mode)?;
+        }
         let outcome = handle
             .request(|reply| Command::Restart {
                 cause,
@@ -1374,6 +1385,7 @@ impl Supervisor {
             ));
         }
         self.refuse_if_closed()?;
+        let _hold_mutation = self.store().holds.mutations.lock().await;
         // every app that takes part: the named ones and the instances of a named cluster
         let mut groups: Vec<(ProcessHandle, Vec<ProcessHandle>)> = Vec::new();
         for id in ids {

@@ -16,6 +16,7 @@ use super::handle::{
     StopOutcome,
 };
 use super::health_task::{self, HealthTask};
+use super::holds::{admission, held_restart, HoldView};
 use super::pids::{self, PidGuard, PidRecord, PidTable};
 use super::registry::Registry;
 use super::stats::{Counted, Kind, Stats};
@@ -32,7 +33,6 @@ use oxidepm_runtime::{
     build_env, group_exists, kill_group, script_env, spawn_group, terminate_group, BuiltinRuntimes,
     GroupChild, LaunchPlan, Origin, Runner, RuntimeSource, Terminated,
 };
-#[cfg(feature = "test-hooks")]
 use parking_lot::Mutex;
 use std::future::Future;
 use std::os::unix::process::ExitStatusExt;
@@ -218,16 +218,28 @@ struct PreparedLaunch {
     pin_owner: Option<Arc<dyn Runner>>,
 }
 
+struct ReadyLaunch {
+    prepared: PreparedLaunch,
+    warnings: Vec<String>,
+    check_deps: bool,
+    needs_slot: bool,
+}
+
+enum LaunchCommit {
+    Spawned,
+    Deferred,
+}
+
 enum PipelineResult {
     /// The plan to launch, and the launch slot to hold until the launch is over (an operator
     /// launch or an adapter launch that needs preparation).
-    Ready(PreparedLaunch, Option<OwnedSemaphorePermit>, Vec<String>),
+    Ready(Box<ReadyLaunch>, Option<OwnedSemaphorePermit>),
     Failed(Error),
 }
 
 struct Pipeline {
     fut: Pin<Box<dyn Future<Output = PipelineResult> + Send>>,
-    building: Arc<AtomicBool>,
+    progress: Arc<Mutex<PipelineProgress>>,
     _count: Counted,
 }
 
@@ -276,6 +288,8 @@ pub struct ProcessActor {
     /// When the running child reaches `max_uptime_secs`; an arm of the loop, nothing to cancel.
     uptime_deadline: Option<Instant>,
     pipeline: Option<Pipeline>,
+    hold: HoldView,
+    hold_parked: bool,
     /// The `pids.json` record of the live child; dropped with it.
     pid_record: Option<PidGuard>,
     /// A placeholder for a stored spec that does not parse: it cannot be started.
@@ -353,6 +367,8 @@ pub fn spawn_process_actor(ctx: &Arc<ActorCtx>, init: ActorInit) -> ProcessHandl
         cron: None,
         uptime_deadline: None,
         pipeline: None,
+        hold: ctx.store.holds.subscribe(parent_id.unwrap_or(id)),
+        hold_parked: false,
         pid_record: None,
         broken: false,
         phase: Arc::new(Notify::new()),
@@ -442,6 +458,9 @@ impl ProcessActor {
                 status = wait_child(&mut self.child), if self.child.is_some() => {
                     self.on_exit(status).await
                 }
+                _ = hold_changed(&mut self.hold), if self.pipeline.is_some() => {
+                    self.on_admission().await
+                }
                 res = poll_pipeline(&mut self.pipeline), if self.pipeline.is_some() => {
                     self.on_pipeline(res).await
                 }
@@ -453,18 +472,20 @@ impl ProcessActor {
                     Flow::Continue
                 }
                 _ = self.phase.notified() => {
-                    self.on_phase();
-                    Flow::Continue
+                    self.on_admission().await
                 }
                 _ = self.kill.cancelled() => {
                     self.hard_kill();
                     Flow::Exit
                 }
             };
-            self.publish();
             if let Flow::Exit = flow {
                 break;
             }
+            if let Flow::Exit = self.on_admission().await {
+                break;
+            }
+            self.publish();
         }
         self.finish();
     }
@@ -571,6 +592,14 @@ impl ProcessActor {
             parent_id: self.parent_id,
             children: Vec::new(),
             generation: self.gen,
+            hold_parked: self.hold_parked,
+            wait_reason: if self.state == State::Waiting && !self.hold_parked {
+                self.pipeline
+                    .as_ref()
+                    .and_then(|pipeline| pipeline.progress.lock().wait_reason.clone())
+            } else {
+                None
+            },
         };
         self.snap_tx.send_replace(Arc::new(snapshot));
     }
@@ -757,17 +786,19 @@ impl ProcessActor {
         self.created_pending = created;
         self.reset_for_operator_launch();
         self.arm_cron();
-        if self.deps_not_ready_yet() {
-            // dependencies that are not running yet: the caller is told at once and the start
-            // finishes (or fails closed) in the background (2.3)
-            self.begin_pipeline(PipelineMode::Operator { gate: true }, Launch::First);
-            self.accept_as_waiting().await;
-            self.publish();
-            let _ = reply.send(Ok(self.outcome(true)));
-            return;
-        }
-        self.pending.push(Pending::Start(reply));
+        self.start_operator_pipeline(Pending::Start(reply)).await;
+    }
+
+    async fn start_operator_pipeline(&mut self, pending: Pending) {
+        let waiting_for_deps = self.deps_not_ready_yet();
+        self.pending.push(pending);
         self.begin_pipeline(PipelineMode::Operator { gate: true }, Launch::First);
+        if waiting_for_deps && !self.hold_parked {
+            self.accept_as_waiting().await;
+            if !self.held(self.launch_kind.cause()) {
+                self.resolve_pending();
+            }
+        }
     }
 
     /// Do the dependencies say "wait" right now? (An errored or vanished one is not a wait: the
@@ -915,20 +946,14 @@ impl ProcessActor {
                 }
                 self.reset_for_operator_launch();
                 self.arm_cron();
-                if self.deps_not_ready_yet() {
-                    self.begin_pipeline(PipelineMode::Operator { gate: true }, Launch::First);
-                    self.publish();
-                    let status = self.run_state().status;
-                    let _ = reply.send(Ok(RestartOutcome {
-                        kind: RestartKind::Restart,
-                        status,
-                    }));
-                    return;
-                }
-                self.pending.push(Pending::Restart(reply));
-                self.begin_pipeline(PipelineMode::Operator { gate: true }, Launch::First);
+                self.start_operator_pipeline(Pending::Restart(reply)).await;
             }
             // the pipeline starts over; earlier replies wait for the new one
+            State::Waiting | State::Building
+                if self.held(cause.cause()) && self.held(self.launch_kind.cause()) =>
+            {
+                self.pending.push(Pending::Restart(reply));
+            }
             State::Waiting | State::Building => {
                 self.drop_pipeline();
                 self.tracker.reset();
@@ -950,6 +975,10 @@ impl ProcessActor {
             | State::Running { .. }
             | State::Unhealthy { .. }
             | State::Stopping => {
+                if self.held(cause.cause()) {
+                    let _ = reply.send(Err(held_restart(&self.spec.name)));
+                    return;
+                }
                 self.terminate(None).await;
                 self.restarts += 1;
                 self.pending.push(Pending::Restart(reply));
@@ -1116,6 +1145,9 @@ impl ProcessActor {
             debug!("Ignoring a stale cron tick for {}", self.spec.name);
             return;
         }
+        if self.held(Cause::Cron) {
+            return;
+        }
         info!("Cron restart triggered for {}", self.spec.name);
         let detail = self.detail();
         self.emit(LifecycleKind::CronFired, Cause::Cron, detail);
@@ -1182,73 +1214,138 @@ impl ProcessActor {
 
     // ---- pipeline ----------------------------------------------------------------------
 
+    fn held(&self, cause: Cause) -> bool {
+        admission(self.hold.borrow().as_deref(), cause, Utc::now()).is_some()
+    }
+
     fn begin_pipeline(&mut self, mode: PipelineMode, launch: Launch) {
         self.launch_kind = launch;
-        let building = Arc::new(AtomicBool::new(false));
-        let waits = match &mode {
-            PipelineMode::Operator { gate } => {
-                (*gate && !self.spec.depends_on.is_empty())
-                    || (*gate && self.spec.startup_delay_ms.unwrap_or(0) > 0)
-            }
-            PipelineMode::Automatic => false,
-        };
-        self.state = if waits {
-            State::Waiting
+        let gate = matches!(mode, PipelineMode::Operator { gate: true });
+        let wait_reason = if gate {
+            self.ctx
+                .registry()
+                .and_then(|registry| match deps::check_now(&registry, &self.spec) {
+                    Verdict::Wait(name) => Some(dependency_wait(&name)),
+                    _ => None,
+                })
+                .or_else(|| {
+                    (self.spec.startup_delay_ms.unwrap_or(0) > 0)
+                        .then(|| "Startup delay".to_string())
+                })
         } else {
-            State::Building
+            None
         };
-        building.store(!waits, Ordering::SeqCst);
+        let progress = Arc::new(Mutex::new(PipelineProgress {
+            deadline: tokio::time::Instant::now()
+                + Duration::from_secs(self.spec.depends_timeout_secs),
+            paused: None,
+            wait_reason,
+        }));
         let origin = if matches!(mode, PipelineMode::Automatic) {
             Origin::Auto
         } else {
             self.launch_origin
         };
-        let fut = run_pipeline(
-            Arc::clone(&self.ctx),
-            Arc::clone(&self.spec),
-            mode,
-            origin,
-            self.plan.clone(),
-            Arc::clone(&building),
-            Arc::clone(&self.phase),
+        let admission = self.pipeline_admission(&progress);
+        self.set_pipeline(
+            Arc::clone(&progress),
+            run_pipeline(
+                Arc::clone(&self.ctx),
+                Arc::clone(&self.spec),
+                mode,
+                origin,
+                self.plan.clone(),
+                admission,
+            ),
         );
+        self.update_phase();
+    }
+
+    fn pipeline_admission(&self, progress: &Arc<Mutex<PipelineProgress>>) -> PipelineAdmission {
+        PipelineAdmission {
+            hold: self.hold.clone(),
+            cause: self.launch_kind.cause(),
+            progress: Arc::clone(progress),
+            phase: Arc::clone(&self.phase),
+        }
+    }
+
+    fn set_pipeline(
+        &mut self,
+        progress: Arc<Mutex<PipelineProgress>>,
+        fut: impl Future<Output = PipelineResult> + Send + 'static,
+    ) {
         self.pipeline = Some(Pipeline {
             fut: Box::pin(fut),
-            building,
+            progress,
             _count: Counted::new(&self.ctx.stats, Kind::Pipeline),
         });
     }
 
     fn drop_pipeline(&mut self) {
         self.pipeline = None;
+        self.hold_parked = false;
     }
 
-    fn on_phase(&mut self) {
-        if let Some(pipeline) = &self.pipeline {
-            let building = pipeline.building.load(Ordering::SeqCst);
-            match self.state {
-                State::Waiting if building => self.state = State::Building,
-                // the final check found a dependency down again: back to waiting
-                State::Building if !building => self.state = State::Waiting,
-                _ => {}
-            }
+    fn update_phase(&mut self) {
+        let Some(pipeline) = &self.pipeline else {
+            return;
+        };
+        self.hold_parked = self.held(self.launch_kind.cause());
+        let mut progress = pipeline.progress.lock();
+        progress.pause(self.hold_parked);
+        self.state = if self.hold_parked || progress.wait_reason.is_some() {
+            State::Waiting
+        } else {
+            State::Building
+        };
+    }
+
+    async fn on_admission(&mut self) -> Flow {
+        self.update_phase();
+        if !self.hold_parked || self.pending.is_empty() {
+            return Flow::Continue;
         }
+        if self.desired != Desired::Running {
+            if let Err(error) = self.ctx.store.set_desired(self.id, Desired::Running).await {
+                self.drop_pipeline();
+                return self.on_launch_failed(error).await;
+            }
+            self.desired = Desired::Running;
+        }
+        self.created_pending = false;
+        self.resolve_pending();
+        Flow::Continue
     }
 
     async fn on_pipeline(&mut self, result: PipelineResult) -> Flow {
-        self.pipeline = None;
+        let previous = self.pipeline.take().expect("polled a pipeline");
+        self.hold_parked = false;
         match result {
-            PipelineResult::Ready(plan, slot, warnings) => {
-                if self.spec.mode.is_cmd() {
-                    self.plan = Some(plan.plan.clone());
-                }
-                self.launch_warnings = warnings;
-                let launched = self.launch(&plan).await;
-                // the slot is free as soon as the launch is over, whatever came of it
+            PipelineResult::Ready(ready, slot) => {
+                let launched = self.launch(&ready.prepared).await;
                 drop(slot);
                 match launched {
-                    Ok(()) => {
+                    Ok(LaunchCommit::Spawned) => {
+                        if self.spec.mode.is_cmd() {
+                            self.plan = Some(ready.prepared.plan.clone());
+                        }
+                        self.launch_warnings = ready.warnings;
                         self.on_launched().await;
+                        Flow::Continue
+                    }
+                    Ok(LaunchCommit::Deferred) => {
+                        let admission = self.pipeline_admission(&previous.progress);
+                        self.set_pipeline(
+                            previous.progress,
+                            finish_preparation(
+                                Arc::clone(&self.ctx),
+                                Arc::clone(&self.spec),
+                                admission,
+                                ready,
+                                None,
+                            ),
+                        );
                         Flow::Continue
                     }
                     Err(e) => self.on_launch_failed(e).await,
@@ -1390,7 +1487,7 @@ impl ProcessActor {
     /// The one place an app process is created: the log files are opened before the
     /// spawn, so a log failure leaves no process, and the pipes are handed to the capture tasks
     /// before the child can fill them.
-    async fn launch(&mut self, launch: &PreparedLaunch) -> Result<()> {
+    async fn launch(&mut self, launch: &PreparedLaunch) -> Result<LaunchCommit> {
         let plan = &launch.plan;
         if self.is_closed() {
             return Err(Error::ShuttingDown);
@@ -1407,10 +1504,16 @@ impl ProcessActor {
             plan.program.display(),
             plan.args
         );
-        let mut child = if launch.adapter {
-            spawn_runtime(plan, launch.invocation.as_deref(), &self.spec)?
-        } else {
-            spawn_group(plan, &build_env(&self.spec, &plan.extra_env))?
+        let mut child = {
+            let hold = self.hold.borrow();
+            if admission(hold.as_deref(), self.launch_kind.cause(), Utc::now()).is_some() {
+                return Ok(LaunchCommit::Deferred);
+            }
+            if launch.adapter {
+                spawn_runtime(plan, launch.invocation.as_deref(), &self.spec)?
+            } else {
+                spawn_group(plan, &build_env(&self.spec, &plan.extra_env))?
+            }
         };
         let pid = child.pid();
         let pgid = child.pgid();
@@ -1505,7 +1608,7 @@ impl ProcessActor {
         } else {
             self.state = State::Running { since };
         }
-        Ok(())
+        Ok(LaunchCommit::Spawned)
     }
 
     /// (Re)arm the cron timer: one per activation, with its own epoch.
@@ -1887,67 +1990,198 @@ async fn sleep_until_opt(deadline: Option<Instant>) {
 /// slot, `prepare`, `plan`, and a last look at the dependencies. If one of them went down while
 /// the build ran, the slot is given back and the launch waits again; the timeout clock started
 /// with the pipeline and is not reset.
+struct PipelineProgress {
+    deadline: tokio::time::Instant,
+    paused: Option<tokio::time::Instant>,
+    wait_reason: Option<String>,
+}
+
+impl PipelineProgress {
+    fn pause(&mut self, held: bool) {
+        if held {
+            self.paused.get_or_insert_with(tokio::time::Instant::now);
+        } else if let Some(start) = self.paused.take() {
+            self.deadline += start.elapsed();
+        }
+    }
+}
+
+struct PipelineAdmission {
+    hold: HoldView,
+    cause: Cause,
+    progress: Arc<Mutex<PipelineProgress>>,
+    phase: Arc<Notify>,
+}
+
+async fn hold_changed(hold: &mut HoldView) {
+    if hold.changed().await.is_err() {
+        std::future::pending().await
+    }
+}
+
+impl PipelineAdmission {
+    fn current(&self) -> Option<Arc<oxidepm_db::AppHold>> {
+        let view = self.hold.borrow();
+        admission(view.as_deref(), self.cause, Utc::now())?;
+        view.clone()
+    }
+
+    async fn wait_open(&mut self) {
+        while let Some(hold) = self.current() {
+            self.progress.lock().pause(true);
+            self.phase.notify_one();
+            match hold.value.expires {
+                None => hold_changed(&mut self.hold).await,
+                Some(at) => {
+                    let delay = (at - Utc::now()).to_std().unwrap_or_default();
+                    tokio::select! {
+                        _ = hold_changed(&mut self.hold) => {}
+                        _ = tokio::time::sleep(delay.min(Duration::from_secs(60))) => {}
+                    }
+                }
+            }
+        }
+        self.progress.lock().pause(false);
+    }
+
+    async fn wait_held(&mut self) {
+        loop {
+            let held = admission(
+                self.hold.borrow_and_update().as_deref(),
+                self.cause,
+                Utc::now(),
+            )
+            .is_some();
+            if held {
+                return;
+            }
+            hold_changed(&mut self.hold).await;
+        }
+    }
+
+    fn report_wait(&self, reason: Option<String>) {
+        let mut progress = self.progress.lock();
+        if progress.wait_reason != reason {
+            progress.wait_reason = reason;
+            self.phase.notify_one();
+        }
+    }
+
+    async fn dependencies(&mut self, ctx: &ActorCtx, spec: &AppSpec) -> Result<bool> {
+        if spec.depends_on.is_empty() {
+            return Ok(true);
+        }
+        let registry = ctx.registry().ok_or(Error::ShuttingDown)?;
+        loop {
+            self.wait_open().await;
+            let deadline = self.progress.lock().deadline;
+            let progress = Arc::clone(&self.progress);
+            let phase = Arc::clone(&self.phase);
+            tokio::select! {
+                biased;
+                _ = self.wait_held() => {}
+                verdict = deps::wait_ready_observing(&registry, spec, deadline, |name| {
+                    let reason = dependency_wait(name);
+                    let mut progress = progress.lock();
+                    if progress.wait_reason.as_deref() != Some(&reason) {
+                        progress.wait_reason = Some(reason);
+                        phase.notify_one();
+                    }
+                }) => return verdict,
+            }
+        }
+    }
+
+    async fn launch_slot(&mut self, ctx: &ActorCtx) -> Result<OwnedSemaphorePermit> {
+        loop {
+            self.wait_open().await;
+            tokio::select! {
+                biased;
+                _ = self.wait_held() => {}
+                slot = ctx.launch_slots.clone().acquire_owned() => {
+                    let slot = slot.map_err(|_| Error::Internal("the launch slots are closed".into()))?;
+                    if self.current().is_none() {
+                        return Ok(slot);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn dependency_wait(name: &str) -> String {
+    format!("Waiting for dependency '{name}'")
+}
+
 async fn run_pipeline(
     ctx: Arc<ActorCtx>,
     spec: Arc<AppSpec>,
     mode: PipelineMode,
     origin: Origin,
     cached: Option<LaunchPlan>,
-    building: Arc<AtomicBool>,
-    phase: Arc<Notify>,
+    mut admission: PipelineAdmission,
 ) -> PipelineResult {
+    admission.wait_open().await;
     let gate = match mode {
         PipelineMode::Automatic => {
             if let Some(plan) = cached {
-                return PipelineResult::Ready(
-                    PreparedLaunch {
+                let ready = ReadyLaunch {
+                    prepared: PreparedLaunch {
                         plan,
                         invocation: None,
                         adapter: false,
                         pin_owner: None,
                     },
-                    None,
-                    Vec::new(),
-                );
+                    warnings: Vec::new(),
+                    check_deps: false,
+                    needs_slot: false,
+                };
+                return PipelineResult::Ready(Box::new(ready), None);
             }
             false
         }
         PipelineMode::Operator { gate } => gate,
     };
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(spec.depends_timeout_secs);
-    // False once a fail-open timeout let the launch through: nothing left to re-check.
     let mut satisfied = true;
     if gate {
-        match gate_wait(&ctx, &spec, deadline).await {
+        match admission.dependencies(&ctx, &spec).await {
             Ok(ok) => satisfied = ok,
             Err(e) => return PipelineResult::Failed(e),
         }
         if let Some(delay_ms) = spec.startup_delay_ms.filter(|ms| *ms > 0) {
+            admission.report_wait(Some("Startup delay".into()));
             info!("Waiting {}ms before starting {}...", delay_ms, spec.name);
             tokio::time::sleep(Duration::from_millis(delay_ms.min(MAX_APP_TIMER_MS))).await;
         }
     }
-    // What a runtime adapter has to say is asked before a launch slot is taken: a hung adapter
-    // then holds up the apps of its runtime only, never a plain `cmd` app or the whole boot.
-    let runner = match ctx.runtimes.runner_for(&spec.mode, origin).await {
+    admission.wait_open().await;
+    // Ask about runtime readiness before taking a launch slot.
+    let runner = ctx.runtimes.runner_for(&spec.mode, origin).await;
+    admission.wait_open().await;
+    let runner = match runner {
         Ok(runner) => runner,
         Err(e) => return PipelineResult::Failed(e),
     };
-    if let Err(e) = runner.consult(&spec).await {
+    let consulted = runner.consult(&spec).await;
+    admission.wait_open().await;
+    if let Err(e) = consulted {
         return PipelineResult::Failed(e);
     }
-    let mut slot = match ctx.launch_slots.clone().acquire_owned().await {
-        Ok(slot) => slot,
-        Err(_) => {
-            return PipelineResult::Failed(Error::Internal("the launch slots are closed".into()))
-        }
+    let mut slot = match admission.launch_slot(&ctx).await {
+        Ok(slot) => Some(slot),
+        Err(e) => return PipelineResult::Failed(e),
     };
-    building.store(true, Ordering::SeqCst);
-    phase.notify_one();
+    admission.report_wait(None);
 
     info!("Preparing {} ({})...", spec.name, spec.mode);
-    let prepared = match runner.prepare(&spec).await {
+    let result = runner.prepare(&spec).await;
+    // A preparation that already began can finish. Free its slot before waiting.
+    if admission.current().is_some() {
+        slot = None;
+        admission.wait_open().await;
+    }
+    let prepared = match result {
         Ok(result) if result.success => result,
         Ok(result) => {
             error!("Prepare failed for {}: {}", spec.name, result.output);
@@ -1956,7 +2190,6 @@ async fn run_pipeline(
         Err(e) => return PipelineResult::Failed(e),
     };
     info!("Prepare successful for {}", spec.name);
-    let warnings = prepared.warnings;
     let adapter = runner.mode_name() == "adapter";
     let invocation = if adapter { prepared.binary_path } else { None };
     let plan = match prepared.plan {
@@ -1966,9 +2199,42 @@ async fn run_pipeline(
             Err(e) => return PipelineResult::Failed(e),
         },
     };
+    let pin_owner = (invocation.is_some() && uses_pinned_binary(&plan)).then(|| Arc::from(runner));
+    let ready = ReadyLaunch {
+        prepared: PreparedLaunch {
+            plan,
+            invocation,
+            adapter,
+            pin_owner,
+        },
+        warnings: prepared.warnings,
+        check_deps: gate && satisfied && !spec.depends_on.is_empty(),
+        needs_slot: true,
+    };
+    finish_preparation(ctx, spec, admission, Box::new(ready), slot).await
+}
 
-    // immediately before the spawn: the dependencies must still be running
-    while gate && satisfied && !spec.depends_on.is_empty() {
+async fn finish_preparation(
+    ctx: Arc<ActorCtx>,
+    spec: Arc<AppSpec>,
+    mut admission: PipelineAdmission,
+    mut ready: Box<ReadyLaunch>,
+    mut slot: Option<OwnedSemaphorePermit>,
+) -> PipelineResult {
+    loop {
+        if admission.current().is_some() {
+            slot = None;
+            admission.wait_open().await;
+        }
+        if ready.needs_slot && slot.is_none() {
+            slot = match admission.launch_slot(&ctx).await {
+                Ok(slot) => Some(slot),
+                Err(e) => return PipelineResult::Failed(e),
+            };
+        }
+        if !ready.check_deps {
+            break;
+        }
         let Some(registry) = ctx.registry() else {
             return PipelineResult::Failed(Error::ShuttingDown);
         };
@@ -1978,51 +2244,15 @@ async fn run_pipeline(
                 return PipelineResult::Failed(Error::DependencyFailed(message))
             }
             Verdict::Wait(name) => {
-                info!(
-                    "Dependency '{}' of {} went down during the build; waiting again",
-                    name, spec.name
-                );
-                drop(slot);
-                building.store(false, Ordering::SeqCst);
-                phase.notify_one();
-                match gate_wait(&ctx, &spec, deadline).await {
-                    Ok(ok) => satisfied = ok,
+                slot = None;
+                admission.report_wait(Some(dependency_wait(&name)));
+                match admission.dependencies(&ctx, &spec).await {
+                    Ok(satisfied) => ready.check_deps = satisfied,
                     Err(e) => return PipelineResult::Failed(e),
                 }
-                slot = match ctx.launch_slots.clone().acquire_owned().await {
-                    Ok(slot) => slot,
-                    Err(_) => {
-                        return PipelineResult::Failed(Error::Internal(
-                            "the launch slots are closed".into(),
-                        ))
-                    }
-                };
-                building.store(true, Ordering::SeqCst);
-                phase.notify_one();
             }
         }
     }
-    let pin_owner = (invocation.is_some() && uses_pinned_binary(&plan)).then(|| Arc::from(runner));
-    PipelineResult::Ready(
-        PreparedLaunch {
-            plan,
-            invocation,
-            adapter,
-            pin_owner,
-        },
-        Some(slot),
-        warnings,
-    )
-}
-
-/// The dependency wait of a pipeline: `Ok(true)` when every dependency is running, `Ok(false)`
-/// when the deadline passed on a `depends_fail_open` spec.
-async fn gate_wait(ctx: &ActorCtx, spec: &AppSpec, deadline: tokio::time::Instant) -> Result<bool> {
-    if spec.depends_on.is_empty() {
-        return Ok(true);
-    }
-    let Some(registry) = ctx.registry() else {
-        return Err(Error::ShuttingDown);
-    };
-    deps::wait_ready(&registry, spec, deadline).await
+    admission.report_wait(None);
+    PipelineResult::Ready(ready, slot)
 }

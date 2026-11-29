@@ -70,7 +70,17 @@ pub fn check_now(registry: &Registry, spec: &AppSpec) -> Verdict {
 /// `Ok(true)`: they are. `Ok(false)`: the deadline passed and the spec is `depends_fail_open`
 /// (a warning was logged; the caller launches anyway). Errors: `DependencyFailed` for an
 /// errored or vanished dependency, `DependencyTimeout` when the deadline passes.
+#[cfg(test)]
 pub async fn wait_ready(registry: &Registry, spec: &AppSpec, deadline: Instant) -> Result<bool> {
+    wait_ready_observing(registry, spec, deadline, |_| {}).await
+}
+
+pub async fn wait_ready_observing(
+    registry: &Registry,
+    spec: &AppSpec,
+    deadline: Instant,
+    mut observe: impl FnMut(&str),
+) -> Result<bool> {
     if spec.depends_on.is_empty() {
         return Ok(true);
     }
@@ -104,6 +114,7 @@ pub async fn wait_ready(registry: &Registry, spec: &AppSpec, deadline: Instant) 
             Verdict::Wait(name) => name,
         };
 
+        observe(&blocking);
         let changes =
             futures::future::select_all(receivers.iter_mut().map(|rx| Box::pin(rx.changed())));
         tokio::select! {

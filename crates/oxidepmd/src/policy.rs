@@ -166,6 +166,7 @@ pub struct Classified {
     /// Only a person may make this request, whatever an adapter was granted: `kill`,
     /// `set_policy` and `reveal` and adapter management.
     pub human_only: bool,
+    pub admission: bool,
 }
 
 /// The tier of a request. An exhaustive `match`: a request that is added without being
@@ -188,6 +189,9 @@ pub fn classify(request: &Request, reveal: bool) -> Classified {
         Request::DaemonStatus => (Tier::Safe, "daemon_status", false, false),
         Request::Stop { .. } => (Tier::Caution, "stop", true, false),
         Request::Restart { .. } => (Tier::Caution, "restart", true, false),
+        Request::SetHold { .. } | Request::ClearHold { .. } => {
+            (Tier::Caution, request.name(), true, false)
+        }
         Request::Reload { .. } => (Tier::Caution, "reload", true, false),
         Request::Start { .. } => (Tier::Dangerous, "start", true, false),
         Request::StartBatch { .. } => (Tier::Dangerous, "start_batch", true, false),
@@ -210,6 +214,7 @@ pub fn classify(request: &Request, reveal: bool) -> Classified {
         mutates,
         global,
         reveal,
+        admission: matches!(request, Request::SetHold { .. } | Request::ClearHold { .. }),
         human_only: reveal
             || matches!(request, Request::Kill | Request::SetPolicy { .. })
             || matches!(request, Request::Adapter(a) if !a.is_read()),
@@ -248,6 +253,13 @@ fn adapter_stage1(
     if classified.tier == Tier::Safe {
         return Ok(());
     }
+    if classified.admission {
+        return if grant.is_some_and(|g| g.admission) {
+            Ok(())
+        } else {
+            Err("the request needs the admission grant".into())
+        };
+    }
     let level = grant.map_or(HostLevel::Read, |g| g.level);
     let needs = match (classified.tier, classified.global) {
         (Tier::Caution, false) => HostLevel::Lifecycle,
@@ -282,7 +294,7 @@ pub fn stage1(
         ActorClass::Human | ActorClass::System => true,
         ActorClass::Ai => match classified.tier {
             Tier::Safe => true,
-            Tier::Caution => !classified.global,
+            Tier::Caution => !classified.global && !classified.admission,
             Tier::Dangerous => false,
         },
         ActorClass::Adapter => match adapter_stage1(grant, classified) {

@@ -5,6 +5,8 @@
 //! [`RequestHandler::execute`] acts on exactly those apps. Every other method is private, so a
 //! request cannot be carried out without the witness the policy hands out.
 
+use crate::supervisor::HoldChange;
+use chrono::{DateTime, Utc};
 use oxidepm_adapter_proto::messages::{ActorView as ActorWire, OutputStream};
 use oxidepm_adapter_proto::VerbTier;
 use oxidepm_core::actor::ActorClass;
@@ -16,6 +18,7 @@ use oxidepm_ipc::{
     Response,
 };
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -163,6 +166,35 @@ impl RequestHandler {
                 pause.release.notified().await;
             }
         }
+        if hold_selector(&request).is_some() {
+            let id = auth.ids()[0];
+            let (result, metadata) = if dry {
+                let plan = HoldChange::from_request(&request, &ctx.actor, Utc::now())
+                    .and_then(|change| self.supervisor.plan_hold(id, &ctx.actor, change))
+                    .map(|item| Response::DryRun {
+                        plan: DryRunPlan::allowed(request.name(), vec![item], Vec::new()),
+                    });
+                (plan, None)
+            } else {
+                let supervisor = Arc::clone(&self.supervisor);
+                let actor = ctx.actor.clone();
+                let grant = ctx.grant;
+                // The database change and its publication finish even if the peer disconnects.
+                let outcome = tokio::spawn(async move {
+                    supervisor
+                        .change_hold(id, &actor, grant.as_ref(), &request)
+                        .await
+                })
+                .await
+                .map_err(|error| Error::Internal(format!("hold update failed: {error}")));
+                match outcome.and_then(|result| result) {
+                    Ok((message, metadata)) => (Ok(Response::ok(message)), Some(metadata)),
+                    Err(error) => (Err(error), None),
+                }
+            };
+            self.finish_with_hold(ticket, &result, metadata);
+            return result;
+        }
         let result = if dry {
             self.plan(auth, request).await
         } else {
@@ -235,7 +267,10 @@ impl RequestHandler {
             return Ok((self.authorize(ctx, request).await?, None));
         }
 
-        let outcome = self.gate_with(ctx, request, &classified, denial).await;
+        let mut hold_targets = Vec::new();
+        let outcome = self
+            .gate_with(ctx, request, &classified, denial, &mut hold_targets)
+            .await;
         let mut record = decision_record(
             self.audit.next_req(),
             ctx,
@@ -244,6 +279,9 @@ impl RequestHandler {
             view,
             dry_run,
         );
+        if !hold_targets.is_empty() {
+            record.targets = Some(hold_targets);
+        }
         match outcome {
             Ok((auth, targets)) => {
                 let Some(lanes) = audit::lanes_for(class, classified.tier, false) else {
@@ -295,9 +333,22 @@ impl RequestHandler {
 
     /// Record what a request did. Never waits and never fails the request.
     pub fn finish(&self, ticket: Option<Ticket>, result: &Result<Response>) {
+        self.finish_with_hold(ticket, result, None);
+    }
+
+    fn finish_with_hold(
+        &self,
+        ticket: Option<Ticket>,
+        result: &Result<Response>,
+        hold: Option<audit::HoldAudit>,
+    ) {
         let Some(ticket) = ticket else { return };
         let ms = ticket.started.elapsed().as_millis() as u64;
         let mut record = result_record(ticket.req, result, ms);
+        if let Some(hold) = hold {
+            record.changed = Some(u64::from(hold.outcome.as_deref() != Some("noop")));
+            record.hold = Some(hold);
+        }
         if ticket.dry_run {
             record.dry_run = Some(true);
         }
@@ -315,8 +366,14 @@ impl RequestHandler {
     /// [`authorize`](Self::authorize), with the apps the request reaches named (for the audit
     /// log).
     async fn gate(&self, ctx: &ReqCtx, request: &Request) -> Result<(Authorized, Vec<Target>)> {
-        self.gate_with(ctx, request, &policy::classify(request, ctx.reveal), None)
-            .await
+        self.gate_with(
+            ctx,
+            request,
+            &policy::classify(request, ctx.reveal),
+            None,
+            &mut Vec::new(),
+        )
+        .await
     }
 
     async fn gate_with(
@@ -325,6 +382,7 @@ impl RequestHandler {
         request: &Request,
         classified: &policy::Classified,
         denial: Option<String>,
+        hold_targets: &mut Vec<Target>,
     ) -> Result<(Authorized, Vec<Target>)> {
         let grant = ctx.grant.as_ref();
         let denied = |e: Error| {
@@ -335,9 +393,33 @@ impl RequestHandler {
             );
             e
         };
+        let hold = if let Some(app) = hold_selector(request) {
+            let selection = self.supervisor.resolve_hold(app).await;
+            if let Ok(id) = selection {
+                let views = self.supervisor.target_views(&[id]);
+                hold_targets.extend(views.iter().filter(|t| t.id == id).map(|t| Target {
+                    id: Some(id),
+                    name: t.name.clone(),
+                }));
+            }
+            Some(selection)
+        } else {
+            None
+        };
         policy::stage1(&ctx.actor, grant, classified).map_err(denied)?;
         if let Some(reason) = denial {
             return Err(denied(Error::PolicyDenied(reason)));
+        }
+        if let Some(selection) = hold {
+            let id = selection?;
+            let targets = self.supervisor.target_views(&[id]);
+            let auth = policy::authorize(&ctx.actor, grant, classified, vec![id], &targets)
+                .map_err(denied)?;
+            self.supervisor
+                .check_hold_owner(id, &ctx.actor)
+                .map_err(denied)?;
+            HoldChange::from_request(request, &ctx.actor, Utc::now())?;
+            return Ok((auth, Vec::new()));
         }
         let is_adapter = ctx.actor.class == ActorClass::Adapter;
 
@@ -470,10 +552,14 @@ impl RequestHandler {
 
     /// Carry out an authorized request. It acts on the apps in `auth` and on nothing else.
     /// `Ping`, `Hello` and `Kill` are answered by the daemon itself and never get here.
-    pub async fn execute(&self, auth: Authorized, request: Request) -> Result<Response> {
+    async fn execute(&self, auth: Authorized, request: Request) -> Result<Response> {
         let ids = auth.ids();
         match request {
-            Request::Ping | Request::Hello { .. } | Request::Kill => Err(Error::Internal(format!(
+            Request::Ping
+            | Request::Hello { .. }
+            | Request::Kill
+            | Request::SetHold { .. }
+            | Request::ClearHold { .. } => Err(Error::Internal(format!(
                 "'{}' is not carried out by the handler",
                 request.name()
             ))),
@@ -673,6 +759,7 @@ impl RequestHandler {
             mutates: false,
             global: false,
             reveal: false,
+            admission: false,
             human_only: false,
         };
         if class == ActorClass::Adapter {
@@ -862,6 +949,7 @@ impl RequestHandler {
             mutates: true,
             global: false,
             reveal: false,
+            admission: false,
             human_only: true,
         };
         let for_ai = policy::Classified {
@@ -870,6 +958,7 @@ impl RequestHandler {
             mutates: true,
             global: false,
             reveal: false,
+            admission: false,
             human_only: false,
         };
         let before_lookup = policy::Classified {
@@ -878,6 +967,7 @@ impl RequestHandler {
             mutates: false,
             global: false,
             reveal: false,
+            admission: false,
             human_only: false,
         };
 
@@ -1392,6 +1482,7 @@ fn verb_classified(verb: &oxidepm_adapter_proto::Verb) -> policy::Classified {
         mutates: verb.writes,
         global: false,
         reveal: false,
+        admission: false,
         human_only: false,
     }
 }
@@ -1417,6 +1508,13 @@ pub fn denied_plan(request: &Request, error: &Error) -> Response {
 
 /// The common part of a decision line. Only an authorized `start` adds its program and
 /// argument digest.
+fn hold_selector(request: &Request) -> Option<&Selector> {
+    match request {
+        Request::SetHold { app, .. } | Request::ClearHold { app } => Some(app),
+        _ => None,
+    }
+}
+
 fn decision_record(
     req: String,
     ctx: &ReqCtx,
@@ -1443,6 +1541,24 @@ fn decision_record(
         | Request::Describe { selector }
         | Request::Logs { selector, .. }
         | Request::SetPolicy { selector, .. } => record.selector = Some(selector.to_string()),
+        Request::SetHold {
+            app,
+            reason,
+            expires,
+            gate_crash_restarts,
+        } => {
+            record.selector = Some(app.to_string());
+            record.hold = Some(audit::HoldAudit {
+                reason_sha256: Some(format!("{:x}", Sha256::digest(reason.trim().as_bytes()))),
+                expires: expires
+                    .as_deref()
+                    .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                    .map(|at| at.to_utc().to_rfc3339()),
+                gate_crash_restarts: Some(*gate_crash_restarts),
+                ..audit::HoldAudit::default()
+            });
+        }
+        Request::ClearHold { app } => record.selector = Some(app.to_string()),
         Request::Start { spec } => {
             record.selector = Some(spec.name.clone());
             record.argc = Some(spec.args.len() as u64);

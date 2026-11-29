@@ -516,6 +516,9 @@ impl Daemon {
 
         let mut handler = RequestHandler::new(Arc::clone(&supervisor));
         handler.set_agent_socket(config.agent_socket, agent.is_some());
+        supervisor
+            .start_hold_expiry(Arc::clone(handler.audit()))
+            .await;
 
         // The adapter table is read before the boot resurrect is spawned below, so an app that
         // needs an adapter finds it there. This starts no process and cannot fail the boot.

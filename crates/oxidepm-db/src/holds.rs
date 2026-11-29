@@ -43,6 +43,7 @@ impl HoldsRepository {
     }
 
     pub async fn set(&self, app_id: u32, value: NewHold) -> Result<AppHold> {
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
         let revision = sqlx::query_scalar(
             "INSERT INTO app_holds (app_id, reason, expires, setter, set_at, gate_crash_restarts)
              SELECT id, ?, ?, ?, ?, ? FROM apps WHERE id = ? AND parent_id IS NULL
@@ -58,10 +59,11 @@ impl HoldsRepository {
         .bind(value.set_at.to_rfc3339())
         .bind(value.gate_crash_restarts)
         .bind(i64::from(app_id))
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(db_error)?
         .ok_or_else(|| Error::AppNotFound(app_id.to_string()))?;
+        tx.commit().await.map_err(db_error)?;
         Ok(AppHold {
             app_id,
             revision,

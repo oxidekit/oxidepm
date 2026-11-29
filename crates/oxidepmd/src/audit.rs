@@ -155,6 +155,40 @@ pub struct AdapterLine {
     pub sha12: Option<String>,
 }
 
+/// Metadata about an admission hold. The display reason stays in state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldAudit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_crash_restarts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+}
+
+impl HoldAudit {
+    pub fn stored(hold: &oxidepm_db::AppHold, outcome: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        Self {
+            reason_sha256: Some(format!(
+                "{:x}",
+                Sha256::digest(hold.value.reason.as_bytes())
+            )),
+            expires: hold.value.expires.map(|at| at.to_rfc3339()),
+            gate_crash_restarts: Some(hold.value.gate_crash_restarts),
+            revision: Some(hold.revision.clone()),
+            setter: Some(hold.value.setter.clone()),
+            outcome: Some(outcome.to_string()),
+        }
+    }
+}
+
 /// One line of the audit log. Every field but `v`, `seq`, `ts` and `phase` is absent when it does
 /// not apply. There is deliberately no field for environment values, scripts, the argument
 /// vector, log text, the app spec or an adapter's configuration.
@@ -229,6 +263,8 @@ pub struct Record {
     /// The text of a note.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<HoldAudit>,
 }
 
 /// The names of every key a record may have, nested ones included.
@@ -274,6 +310,13 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "sha12",
     "end_user",
     "text",
+    "hold",
+    "reason_sha256",
+    "expires",
+    "gate_crash_restarts",
+    "revision",
+    "setter",
+    "outcome",
 ];
 
 /// `s` cut to `max` characters.
@@ -323,6 +366,7 @@ impl Record {
             adapter: None,
             end_user: None,
             text: None,
+            hold: None,
         }
     }
 

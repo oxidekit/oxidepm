@@ -166,6 +166,7 @@ impl super::Supervisor {
                 }
 
                 let (code, signal) = (state.last_exit_code, state.last_exit_signal);
+                let hold = self.effective_hold(&handle, super::Cause::User);
                 AppStatusSnapshot {
                     id: handle.id,
                     name: snap.spec.name.clone(),
@@ -175,7 +176,9 @@ impl super::Supervisor {
                     tree,
                     seconds_since_output,
                     restarts: state.restarts,
-                    hold_reason: None,
+                    hold_reason: hold.as_ref().map(|hold| hold.value.reason.clone()),
+                    hold_until: hold.as_ref().and_then(|hold| hold.value.expires),
+                    wait_reason: snap.wait_reason.clone(),
                     health,
                     last_exit: (code.is_some() || signal.is_some())
                         .then_some(StatusExit { code, signal }),

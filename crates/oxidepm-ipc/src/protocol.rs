@@ -25,6 +25,7 @@ pub const FEATURES: &[&str] = &[
     "audit",
     "dry-run",
     "streaming",
+    "hold",
 ];
 
 /// One request line on the wire: the request plus who sent it and with what rights.
@@ -122,8 +123,14 @@ pub struct AppStatusSnapshot {
     pub tree: ProcessTreeStats,
     pub seconds_since_output: Option<u64>,
     pub restarts: u32,
-    /// Reserved for a wait or hold reason.
+    /// Reason for the effective app hold, including an inherited cluster hold.
+    #[serde(default)]
     pub hold_reason: Option<String>,
+    #[serde(default)]
+    pub hold_until: Option<DateTime<Utc>>,
+    /// The dependency or startup delay currently holding up the launch.
+    #[serde(default)]
+    pub wait_reason: Option<String>,
     pub health: StatusHealth,
     pub last_exit: Option<StatusExit>,
 }
@@ -262,6 +269,19 @@ pub enum Request {
     /// Restart process(es)
     Restart { selector: Selector },
 
+    /// Park launches for one registered app.
+    SetHold {
+        app: Selector,
+        reason: String,
+        #[serde(default)]
+        expires: Option<String>,
+        #[serde(default = "gate_crash_restarts_by_default")]
+        gate_crash_restarts: bool,
+    },
+
+    /// Release a hold on one registered app.
+    ClearHold { app: Selector },
+
     /// Delete process(es) from registry
     Delete { selector: Selector },
 
@@ -324,6 +344,10 @@ pub enum Request {
     Adapter(Box<crate::adapter::AdapterRequest>),
 }
 
+fn gate_crash_restarts_by_default() -> bool {
+    true
+}
+
 impl Request {
     /// The request's name on the wire (the `type` tag), for logs.
     pub fn name(&self) -> &'static str {
@@ -334,6 +358,8 @@ impl Request {
             Request::StartBatch { .. } => "start_batch",
             Request::Stop { .. } => "stop",
             Request::Restart { .. } => "restart",
+            Request::SetHold { .. } => "set_hold",
+            Request::ClearHold { .. } => "clear_hold",
             Request::Delete { .. } => "delete",
             Request::Status => "status",
             Request::StatusSnapshot => "status_snapshot",

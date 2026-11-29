@@ -15,6 +15,15 @@ pub(super) fn refusal(error: &Error) -> String {
 }
 
 /// A size as the plans print it.
+fn hold_wait_item(handle: &ProcessHandle, hold: &oxidepm_db::AppHold) -> PlannedItem {
+    PlannedItem::new(
+        Some(handle.id),
+        handle.snapshot().spec.name.clone(),
+        "would_wait",
+    )
+    .detail(super::holds::wait_description(&hold.value))
+}
+
 fn bytes(n: u64) -> String {
     format!("{n} B")
 }
@@ -124,6 +133,11 @@ impl Supervisor {
     /// does wait for them.
     pub fn plan_restart(&self, ids: &[u32], reload: bool) -> Result<Vec<PlannedItem>> {
         self.refuse_if_closed()?;
+        let cause = if reload {
+            super::Cause::Reload
+        } else {
+            super::Cause::User
+        };
         let mut items = Vec::new();
         for id in ids {
             let handle = match self.planned_handle(*id) {
@@ -134,6 +148,16 @@ impl Supervisor {
                 }
             };
             let snap = handle.snapshot();
+            if let Some(hold) = self.effective_hold(&handle, cause) {
+                let item = if super::holds::has_live_child(&handle, self) {
+                    PlannedItem::new(Some(handle.id), snap.spec.name.clone(), "refuse")
+                        .detail(refusal(&super::holds::held_restart(&snap.spec.name)))
+                } else {
+                    hold_wait_item(&handle, &hold)
+                };
+                items.push(item);
+                continue;
+            }
             let (action, mut detail) = match snap.state.status {
                 AppStatus::Stopped | AppStatus::Errored => (
                     "start",
@@ -440,6 +464,9 @@ impl Supervisor {
                 let e = Error::AppAlreadyExists(spec.name.clone());
                 return PlannedItem::new(id, spec.name.clone(), "refuse").detail(refusal(&e));
             }
+            if let Some(hold) = self.effective_hold(handle, super::Cause::User) {
+                return hold_wait_item(handle, &hold);
+            }
         }
         let mut parts = vec![
             format!("runtime {}", spec.mode),
@@ -645,9 +672,13 @@ impl Supervisor {
                 Some(e) => PlannedItem::new(Some(handle.id), snap.spec.name.clone(), "refuse")
                     .detail(refusal(e)),
                 None => {
-                    let item =
-                        PlannedItem::new(Some(handle.id), snap.spec.name.clone(), "would_start")
-                            .detail(format!("it is meant to run and is {}", snap.state.status));
+                    let item = match self.effective_hold(handle, super::Cause::Resurrect) {
+                        Some(hold) => hold_wait_item(handle, &hold),
+                        None => {
+                            PlannedItem::new(Some(handle.id), snap.spec.name.clone(), "would_start")
+                                .detail(format!("it is meant to run and is {}", snap.state.status))
+                        }
+                    };
                     match layers.get(&snap.spec.name) {
                         Some(layer) => item.order(*layer),
                         None => item,

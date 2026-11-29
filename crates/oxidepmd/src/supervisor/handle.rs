@@ -241,6 +241,8 @@ pub struct Snapshot {
     /// Bumps for every spawned child.
     #[allow(dead_code)] // read by the tests
     pub generation: u64,
+    pub hold_parked: bool,
+    pub wait_reason: Option<String>,
 }
 
 impl Snapshot {
@@ -253,6 +255,8 @@ impl Snapshot {
             parent_id,
             children: Vec::new(),
             generation: 0,
+            hold_parked: false,
+            wait_reason: None,
         }
     }
 }

@@ -16,8 +16,10 @@ use super::handle::{
     AppId, CmdCtx, Command, HandleKind, HandleParts, ProcessHandle, RestartCause, RestartKind,
     RestartOutcome, Snapshot, StartOrigin, StartOutcome, StopOutcome,
 };
+use super::holds::held_restart;
 use super::instance_count_message;
 use super::stats::{Counted, Kind};
+use chrono::Utc;
 use oxidepm_core::{AppSpec, AppStatus, Desired, Error, Result, RunState};
 use std::sync::Arc;
 use std::time::Duration;
@@ -238,7 +240,14 @@ impl GroupActor {
         let handles = self.child_handles();
         let statuses: Vec<AppStatus> = handles.iter().map(|h| h.snapshot().state.status).collect();
         let mut state = RunState::new(self.id);
-        state.status = derive_status(&statuses);
+        state.status = if !handles.is_empty()
+            && handles.len() == self.children.len()
+            && handles.iter().all(|h| h.snapshot().hold_parked)
+        {
+            AppStatus::Waiting
+        } else {
+            derive_status(&statuses)
+        };
         state.port = self.spec.port;
         state.started_at = handles
             .iter()
@@ -253,6 +262,8 @@ impl GroupActor {
         let (state, _) = self.derived();
         let snapshot = Snapshot {
             spec: Arc::clone(&self.spec),
+            hold_parked: state.status == AppStatus::Waiting,
+            wait_reason: None,
             state,
             desired: self.desired,
             parent_id: None,
@@ -446,7 +457,13 @@ impl GroupActor {
             self.publish();
             return (Err(Error::ProcessStartFailed(message)), false);
         }
-        if created {
+        if created && self.derived().0.status == AppStatus::Waiting {
+            if let Err(error) = self.ctx.store.set_desired(self.id, Desired::Running).await {
+                let exit = self.rollback(&ctx).await;
+                return (Err(error), exit);
+            }
+            self.desired = Desired::Running;
+        } else if created {
             // every instance launched: the cluster is meant to run
             match self.ctx.store.set_desired(self.id, Desired::Running).await {
                 Ok(()) => self.desired = Desired::Running,
@@ -547,6 +564,19 @@ impl GroupActor {
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::ShuttingDown);
         }
+        let children = self.child_handles();
+        if self
+            .ctx
+            .store
+            .holds
+            .effective(self.id, cause.cause(), Utc::now())
+            .is_some()
+            && children
+                .iter()
+                .any(|child| child.snapshot().state.pid.is_some())
+        {
+            return Err(held_restart(&self.spec.name));
+        }
         if self.desired != Desired::Running {
             self.ctx
                 .store
@@ -555,7 +585,7 @@ impl GroupActor {
             self.desired = Desired::Running;
         }
         let instance_ctx = ctx.for_instance();
-        let restarts = self.child_handles().into_iter().map(|child| {
+        let restarts = children.into_iter().map(|child| {
             let instance_ctx = instance_ctx.clone();
             async move {
                 child
