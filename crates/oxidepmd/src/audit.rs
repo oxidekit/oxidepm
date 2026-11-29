@@ -1595,6 +1595,14 @@ mod tests {
         });
         r.end_user = Some("e".repeat(500));
         r.text = Some("t".repeat(2000));
+        r.hold = Some(HoldAudit {
+            reason_sha256: Some("a".repeat(64)),
+            expires: Some(now_ts()),
+            gate_crash_restarts: Some(false),
+            revision: Some("b".repeat(32)),
+            setter: Some("adapter:guard".into()),
+            outcome: Some("set".into()),
+        });
         r
     }
 
@@ -1658,6 +1666,7 @@ mod tests {
         }
         for banned in [
             "env", "args", "hooks", "script", "spec", "config", "log", "password", "token",
+            "reason",
         ] {
             assert!(!ALLOWED_KEYS.contains(&banned), "{banned}");
         }

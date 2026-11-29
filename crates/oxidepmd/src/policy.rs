@@ -290,11 +290,17 @@ pub fn stage1(
     grant: Option<&AdapterGrant>,
     classified: &Classified,
 ) -> Result<()> {
+    if classified.admission && matches!(actor.class, ActorClass::Ai | ActorClass::System) {
+        return Err(Error::PolicyDenied(format!(
+            "{} may not set or clear holds",
+            actor.wire()
+        )));
+    }
     let allowed = match actor.class {
         ActorClass::Human | ActorClass::System => true,
         ActorClass::Ai => match classified.tier {
             Tier::Safe => true,
-            Tier::Caution => !classified.global && !classified.admission,
+            Tier::Caution => !classified.global,
             Tier::Dangerous => false,
         },
         ActorClass::Adapter => match adapter_stage1(grant, classified) {
@@ -655,6 +661,8 @@ mod tests {
                 | Request::StartBatch { .. }
                 | Request::Stop { .. }
                 | Request::Restart { .. }
+                | Request::SetHold { .. }
+                | Request::ClearHold { .. }
                 | Request::Delete { .. }
                 | Request::Status
                 | Request::StatusSnapshot
@@ -706,6 +714,17 @@ mod tests {
             ),
             (Request::Stop { selector: sel() }, Tier::Caution, true),
             (Request::Restart { selector: sel() }, Tier::Caution, true),
+            (
+                Request::SetHold {
+                    app: sel(),
+                    reason: "Maintenance".into(),
+                    expires: None,
+                    gate_crash_restarts: true,
+                },
+                Tier::Caution,
+                true,
+            ),
+            (Request::ClearHold { app: sel() }, Tier::Caution, true),
             (Request::Reload { selector: sel() }, Tier::Caution, true),
             (Request::Save { force: false }, Tier::Caution, true),
             (Request::Resurrect, Tier::Caution, true),
@@ -792,7 +811,7 @@ mod tests {
         let mut names: Vec<&str> = all.iter().map(|(r, ..)| r.name()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 20, "one entry per request: {names:?}");
+        assert_eq!(names.len(), 22, "one entry per request: {names:?}");
         for (request, tier, mutates) in &all {
             let c = classify(request, false);
             assert_eq!((c.tier, c.mutates), (*tier, *mutates), "{}", request.name());

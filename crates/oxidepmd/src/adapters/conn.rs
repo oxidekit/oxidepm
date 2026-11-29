@@ -413,6 +413,11 @@ impl StrikeHandle {
 /// (`adapters/hostapi.rs`) answers them.
 #[async_trait]
 pub trait Inbound: Send + Sync {
+    /// Whether the process is restricted to host reads.
+    fn read_only(&self) -> bool {
+        false
+    }
+
     /// Optionally create a handler with state and strikes specific to this connection.
     fn for_connection(&self, _strikes: StrikeHandle) -> Option<Arc<dyn Inbound>> {
         None

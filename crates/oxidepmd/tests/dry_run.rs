@@ -1364,3 +1364,98 @@ fn dry_run_changes_nothing() {
         .collect();
     assert!(differing.is_empty(), "files that changed: {differing:?}");
 }
+
+#[test]
+fn hold_plans_match_admission_without_side_effects() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let dir = workdir(&tmp);
+    let daemon = DaemonProc::spawn(&home);
+    let stopped = app(&dir, "stopped", json!({}));
+    let live = app(&dir, "alive", json!({}));
+    let mut failed = app(&dir, "failed", json!({"restart_mode":"never"}));
+    failed["command"] = "sh".into();
+    failed["args"] = json!(["-c", "exit 7"]);
+    start(&daemon, stopped.clone());
+    start(&daemon, live);
+    start(&daemon, failed);
+    assert_eq!(
+        daemon.rpc(json!({"type":"stop","selector":by_name("stopped")}))["type"],
+        "stopped"
+    );
+
+    let deadline = Instant::now() + common::WAIT_CAP;
+    while status_of(&daemon, "failed")["state"]["status"] != "errored" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let expiry = (chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339();
+    let set = |name| {
+        json!({
+            "type":"set_hold", "app":by_name(name), "reason":"Maintenance", "expires":expiry,
+        })
+    };
+    let clear = |name| json!({"type":"clear_hold","app":by_name(name)});
+    for app in ["stopped", "failed"] {
+        assert_eq!(daemon.rpc(set(app))["type"], "ok");
+    }
+
+    let decision = dry(&daemon, None, set("alive"));
+    assert_eq!(item(plan_of(&decision), "alive")["action"], "set_hold");
+    let view = || {
+        daemon.rpc(json!({"type":"status_snapshot"}))["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                json!([
+                    r["id"],
+                    r["state"],
+                    r["pid"],
+                    r["hold_reason"],
+                    r["hold_until"]
+                ])
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = view();
+    assert!(before
+        .iter()
+        .any(|row| row[2].is_number() && row[3].is_null()));
+    let denied = dry(&daemon, Some("ai:agent"), clear("stopped"));
+    assert_eq!(
+        plan_of(&denied)["decision"]["code"],
+        "E_POLICY_DENIED",
+        "{denied}"
+    );
+    let plan = dry(&daemon, None, clear("stopped"));
+    assert_eq!(item(plan_of(&plan), "stopped")["action"], "clear_hold");
+
+    for (request, name) in [
+        (json!({"type":"start","spec":stopped}), "stopped"),
+        (json!({"type":"start_batch","specs":[stopped]}), "stopped"),
+        (json!({"type":"resurrect"}), "failed"),
+    ] {
+        let reply = dry(&daemon, None, request);
+        let app = item(plan_of(&reply), name);
+        assert_eq!(app["action"], "would_wait", "{reply}");
+        assert!(
+            detail(app).contains("Maintenance") && detail(app).contains(&expiry),
+            "{reply}"
+        );
+    }
+    assert_eq!(view(), before);
+    assert_eq!(daemon.rpc(set("alive"))["type"], "ok");
+    let before = view();
+    for op in ["restart", "reload"] {
+        let reply = dry(
+            &daemon,
+            None,
+            json!({"type":op,"selector":by_name("alive")}),
+        );
+        let app = item(plan_of(&reply), "alive");
+        assert_eq!(app["action"], "refuse", "{reply}");
+        assert!(detail(app).contains("E_BUSY"), "{reply}");
+    }
+    assert_eq!(view(), before);
+}

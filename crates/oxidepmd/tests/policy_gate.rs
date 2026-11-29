@@ -199,3 +199,45 @@ async fn broken_stored_apps_preserve_protection() {
         }
     }
 }
+
+#[test]
+fn ai_without_verified_ownership_cannot_change_holds() {
+    use common::daemon::DaemonProc;
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = DaemonProc::spawn(&dir.path().join("home"));
+    let mut spec = oxidepm_core::AppSpec::new(
+        "worker".into(),
+        oxidepm_core::Runtime::CMD,
+        "sleep".into(),
+        dir.path().into(),
+    );
+    spec.args.push("300".into());
+    spec.ai_control = true;
+    spec.tags.push("agent".into());
+    let response = daemon.rpc(json!({"type":"start","spec":spec}));
+    assert_eq!(response["type"], "started");
+    let target = json!({"by":"name","value":"worker"});
+    let set = json!({"type":"set_hold","app":target,"reason":"Maintenance"});
+    let clear = json!({"type":"clear_hold","app":target});
+    for (socket, actor) in [
+        (daemon.socket(), "ai:agent"),
+        (daemon.agent_socket(), "human:agent"),
+        (daemon.agent_socket(), "ai:agent"),
+    ] {
+        let answer = daemon.rpc_on(&socket, "hold-ai", Some(actor), set.clone());
+        assert_eq!(answer["response"]["code"], "E_POLICY_DENIED", "{answer}");
+        let row = daemon.rpc(json!({"type":"status_snapshot"}));
+        assert!(row["apps"][0]["hold_reason"].is_null());
+    }
+    assert_eq!(daemon.rpc(set)["type"], "ok");
+    for (socket, actor) in [
+        (daemon.socket(), "ai:agent"),
+        (daemon.agent_socket(), "human:agent"),
+        (daemon.agent_socket(), "ai:agent"),
+    ] {
+        let answer = daemon.rpc_on(&socket, "release-ai", Some(actor), clear.clone());
+        assert_eq!(answer["response"]["code"], "E_POLICY_DENIED", "{answer}");
+        let row = daemon.rpc(json!({"type":"status_snapshot"}));
+        assert_eq!(row["apps"][0]["hold_reason"], "Maintenance");
+    }
+}

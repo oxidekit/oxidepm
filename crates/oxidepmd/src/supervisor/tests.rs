@@ -1622,3 +1622,426 @@ async fn log_replies_keep_a_bounded_tail_from_each_stream() {
     assert!(lines.iter().any(|line| line == "out"));
     assert!(lines.iter().any(|line| line == "err"));
 }
+
+async fn change_hold(
+    fx: &Fixture,
+    id: u32,
+    expires: Option<chrono::DateTime<chrono::Utc>>,
+    gate: bool,
+) -> CoreResult<()> {
+    use oxidepm_core::actor::{ActorClass, ActorId, Via};
+    let actor = ActorId::new(ActorClass::Human, "operator", Via::Main);
+    fx.sup
+        .change_hold(
+            id,
+            &actor,
+            None,
+            &oxidepm_ipc::Request::SetHold {
+                app: Selector::ById(id),
+                reason: "Maintenance".into(),
+                expires: expires.map(|at| at.to_rfc3339()),
+                gate_crash_restarts: gate,
+            },
+        )
+        .await
+        .map(|_| ())
+}
+
+async fn release_hold(fx: &Fixture, id: u32) -> CoreResult<()> {
+    use oxidepm_core::actor::{ActorClass, ActorId, Via};
+    let actor = ActorId::new(ActorClass::Human, "operator", Via::Main);
+    fx.sup
+        .change_hold(
+            id,
+            &actor,
+            None,
+            &oxidepm_ipc::Request::ClearHold {
+                app: Selector::ById(id),
+            },
+        )
+        .await
+        .map(|_| ())
+}
+
+#[test]
+fn admission_follows_launch_cause_and_expiry() {
+    use super::{holds::admission, Cause};
+    use chrono::{TimeDelta, Utc};
+    use oxidepm_db::{AppHold, NewHold};
+
+    let now: chrono::DateTime<Utc> = "2030-01-01T12:00:00Z".parse().unwrap();
+    let mut hold = AppHold {
+        app_id: 1,
+        revision: "first".into(),
+        value: NewHold {
+            reason: "Maintenance".into(),
+            expires: None,
+            setter: "human:operator".into(),
+            set_at: now,
+            gate_crash_restarts: true,
+        },
+    };
+    for cause in [
+        Cause::User,
+        Cause::Resurrect,
+        Cause::Group,
+        Cause::Reload,
+        Cause::Cron,
+        Cause::Crash,
+        Cause::Health,
+        Cause::Limit,
+    ] {
+        assert!(admission(None, cause, now).is_none());
+        for gate in [true, false] {
+            hold.value.gate_crash_restarts = gate;
+            for expires in [
+                None,
+                Some(now + TimeDelta::seconds(1)),
+                Some(now),
+                Some(now - TimeDelta::seconds(1)),
+            ] {
+                hold.value.expires = expires;
+                let expected = expires.is_none_or(|at| at > now) && (cause != Cause::Crash || gate);
+                assert_eq!(
+                    admission(Some(&hold), cause, now).is_some(),
+                    expected,
+                    "{cause:?}, {gate}, {expires:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn hold_expiry_resumes_once_and_ignores_old_timer() {
+    use chrono::{TimeDelta, Utc};
+    let fx = fixture().await;
+    let (spec, _) = fx.sleeper("ut-expiry");
+    let id = fx.sup.start(spec.clone()).await.unwrap();
+    fx.sup.stop(id).await.unwrap();
+    let now = Utc::now();
+    let first_at = now + TimeDelta::minutes(1);
+    let next_at = now + TimeDelta::minutes(2);
+    change_hold(&fx, id, Some(first_at), true).await.unwrap();
+    let handle = fx.handle("ut-expiry");
+    let first = fx.sup.effective_hold(&handle, super::Cause::User).unwrap();
+    assert_eq!(fx.sup.start(spec).await.unwrap(), id);
+    assert_eq!(fx.state("ut-expiry").await.status, AppStatus::Waiting);
+    change_hold(&fx, id, Some(next_at), true).await.unwrap();
+    let second = fx.sup.effective_hold(&handle, super::Cause::User).unwrap();
+    let audit = crate::audit::Audit::new(&fx.paths);
+    fx.sup.expire_hold(&first, first_at, &audit).await.unwrap();
+    assert_eq!(fx.sup.status_snapshot()[0].hold_until, Some(next_at));
+    assert_eq!(handle.snapshot().generation, 1);
+    fx.sup.expire_hold(&second, next_at, &audit).await.unwrap();
+    fx.sup.expire_hold(&second, next_at, &audit).await.unwrap();
+    fx.wait_for("ut-expiry", "release by expiry", |s| s.pid.is_some())
+        .await;
+    assert_eq!(handle.snapshot().generation, 2);
+    let row = &fx.sup.status_snapshot()[0];
+    assert!(row.hold_reason.is_none() && row.hold_until.is_none());
+}
+
+#[tokio::test]
+async fn held_cron_ticks_are_skipped() {
+    let fx = fixture().await;
+    let (mut spec, _) = fx.sleeper("ut-cron-hold");
+    spec.restart_cron = Some("0 0 1 1 *".into());
+    let id = fx.sup.start(spec).await.unwrap();
+    let handle = fx.handle("ut-cron-hold");
+    let before = handle.snapshot();
+    change_hold(&fx, id, None, true).await.unwrap();
+    // arm_cron advances the epoch for every new operator start.
+    for _ in 0..3 {
+        assert!(handle.try_post(Command::CronRestart { cron_epoch: 1 }));
+    }
+    handle
+        .request(|reply| Command::FlushLogs { reply })
+        .await
+        .unwrap();
+    assert_eq!(handle.snapshot().state.pid, before.state.pid);
+    assert_eq!(handle.snapshot().state.restarts, before.state.restarts);
+    release_hold(&fx, id).await.unwrap();
+    assert_eq!(handle.snapshot().generation, before.generation);
+    assert!(handle.try_post(Command::CronRestart { cron_epoch: 1 }));
+    fx.wait_for("ut-cron-hold", "next cron restart", |s| {
+        s.pid.is_some() && s.pid != before.state.pid
+    })
+    .await;
+    assert_eq!(handle.snapshot().state.restarts, before.state.restarts + 1);
+}
+
+fn exiting_fixture(fx: &Fixture, app: &str, code: i32) -> AppSpec {
+    let mut spec = fx.cmd(app, &format!(
+        "if test ! -e {app}.once; then touch {app}.once; while test ! -e {app}.exit; do sleep 0.02; done; exit {code}; fi; exec sleep 300"
+    ));
+    spec.restart_policy.restart_delay_ms = 20;
+    spec
+}
+
+#[tokio::test]
+async fn held_exit_restart_resumes_the_same_attempt() {
+    let fx = fixture().await;
+    let name = "ut-exit-hold";
+    let id = fx.sup.start(exiting_fixture(&fx, name, 7)).await.unwrap();
+    change_hold(&fx, id, None, true).await.unwrap();
+    std::fs::write(fx.file(&format!("{name}.exit")), "").unwrap();
+    let waiting = fx
+        .wait_for(name, "exit replacement parked", |s| {
+            s.status == AppStatus::Waiting
+        })
+        .await;
+    assert_eq!(waiting.restarts, 1);
+    assert_eq!(waiting.last_exit_code, Some(7));
+    assert_eq!(fx.handle(name).snapshot().generation, 1);
+    release_hold(&fx, id).await.unwrap();
+    let running = fx
+        .wait_for(name, "exit replacement admitted", |s| s.pid.is_some())
+        .await;
+    assert_eq!(running.restarts, 1);
+    assert_eq!(fx.handle(name).snapshot().generation, 2);
+
+    let name = "ut-exit-permanent";
+    let mut spec = exiting_fixture(&fx, name, 7);
+    spec.restart_mode = oxidepm_core::RestartMode::Never;
+    let id = fx.sup.start(spec).await.unwrap();
+    change_hold(&fx, id, None, true).await.unwrap();
+    std::fs::write(fx.file(&format!("{name}.exit")), "").unwrap();
+    fx.wait_for(name, "restart policy leaves app errored", |s| {
+        s.status == AppStatus::Errored
+    })
+    .await;
+    release_hold(&fx, id).await.unwrap();
+    assert_eq!(fx.handle(name).snapshot().generation, 1);
+}
+
+#[tokio::test]
+async fn exit_restart_can_bypass_hold_when_configured() {
+    let fx = fixture().await;
+    for (name, code) in [("ut-crash-bypass", 7), ("ut-clean-bypass", 0)] {
+        let mut spec = exiting_fixture(&fx, name, code);
+        spec.restart_mode = oxidepm_core::RestartMode::Always;
+        let id = fx.sup.start(spec).await.unwrap();
+        let before = fx.state(name).await.pid;
+        change_hold(&fx, id, None, false).await.unwrap();
+        std::fs::write(fx.file(&format!("{name}.exit")), "").unwrap();
+        fx.wait_for(name, "ordinary exit replacement", |s| {
+            s.pid.is_some() && s.pid != before
+        })
+        .await;
+        assert_eq!(fx.handle(name).snapshot().generation, 2);
+        assert!(matches!(fx.sup.restart(id).await, Err(Error::Busy(_))));
+        assert!(fx
+            .sup
+            .status_snapshot()
+            .into_iter()
+            .any(|row| row.id == id && row.hold_reason.is_some()));
+    }
+}
+
+#[tokio::test]
+async fn health_and_limit_replacements_obey_hold() {
+    let fx = fixture().await;
+    for (app, health) in [("ut-health-hold", true), ("ut-limit-hold", false)] {
+        let (mut spec, _) = fx.sleeper(app);
+        spec.restart_policy.restart_delay_ms = 20;
+        if health {
+            let mut check = oxidepm_core::HealthCheck::script("true");
+            check.action = oxidepm_core::HealthAction::Restart;
+            spec.health_check = Some(check);
+        }
+        let id = fx.sup.start(spec).await.unwrap();
+        let handle = fx.handle(app);
+        let proc = handle.live().proc().unwrap();
+        change_hold(&fx, id, None, false).await.unwrap();
+        let event = if health {
+            Command::HealthFailed {
+                gen: proc.gen,
+                failures: 3,
+                message: "fixture".into(),
+            }
+        } else {
+            memory_limit(proc.gen)
+        };
+        assert!(handle.try_post(event));
+        let waiting = fx
+            .wait_for(app, "enforced replacement parked", |s| {
+                s.status == AppStatus::Waiting
+            })
+            .await;
+        assert!(!alive(proc.pid));
+        assert_eq!(waiting.restarts, 1);
+        assert_eq!(handle.snapshot().generation, 1);
+        release_hold(&fx, id).await.unwrap();
+        fx.wait_for(app, "enforced replacement admitted", |s| s.pid.is_some())
+            .await;
+        assert_eq!(handle.snapshot().generation, 2);
+    }
+}
+
+#[tokio::test]
+async fn hold_committed_before_spawn_blocks_ready_pipeline() {
+    use super::actor::SpawnPause;
+    let fx = fixture().await;
+    for cached in [false, true] {
+        let name = if cached {
+            "ut-cached-race"
+        } else {
+            "ut-ready-race"
+        };
+        let id;
+        let mut start = None;
+        let pause = SpawnPause {
+            reached: Default::default(),
+            release: Default::default(),
+        };
+        if cached {
+            id = fx.sup.start(exiting_fixture(&fx, name, 7)).await.unwrap();
+            *fx.sup.ctx.before_spawn_pause.lock() = Some(pause.clone());
+            std::fs::write(fx.file(&format!("{name}.exit")), "").unwrap();
+        } else {
+            let (spec, _) = fx.sleeper(name);
+            let registered = fx.sup.register_for_start(spec).await.unwrap();
+            id = registered.handle.id;
+            *fx.sup.ctx.before_spawn_pause.lock() = Some(pause.clone());
+            let sup = Arc::clone(&fx.sup);
+            start = Some(tokio::spawn(async move {
+                sup.send_first_start(registered).await
+            }));
+        }
+        tokio::time::timeout(Duration::from_secs(5), pause.reached.notified())
+            .await
+            .unwrap();
+        change_hold(&fx, id, None, true).await.unwrap();
+        pause.release.notify_one();
+        fx.wait_for(name, "ready launch parked", |s| {
+            s.status == AppStatus::Waiting && s.pid.is_none()
+        })
+        .await;
+        if let Some(start) = start {
+            assert_eq!(start.await.unwrap().unwrap().status, AppStatus::Waiting);
+        }
+        assert_eq!(
+            fx.sup.ctx.launch_slots.available_permits(),
+            super::SupervisorConfig::default().launch_concurrency
+        );
+        assert_eq!(fx.handle(name).snapshot().generation, u64::from(cached));
+        release_hold(&fx, id).await.unwrap();
+        fx.wait_for(name, "ready launch released", |s| s.pid.is_some())
+            .await;
+        assert_eq!(fx.handle(name).snapshot().generation, u64::from(cached) + 1);
+    }
+
+    let pause = fx.sup.pause_starts_after_spawn();
+    let (spec, _) = fx.sleeper("ut-already-spawned");
+    let registered = fx.sup.register_for_start(spec).await.unwrap();
+    let id = registered.handle.id;
+    let sup = Arc::clone(&fx.sup);
+    let start = tokio::spawn(async move { sup.send_first_start(registered).await });
+    tokio::time::timeout(Duration::from_secs(5), pause.reached.notified())
+        .await
+        .unwrap();
+    change_hold(&fx, id, None, true).await.unwrap();
+    pause.release.notify_one();
+    assert_eq!(start.await.unwrap().unwrap().status, AppStatus::Running);
+    assert!(fx.state("ut-already-spawned").await.pid.is_some());
+}
+
+#[tokio::test]
+async fn hold_blocks_preparation_and_leaves_inflight_step_alone() {
+    let fake = Fake::default();
+    let fx = fixture_with_config(
+        Some(fake.clone()),
+        super::SupervisorConfig {
+            launch_concurrency: 1,
+        },
+    )
+    .await;
+    for active in [false, true] {
+        let name = if active {
+            "ut-inflight-step"
+        } else {
+            "ut-parked-step"
+        };
+        let (spec, _) = fx.sleeper(name);
+        let registered = fx.sup.register_for_start(spec).await.unwrap();
+        let id = registered.handle.id;
+        let barrier = active.then(|| fake.hold(name));
+        if !active {
+            change_hold(&fx, id, None, true).await.unwrap();
+        }
+        let sup = Arc::clone(&fx.sup);
+        let start = tokio::spawn(async move { sup.send_first_start(registered).await });
+        if active {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !fake.has_entered(name) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            change_hold(&fx, id, None, true).await.unwrap();
+        }
+        assert_eq!(start.await.unwrap().unwrap().status, AppStatus::Waiting);
+        assert_eq!(fake.has_entered(name), active);
+        assert_eq!(fx.handle(name).snapshot().generation, 0);
+        if let Some(barrier) = barrier {
+            assert_eq!(fx.sup.ctx.launch_slots.available_permits(), 0);
+            barrier.notify_one();
+        }
+        let (other, _) = fx.sleeper(if active {
+            "ut-slot-after-step"
+        } else {
+            "ut-slot-before-step"
+        });
+        tokio::time::timeout(Duration::from_secs(5), fx.sup.start(other))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fx.handle(name).snapshot().generation, 0);
+        release_hold(&fx, id).await.unwrap();
+        fx.wait_for(name, "preparation admitted", |s| s.pid.is_some())
+            .await;
+        assert_eq!(
+            fake.entered
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|n| *n == name)
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_hold_write_leaves_previous_admission_in_force() {
+    let fx = fixture().await;
+    let (spec, _) = fx.sleeper("ut-hold-write");
+    let id = fx.sup.start(spec.clone()).await.unwrap();
+    fx.sup.stop(id).await.unwrap();
+    change_hold(&fx, id, None, true).await.unwrap();
+    assert_eq!(fx.sup.start(spec).await.unwrap(), id);
+    let handle = fx.handle("ut-hold-write");
+    let before = fx.sup.effective_hold(&handle, super::Cause::User).unwrap();
+    for sql in [
+        "CREATE TRIGGER reject_hold_update BEFORE UPDATE ON app_holds BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+        "CREATE TRIGGER reject_hold_delete BEFORE DELETE ON app_holds BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+    ] {
+        sqlx::query(sql).execute(fx.sup.db.pool()).await.unwrap();
+    }
+    assert!(matches!(
+        change_hold(&fx, id, None, false).await,
+        Err(Error::DbError(_))
+    ));
+    assert!(matches!(
+        release_hold(&fx, id).await,
+        Err(Error::DbError(_))
+    ));
+    assert_eq!(
+        fx.sup.effective_hold(&handle, super::Cause::User).unwrap(),
+        before
+    );
+    assert_eq!(handle.snapshot().state.status, AppStatus::Waiting);
+    assert_eq!(handle.snapshot().generation, 1);
+}

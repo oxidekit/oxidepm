@@ -508,3 +508,152 @@ async fn an_adapter_is_rate_limited_by_its_name() {
         .await
         .expect("people are not limited");
 }
+
+#[tokio::test]
+async fn hold_audit_attributes_changes_denials_and_expiry() {
+    use oxidepm_adapter_proto::{HostLevel, HostScope};
+    use oxidepmd::policy::AdapterGrant;
+
+    let h = Harness::new().await;
+    h.start(sleeper(&h, "worker", json!({"adapters":{"guard":{}}})))
+        .await
+        .unwrap();
+    let mut config = quick(&h.paths);
+    config.ack_timeout = Duration::from_millis(300);
+    let handler =
+        RequestHandler::with_audit(Arc::clone(&h.sup), Arc::new(Audit::with_config(config)));
+    let reason = "Dedicated maintenance window";
+    let set = Request::SetHold {
+        app: selector("worker"),
+        reason: reason.into(),
+        expires: Some((chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339()),
+        gate_crash_restarts: false,
+    };
+    let clear = Request::ClearHold {
+        app: selector("worker"),
+    };
+    let adapter = |request: &Request| {
+        let mut ctx = adapter_ctx("guard", request);
+        ctx.grant = Some(AdapterGrant {
+            level: HostLevel::Read,
+            scope: HostScope::OptedIn,
+            admission: true,
+        });
+        ctx.end_user = Some("reported-user".into());
+        ctx
+    };
+    let human = |request: &Request| ctx(Some("human:operator"), request);
+    handler.guarded(&adapter(&set), set.clone()).await.unwrap();
+    handler
+        .guarded(&adapter(&clear), clear.clone())
+        .await
+        .unwrap();
+    handler.guarded(&human(&set), set.clone()).await.unwrap();
+    handler.guarded(&human(&set), set.clone()).await.unwrap();
+    let refused = handler
+        .guarded(&adapter(&clear), clear.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code().as_str(), "E_POLICY_DENIED");
+    {
+        let _pause = handler.audit().writers().0.pause();
+        handler
+            .guarded(&human(&clear), clear.clone())
+            .await
+            .unwrap();
+        assert!(h.sup.status_snapshot()[0].hold_reason.is_none());
+        let blocked = handler
+            .guarded(&adapter(&set), set.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(blocked.code().as_str(), "E_AUDIT_UNAVAILABLE");
+        assert!(h.sup.status_snapshot()[0].hold_reason.is_none());
+    }
+    handler.guarded(&human(&clear), clear).await.unwrap();
+    handler.close_audit().await;
+    let dir = h.paths.audit_dir();
+    let records = lines(&dir, "audit.jsonl");
+    for (outcome, class, op) in [
+        ("set", "adapter", "set_hold"),
+        ("cleared", "adapter", "clear_hold"),
+        ("set", "human", "set_hold"),
+        ("replaced", "human", "set_hold"),
+        ("cleared", "human", "clear_hold"),
+        ("noop", "human", "clear_hold"),
+    ] {
+        assert!(
+            records.iter().any(|result| {
+                result["phase"] == "result"
+                    && result["hold"]["outcome"] == outcome
+                    && records.iter().any(|decision| {
+                        decision["req"] == result["req"]
+                            && decision["phase"] == "decision"
+                            && decision["op"] == op
+                            && decision["actor"]["class"] == class
+                            && decision["targets"][0]["name"] == "worker"
+                    })
+            }),
+            "{outcome}, {class}, {op}: {records:#?}"
+        );
+    }
+    let record = records
+        .iter()
+        .find(|r| r["decision"] == "deny" && r["op"] == "clear_hold")
+        .unwrap();
+    assert_eq!(record["end_user"], "reported-user");
+    assert_eq!(record["actor"]["label"], "guard");
+    let set_record = records
+        .iter()
+        .find(|r| r["phase"] == "decision" && r["op"] == "set_hold")
+        .unwrap();
+    assert_eq!(
+        set_record["hold"]["reason_sha256"].as_str().unwrap().len(),
+        64
+    );
+    assert_eq!(set_record["hold"]["gate_crash_restarts"], false);
+    assert!(set_record["hold"]["expires"].is_string());
+    assert!(!records.iter().any(|r| r.to_string().contains(reason)));
+
+    // Check the timer through a daemon so expiry follows the same path as a live installation.
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let mut daemon = common::daemon::DaemonProc::spawn(&home);
+    let spec = oxidepm_core::AppSpec::new(
+        "worker".into(),
+        oxidepm_core::Runtime::CMD,
+        "sleep".into(),
+        dir.path().into(),
+    )
+    .with_args(vec!["300".into()]);
+    assert_eq!(
+        daemon.rpc(json!({"type":"start","spec":spec}))["type"],
+        "started"
+    );
+    let reply = daemon.rpc_on(
+        &daemon.socket(),
+        "expire",
+        Some("human:operator"),
+        json!({
+            "type":"set_hold","app":{"by":"name","value":"worker"},"reason":reason,
+            "expires":(chrono::Utc::now() + chrono::TimeDelta::seconds(2)).to_rfc3339(),
+        }),
+    );
+    assert_eq!(reply["response"]["type"], "ok", "{reply}");
+    let audit_dir = home.join("audit");
+    let expired = wait_lines(&audit_dir, "audit.jsonl", |records| {
+        records.iter().find(|r| r["op"] == "expire_hold").cloned()
+    })
+    .await;
+    assert_eq!(expired["actor"]["label"], "hold-expiry");
+    assert_eq!(expired["actor"]["via"], "internal");
+    assert_eq!(expired["hold"]["setter"], "human:operator");
+    assert!(expired["hold"]["revision"].is_string());
+    assert_eq!(daemon.rpc(json!({"type":"kill"}))["type"], "ok");
+    assert!(daemon.wait_exit_for(common::WAIT_CAP).success());
+    let records = lines(&audit_dir, "audit.jsonl");
+    assert_eq!(
+        records.iter().filter(|r| r["op"] == "expire_hold").count(),
+        1
+    );
+    assert!(!records.iter().any(|r| r.to_string().contains(reason)));
+}

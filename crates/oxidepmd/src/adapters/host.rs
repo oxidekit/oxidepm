@@ -712,9 +712,10 @@ impl AdapterHost {
         let adapters: Vec<AdapterProc> = self
             .pids
             .get()?
-            .snapshot()
+            .snapshot_with_host_access()
             .into_iter()
-            .map(|r| AdapterProc {
+            .map(|(r, read_only)| AdapterProc {
+                read_only,
                 name: r.name,
                 pid: r.pid,
                 start_ticks: r.start_ticks,
@@ -736,10 +737,17 @@ impl AdapterHost {
         })
         .await;
         match found {
-            Ok(peer::Walk::Adapter(name)) => {
+            Ok(peer::Walk::Adapter(name, read_only)) => {
                 // the adapter may have been removed since the pid table was read; then it is a
                 // process we cannot place
-                let grant = self.entry(&name).map(|e| e.grant());
+                let grant = self.entry(&name).map(|e| {
+                    let grant = e.grant();
+                    if read_only {
+                        grant.read_only()
+                    } else {
+                        grant
+                    }
+                });
                 Some(match grant {
                     Some(grant) => PeerLabel::Adapter { name, grant },
                     None => PeerLabel::Unresolved,

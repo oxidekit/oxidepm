@@ -30,13 +30,14 @@ pub struct AdapterProc {
     /// Start time in clock ticks (`/proc/<pid>/stat` field 22): tells the process from a later
     /// one that got the same pid.
     pub start_ticks: u64,
+    pub read_only: bool,
 }
 
 /// What the walk found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Walk {
     /// The peer is this adapter or one of its descendants.
-    Adapter(String),
+    Adapter(String, bool),
     /// The chain ended at the top without meeting an adapter: not an adapter's.
     Outside,
     /// A process on the way could not be read, or the chain was longer than [`MAX_HOPS`].
@@ -59,7 +60,7 @@ pub fn walk(pid: u32, adapters: &[AdapterProc], read: ReadProc<'_>) -> Walk {
             .iter()
             .find(|a| a.pid == current && a.start_ticks == ticks)
         {
-            return Walk::Adapter(found.name.clone());
+            return Walk::Adapter(found.name.clone(), found.read_only);
         }
         if parent <= 1 {
             return Walk::Outside;
@@ -151,6 +152,7 @@ mod tests {
             name: name.to_string(),
             pid,
             start_ticks: ticks,
+            read_only: false,
         }
     }
 
@@ -162,7 +164,7 @@ mod tests {
         for pid in [10, 11, 12] {
             assert_eq!(
                 walk(pid, &adapters, &read),
-                Walk::Adapter("ui".to_string()),
+                Walk::Adapter("ui".to_string(), false),
                 "pid {pid}"
             );
         }
@@ -210,7 +212,7 @@ mod tests {
         // 64 hops away is still found; further is not followed, and is stricter than a person
         assert_eq!(
             walk(1000 + 64, &adapters, &read),
-            Walk::Adapter("ui".to_string())
+            Walk::Adapter("ui".to_string(), false)
         );
         reads.set(0);
         assert_eq!(walk(1000 + 199, &adapters, &read), Walk::Unresolved);

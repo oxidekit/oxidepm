@@ -180,3 +180,57 @@ fn protocol_two_clients_keep_the_existing_status_reply() {
     assert_eq!(apps[0].state.status, AppStatus::Running);
     assert_eq!(daemon.rpc(json!({"type": "kill"}))["type"], "ok");
 }
+
+#[test]
+fn status_reports_hold_and_dependency_fields_additively() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    let spec = |name: &str| {
+        AppSpec::new(name.into(), Runtime::CMD, "sleep".into(), tmp.path().into())
+            .with_args(vec!["300".into()])
+    };
+    let base = spec("base");
+    let mut worker = spec("worker");
+    worker.depends_on = vec!["base".into()];
+    let by_name = |app: &str| json!({"by":"name","value":app});
+    assert_eq!(
+        daemon.rpc(json!({"type":"start","spec":base}))["type"],
+        "started"
+    );
+    let before = daemon.rpc(json!({"type":"status_snapshot"}));
+    for key in ["hold_reason", "hold_until", "wait_reason"] {
+        assert_eq!(before["apps"][0].get(key), Some(&Value::Null));
+    }
+    assert_eq!(
+        daemon.rpc(json!({"type":"stop","selector":by_name("base")}))["type"],
+        "stopped"
+    );
+    assert_eq!(
+        daemon.rpc(json!({"type":"set_hold","app":by_name("base"),"reason":"Maintenance"}))["type"],
+        "ok"
+    );
+    assert_eq!(
+        daemon.rpc(json!({"type":"start","spec":base}))["status"],
+        "waiting"
+    );
+    assert_eq!(
+        daemon.rpc(json!({"type":"start","spec":worker}))["status"],
+        "waiting"
+    );
+
+    #[derive(Deserialize)]
+    struct ExistingStatusRow {
+        name: String,
+        state: AppStatus,
+        hold_reason: Option<String>,
+    }
+    let rows = daemon.rpc(json!({"type":"status_snapshot"}))["apps"].clone();
+    let existing: Vec<ExistingStatusRow> = serde_json::from_value(rows.clone()).unwrap();
+    assert_eq!(existing[0].name, "base");
+    assert_eq!(existing[0].state, AppStatus::Waiting);
+    assert_eq!(existing[0].hold_reason.as_deref(), Some("Maintenance"));
+    assert!(rows[0]["hold_until"].is_null());
+    assert!(rows[0]["wait_reason"].is_null());
+    assert!(rows[1]["hold_reason"].is_null());
+    assert!(rows[1]["wait_reason"].as_str().unwrap().contains("base"));
+}

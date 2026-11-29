@@ -1681,3 +1681,247 @@ fn the_golden_host_request_is_a_request_the_daemon_can_read() {
         matches!(request, Request::Stop { selector: oxidepm_core::Selector::ByName(ref n) } if n == "web")
     );
 }
+
+fn hold_request(app: &str) -> Value {
+    json!({
+        "type": "set_hold", "app": by_name(app), "reason": "Maintenance",
+        "expires": (chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339(),
+    })
+}
+
+fn clear_request(app: &str) -> Value {
+    json!({"type":"clear_hold","app":by_name(app)})
+}
+
+fn admission_grant() -> AdapterGrant {
+    AdapterGrant {
+        admission: true,
+        ..grant(HostLevel::Read, HostScope::OptedIn)
+    }
+}
+
+#[tokio::test]
+async fn hold_requires_admission_and_obeys_target_scope() {
+    let rates = Rates {
+        caution_burst: 20.0,
+        ..Rates::default()
+    };
+    let rig = Rig::with_rates("ui-web", admission_grant(), Some(rates)).await;
+    for (app, options) in [
+        ("allowed", json!({"adapters":{"ui-web":{}}})),
+        ("outside", json!({})),
+        (
+            "guarded",
+            json!({"adapters":{"ui-web":{}},"protected":true}),
+        ),
+        ("cluster", json!({"adapters":{"ui-web":{}},"instances":2})),
+    ] {
+        rig.h.start(rig.sleeper(app, options)).await.unwrap();
+    }
+    let link = HostLink::new();
+    link.bind(Arc::clone(&rig.local) as Arc<dyn Dispatch>);
+    use oxidepmd::adapters::conn::Inbound;
+    for level in [HostLevel::Read, HostLevel::Lifecycle, HostLevel::Admin] {
+        let api = HostApi::new(
+            "ui-web",
+            grant(level, HostScope::OptedIn),
+            Arc::clone(&link),
+            None,
+        );
+        let params = json!({"request":hold_request("allowed")})
+            .as_object()
+            .unwrap()
+            .clone();
+        let response = api.request("host.request", params).await.unwrap();
+        assert_eq!(
+            response["response"]["code"], "E_POLICY_DENIED",
+            "{response:?}"
+        );
+    }
+    let mut missing = hold_request("allowed");
+    missing.as_object_mut().unwrap().remove("expires");
+    assert_eq!(code_of(&rig.ask(missing).await), "E_BAD_REQUEST");
+    let mut long = hold_request("allowed");
+    long["expires"] = (chrono::Utc::now() + chrono::TimeDelta::hours(25))
+        .to_rfc3339()
+        .into();
+    assert_eq!(code_of(&rig.ask(long).await), "E_BAD_REQUEST");
+    assert_eq!(rig.ask(hold_request("allowed")).await["type"], "ok");
+    assert_eq!(rig.ask(clear_request("allowed")).await["type"], "ok");
+    assert_eq!(code_of(&rig.ask(stop("allowed")).await), "E_POLICY_DENIED");
+    assert_eq!(
+        code_of(&rig.ask(hold_request("outside")).await),
+        "E_POLICY_DENIED"
+    );
+    assert_eq!(
+        code_of(&rig.ask(hold_request("guarded")).await),
+        "E_PROTECTED"
+    );
+    let id = rig
+        .h
+        .sup
+        .resolve_selector(&oxidepm_core::Selector::ByName("cluster-0".into()))
+        .await
+        .unwrap()[0];
+    rig.h
+        .sup
+        .set_markers(&[id], Some(true), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        code_of(&rig.ask(hold_request("cluster")).await),
+        "E_PROTECTED"
+    );
+}
+
+#[tokio::test]
+async fn adapters_can_clear_only_their_own_holds() {
+    use oxidepm_core::actor::Via;
+    use oxidepm_ipc::Envelope;
+    use oxidepmd::adapters::conn::Inbound;
+    let rig = Rig::new("ui-web", admission_grant()).await;
+    rig.h
+        .start(rig.sleeper("worker", json!({"adapters":{"ui-web":{},"guard":{}}})))
+        .await
+        .unwrap();
+    let link = HostLink::new();
+    link.bind(Arc::clone(&rig.local) as Arc<dyn Dispatch>);
+    let second = HostApi::new("guard", admission_grant(), link, None);
+    let ask_second = |request| {
+        let second = Arc::clone(&second);
+        async move {
+            let params = json!({"request":request,"end_user":"ui-web"})
+                .as_object()
+                .unwrap()
+                .clone();
+            second.request("host.request", params).await.unwrap()["response"].clone()
+        }
+    };
+    let human = |request: Value| {
+        let handler = Arc::clone(&rig.local.handler);
+        async move {
+            let request = serde_json::from_value::<Request>(request).unwrap();
+            let env = Envelope::new("operator", request.clone());
+            let ctx = ReqCtx::new(Default::default(), Via::Main, &env);
+            handler.guarded(&ctx, request).await
+        }
+    };
+
+    assert_eq!(rig.ask(hold_request("worker")).await["type"], "ok");
+    assert_eq!(rig.ask(hold_request("worker")).await["type"], "ok");
+    assert_eq!(
+        code_of(&ask_second(hold_request("worker")).await),
+        "E_POLICY_DENIED"
+    );
+    assert_eq!(
+        code_of(&ask_second(clear_request("worker")).await),
+        "E_POLICY_DENIED"
+    );
+    human(clear_request("worker")).await.unwrap();
+
+    human(hold_request("worker")).await.unwrap();
+    for request in [hold_request("worker"), clear_request("worker")] {
+        let denied = rig.call(json!({"request":request,"end_user":"cli"})).await;
+        assert_eq!(code_of(&denied), "E_POLICY_DENIED", "{denied}");
+    }
+    human(clear_request("worker")).await.unwrap();
+    assert!(rig.h.sup.status_snapshot()[0].hold_reason.is_none());
+}
+
+#[tokio::test]
+async fn read_only_adapter_execution_drops_admission() {
+    use common::adapter_kit::{IndexOpts, Kit, Pkg};
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let kit = Kit::new();
+    let fixture = Pkg::tool("guard", "0.1.0")
+        .with("ai_driven", json!(true))
+        .with("provides", json!({"verbs":[
+            {"name":"preview-hold","summary":"Preview a hold","tier":"caution","writes":true,"dry_run":true},
+            {"name":"inspect-hold","summary":"Inspect a hold","tier":"safe"},
+            {"name":"watch-hold","summary":"Watch a hold","tier":"safe","mode":"session"}
+        ]}))
+        .perms(json!({
+            "host":{"level":"read","scope":"opted-in","admission":true},
+            "env_pass":["FIXTURE_SCRIPT","FIXTURE_REPORT"],
+            "fs":{"read":["$STATE",kit.io_dir()],"write":["$STATE",kit.io_dir()]}
+        }))
+        .package();
+    kit.publish(&[&fixture], &IndexOpts::default());
+    kit.write_script("guard", json!([]));
+    let env = kit.script_env("guard");
+    let state = kit.home.join("adapters/state/guard");
+    let report = state.join("report.jsonl");
+    let daemon = kit.daemon_with(&[
+        ("FIXTURE_SCRIPT", &env[0].1),
+        ("FIXTURE_REPORT", report.to_str().unwrap()),
+    ]);
+    let imported = kit.run(&["adapter", "import", "guard"]);
+    assert_eq!(imported.code, 0, "{}", imported.all());
+    let enabled = kit.run(&[
+        "adapter",
+        "enable",
+        "guard",
+        "--accept",
+        &fixture.fingerprint(),
+    ]);
+    assert_eq!(enabled.code, 0, "{}", enabled.all());
+    let project = kit.dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let mut spec = oxidepm_core::AppSpec::new(
+        "worker".into(),
+        oxidepm_core::Runtime::CMD,
+        "sleep".into(),
+        project.clone(),
+    );
+    spec.args.push("300".into());
+    spec.adapters.insert("guard".into(), json!({}));
+    spec.ai_control = true;
+    assert_eq!(
+        daemon.rpc(json!({"type":"start","spec":spec}))["type"],
+        "started"
+    );
+    kit.write_script(
+        "guard",
+        json!([{"on":"command.invoke","do":[
+            {"host_request":{"request":hold_request("worker")}}
+        ]}]),
+    );
+    let mut stream = UnixStream::connect(daemon.socket()).unwrap();
+    writeln!(
+        stream,
+        "{}",
+        json!({
+            "protocol":2, "request_id":"hold-preview", "dry_run":true,
+            "request":{"type":"adapter","op":"invoke","verb":"preview-hold","argv":[],"cwd":project}
+        })
+    )
+    .unwrap();
+    assert!(
+        wait_until(10, || oxidepm_adapter_fixture::report::read_report(&report)
+            .iter()
+            .any(|r| r["what"] == "host_answer"
+                && r["frame"]["result"]["response"]["code"]
+                    == "E_POLICY_DENIED"))
+        .await
+    );
+    drop(stream);
+    assert!(daemon.rpc(json!({"type":"status_snapshot"}))["apps"][0]["hold_reason"].is_null());
+
+    for (op, verb) in [("invoke", "inspect-hold"), ("session_open", "watch-hold")] {
+        let answer = daemon.rpc_on(
+            &daemon.socket(),
+            "hold-ai",
+            Some("ai:example"),
+            json!({
+                "type":"adapter","op":op,"verb":verb,"argv":[],"cwd":project,
+            }),
+        );
+        let error = &answer["response"];
+        assert_eq!(error["code"], "E_POLICY_DENIED", "{answer}");
+        assert!(
+            error["message"].as_str().unwrap().contains("admission"),
+            "{answer}"
+        );
+    }
+}

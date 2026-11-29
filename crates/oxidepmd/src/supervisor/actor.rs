@@ -76,6 +76,8 @@ pub struct ActorCtx {
     /// Test hook: holds a launch between the spawn of its child and the moment it is recorded.
     #[cfg(feature = "test-hooks")]
     pub spawn_pause: Mutex<Option<SpawnPause>>,
+    #[cfg(feature = "test-hooks")]
+    pub before_spawn_pause: Mutex<Option<SpawnPause>>,
 }
 
 /// The two ends of the pause set by `Supervisor::pause_starts_after_spawn`.
@@ -458,9 +460,7 @@ impl ProcessActor {
                 status = wait_child(&mut self.child), if self.child.is_some() => {
                     self.on_exit(status).await
                 }
-                _ = hold_changed(&mut self.hold), if self.pipeline.is_some() => {
-                    self.on_admission().await
-                }
+                _ = hold_changed(&mut self.hold), if self.pipeline.is_some() => Flow::Continue,
                 res = poll_pipeline(&mut self.pipeline), if self.pipeline.is_some() => {
                     self.on_pipeline(res).await
                 }
@@ -471,9 +471,7 @@ impl ProcessActor {
                     self.on_uptime_limit().await;
                     Flow::Continue
                 }
-                _ = self.phase.notified() => {
-                    self.on_admission().await
-                }
+                _ = self.phase.notified() => Flow::Continue,
                 _ = self.kill.cancelled() => {
                     self.hard_kill();
                     Flow::Exit
@@ -1302,7 +1300,16 @@ impl ProcessActor {
     }
 
     async fn on_admission(&mut self) -> Flow {
+        let was_parked = self.hold_parked;
         self.update_phase();
+        if was_parked
+            && !self.hold_parked
+            && self.desired == Desired::Stopped
+            && self.pending.is_empty()
+        {
+            self.drop_pipeline();
+            self.state = State::Stopped;
+        }
         if !self.hold_parked || self.pending.is_empty() {
             return Flow::Continue;
         }
@@ -1319,8 +1326,14 @@ impl ProcessActor {
     }
 
     async fn on_pipeline(&mut self, result: PipelineResult) -> Flow {
-        let previous = self.pipeline.take().expect("polled a pipeline");
-        self.hold_parked = false;
+        let progress = self.pipeline.take().expect("polled a pipeline").progress;
+        if std::mem::take(&mut self.hold_parked)
+            && self.desired == Desired::Stopped
+            && self.pending.is_empty()
+        {
+            self.state = State::Stopped;
+            return Flow::Continue;
+        }
         match result {
             PipelineResult::Ready(ready, slot) => {
                 let launched = self.launch(&ready.prepared).await;
@@ -1335,9 +1348,9 @@ impl ProcessActor {
                         Flow::Continue
                     }
                     Ok(LaunchCommit::Deferred) => {
-                        let admission = self.pipeline_admission(&previous.progress);
+                        let admission = self.pipeline_admission(&progress);
                         self.set_pipeline(
-                            previous.progress,
+                            progress,
                             finish_preparation(
                                 Arc::clone(&self.ctx),
                                 Arc::clone(&self.spec),
@@ -1489,6 +1502,9 @@ impl ProcessActor {
     /// before the child can fill them.
     async fn launch(&mut self, launch: &PreparedLaunch) -> Result<LaunchCommit> {
         let plan = &launch.plan;
+        if self.held(self.launch_kind.cause()) {
+            return Ok(LaunchCommit::Deferred);
+        }
         if self.is_closed() {
             return Err(Error::ShuttingDown);
         }
@@ -1504,6 +1520,14 @@ impl ProcessActor {
             plan.program.display(),
             plan.args
         );
+        #[cfg(feature = "test-hooks")]
+        {
+            let pause = self.ctx.before_spawn_pause.lock().take();
+            if let Some(pause) = pause {
+                pause.reached.notify_one();
+                pause.release.notified().await;
+            }
+        }
         let mut child = {
             let hold = self.hold.borrow();
             if admission(hold.as_deref(), self.launch_kind.cause(), Utc::now()).is_some() {

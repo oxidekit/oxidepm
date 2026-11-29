@@ -168,32 +168,33 @@ impl RequestHandler {
         }
         if hold_selector(&request).is_some() {
             let id = auth.ids()[0];
-            let (result, metadata) = if dry {
-                let plan = HoldChange::from_request(&request, &ctx.actor, Utc::now())
+            if dry {
+                let result = HoldChange::from_request(&request, &ctx.actor, Utc::now())
                     .and_then(|change| self.supervisor.plan_hold(id, &ctx.actor, change))
                     .map(|item| Response::DryRun {
                         plan: DryRunPlan::allowed(request.name(), vec![item], Vec::new()),
                     });
-                (plan, None)
-            } else {
-                let supervisor = Arc::clone(&self.supervisor);
-                let actor = ctx.actor.clone();
-                let grant = ctx.grant;
-                // The database change and its publication finish even if the peer disconnects.
-                let outcome = tokio::spawn(async move {
-                    supervisor
-                        .change_hold(id, &actor, grant.as_ref(), &request)
-                        .await
-                })
-                .await
-                .map_err(|error| Error::Internal(format!("hold update failed: {error}")));
-                match outcome.and_then(|result| result) {
+                self.finish(ticket, &result);
+                return result;
+            }
+            let supervisor = Arc::clone(&self.supervisor);
+            let audit = Arc::clone(&self.audit);
+            let actor = ctx.actor.clone();
+            let grant = ctx.grant;
+            // The commit, publication and audit result finish even if the peer disconnects.
+            return tokio::spawn(async move {
+                let (result, metadata) = match supervisor
+                    .change_hold(id, &actor, grant.as_ref(), &request)
+                    .await
+                {
                     Ok((message, metadata)) => (Ok(Response::ok(message)), Some(metadata)),
                     Err(error) => (Err(error), None),
-                }
-            };
-            self.finish_with_hold(ticket, &result, metadata);
-            return result;
+                };
+                Self::finish_with_hold(&audit, ticket, &result, metadata);
+                result
+            })
+            .await
+            .map_err(|error| Error::Internal(format!("hold update failed: {error}")))?;
         }
         let result = if dry {
             self.plan(auth, request).await
@@ -333,11 +334,11 @@ impl RequestHandler {
 
     /// Record what a request did. Never waits and never fails the request.
     pub fn finish(&self, ticket: Option<Ticket>, result: &Result<Response>) {
-        self.finish_with_hold(ticket, result, None);
+        Self::finish_with_hold(&self.audit, ticket, result, None);
     }
 
     fn finish_with_hold(
-        &self,
+        audit: &Audit,
         ticket: Option<Ticket>,
         result: &Result<Response>,
         hold: Option<audit::HoldAudit>,
@@ -352,7 +353,7 @@ impl RequestHandler {
         if ticket.dry_run {
             record.dry_run = Some(true);
         }
-        self.audit.queue(record, ticket.lanes);
+        audit.queue(record, ticket.lanes);
     }
 
     /// The gate. Stage 1 (the actor's class against the request's tier) needs nothing from the
@@ -393,26 +394,21 @@ impl RequestHandler {
             );
             e
         };
-        let hold = if let Some(app) = hold_selector(request) {
-            let selection = self.supervisor.resolve_hold(app).await;
-            if let Ok(id) = selection {
-                let views = self.supervisor.target_views(&[id]);
-                hold_targets.extend(views.iter().filter(|t| t.id == id).map(|t| Target {
-                    id: Some(id),
-                    name: t.name.clone(),
-                }));
-            }
-            Some(selection)
-        } else {
-            None
-        };
+        let hold = hold_selector(request).map(|app| {
+            let id = self.supervisor.resolve_hold(app)?;
+            let views = self.supervisor.target_views(&[id]);
+            hold_targets.extend(views.iter().filter(|t| t.id == id).map(|t| Target {
+                id: Some(id),
+                name: t.name.clone(),
+            }));
+            Ok::<_, Error>((id, views))
+        });
         policy::stage1(&ctx.actor, grant, classified).map_err(denied)?;
         if let Some(reason) = denial {
             return Err(denied(Error::PolicyDenied(reason)));
         }
         if let Some(selection) = hold {
-            let id = selection?;
-            let targets = self.supervisor.target_views(&[id]);
+            let (id, targets) = selection?;
             let auth = policy::authorize(&ctx.actor, grant, classified, vec![id], &targets)
                 .map_err(denied)?;
             self.supervisor

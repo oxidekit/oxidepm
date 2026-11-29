@@ -128,7 +128,10 @@ impl HoldChange {
             ..
         } = request
         else {
-            return Ok(Self::Clear);
+            return match request {
+                Request::ClearHold { .. } => Ok(Self::Clear),
+                _ => Err(Error::Internal("expected a hold request".into())),
+            };
         };
         let reason = clean_reason(reason)?.to_string();
         let expires = expires
@@ -191,7 +194,9 @@ fn check_owner(hold: Option<&AppHold>, actor: &ActorId) -> Result<()> {
 }
 
 pub(super) fn held_restart(name: &str) -> Error {
-    Error::Busy(format!("app '{name}' is held. See status for the reason"))
+    Error::Busy(format!(
+        "app '{name}' is held. See oxidepm status --json for the reason"
+    ))
 }
 
 pub(super) fn has_live_child(handle: &ProcessHandle, supervisor: &Supervisor) -> bool {
@@ -219,17 +224,17 @@ impl Supervisor {
         )
     }
 
-    pub(crate) async fn resolve_hold(&self, app: &Selector) -> Result<u32> {
-        if !policy::selector_is_named(app) {
-            return Err(Error::InvalidSelector(
-                "hold and release require one app name or ID".into(),
-            ));
+    pub(crate) fn resolve_hold(&self, app: &Selector) -> Result<u32> {
+        let handle = match app {
+            Selector::ById(id) => self.registry.get(*id),
+            Selector::ByName(name) => self.registry.by_name(name),
+            _ => {
+                return Err(Error::InvalidSelector(
+                    "hold and release require one app name or ID".into(),
+                ))
+            }
         }
-        let id = self.resolve_selector(app).await?[0];
-        let handle = self
-            .registry
-            .get(id)
-            .ok_or_else(|| Error::AppNotFound(app.to_string()))?;
+        .ok_or_else(|| Error::AppNotFound(app.to_string()))?;
         if let Some(parent) = handle.snapshot().parent_id {
             let name = self
                 .registry
@@ -239,7 +244,7 @@ impl Supervisor {
                 "use cluster '{name}' for holds on its instances"
             )));
         }
-        Ok(id)
+        Ok(handle.id)
     }
 
     pub(crate) fn check_hold_owner(&self, id: u32, actor: &ActorId) -> Result<()> {
@@ -321,6 +326,9 @@ impl Supervisor {
                     store.holds.publish(id, None);
                     HoldAudit::stored(&hold, "cleared")
                 } else {
+                    if store.record_by_id(id).await?.is_none() {
+                        return Err(Error::AppNotFound(id.to_string()));
+                    }
                     HoldAudit {
                         outcome: Some("noop".into()),
                         ..HoldAudit::default()

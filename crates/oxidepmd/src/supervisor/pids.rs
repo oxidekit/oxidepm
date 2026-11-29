@@ -61,7 +61,7 @@ fn boot_id() -> String {
 pub struct PidTable {
     path: PathBuf,
     boot_id: String,
-    records: Mutex<BTreeMap<u32, PidRecord>>,
+    records: Mutex<BTreeMap<u32, (PidRecord, bool)>>,
 }
 
 /// Removes its app's record when dropped: held by the actor next to its child, so the record
@@ -90,9 +90,17 @@ impl PidTable {
     /// with no await between the spawn and this, so the only window in which a SIGKILL of the
     /// daemon loses a child is those microseconds (a pid cannot be recorded before the fork).
     pub fn add(self: &Arc<Self>, record: PidRecord) -> PidGuard {
+        self.add_with_host_access(record, false)
+    }
+
+    pub(crate) fn add_with_host_access(
+        self: &Arc<Self>,
+        record: PidRecord,
+        read_only: bool,
+    ) -> PidGuard {
         let app_id = record.app_id;
         let mut records = self.records.lock();
-        records.insert(app_id, record);
+        records.insert(app_id, (record, read_only));
         self.write(&records);
         PidGuard {
             table: Arc::clone(self),
@@ -109,21 +117,29 @@ impl PidTable {
 
     /// The records now, by app id: the processes that are alive and recorded.
     pub fn snapshot(&self) -> Vec<PidRecord> {
+        self.records
+            .lock()
+            .values()
+            .map(|(record, _)| record.clone())
+            .collect()
+    }
+
+    pub(crate) fn snapshot_with_host_access(&self) -> Vec<(PidRecord, bool)> {
         self.records.lock().values().cloned().collect()
     }
 
     /// The records, by app id.
     #[cfg(test)]
     pub fn records(&self) -> Vec<PidRecord> {
-        self.records.lock().values().cloned().collect()
+        self.snapshot()
     }
 
     /// Write the file from `records`; the caller holds the lock, so no writer overtakes another.
-    fn write(&self, records: &BTreeMap<u32, PidRecord>) {
+    fn write(&self, records: &BTreeMap<u32, (PidRecord, bool)>) {
         let file = PidsFile {
             version: 1,
             boot_id: self.boot_id.clone(),
-            apps: records.values().cloned().collect(),
+            apps: records.values().map(|(record, _)| record.clone()).collect(),
         };
         let result = serde_json::to_vec_pretty(&file)
             .map_err(oxidepm_core::Error::from)

@@ -562,13 +562,16 @@ impl AdapterProc {
         });
         // From here on all signals go through the leader identity.
         child.disarm();
-        let pid_guard = pids.add(PidRecord {
-            app_id: slot,
-            name: launch.name.clone(),
-            pid,
-            pgid: child.pgid(),
-            start_ticks: ticks,
-        });
+        let pid_guard = pids.add_with_host_access(
+            PidRecord {
+                app_id: slot,
+                name: launch.name.clone(),
+                pid,
+                pgid: child.pgid(),
+                start_ticks: ticks,
+            },
+            inbound.read_only(),
+        );
         if let Some(session) = session {
             let Some(stderr) = child.take_stderr() else {
                 identity.kill();

@@ -1,9 +1,9 @@
 //! The process supervisor: the facade the daemon's request handlers call.
 //!
 //! Every registered app has an actor (the `actor` and `group` modules); the facade finds its
-//! handle, sends it a command and returns the answer. It keeps no lock across an await and no
-//! global lock at all: operations on one app are ordered by that app's mailbox, different apps
-//! run concurrently, and reads (`status`, `show`) come from the published snapshots.
+//! handle, sends it a command and returns the answer. Lifecycle commands are ordered by the
+//! app's mailbox. Holds are persisted before publication and share a short commitment boundary
+//! with launches. Reads (`status`, `show`) come from published snapshots.
 
 mod actor;
 mod deps;
@@ -349,6 +349,8 @@ impl Supervisor {
             )),
             #[cfg(feature = "test-hooks")]
             spawn_pause: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            before_spawn_pause: Mutex::new(None),
         });
         let metrics = sampler::spawn(Arc::downgrade(&registry));
 
@@ -540,6 +542,7 @@ impl Supervisor {
     /// Checkpoint and close the database (graceful shutdown)
     pub async fn close_db(&self) {
         self.hold_expiry.lock().take();
+        let _hold_mutation = self.store().holds.mutations.lock().await;
         self.db.close().await;
     }
 

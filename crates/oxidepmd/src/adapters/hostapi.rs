@@ -270,6 +270,10 @@ pub(super) struct ReadOnlyHost(pub Arc<dyn Inbound>);
 
 #[async_trait]
 impl Inbound for ReadOnlyHost {
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn for_connection(&self, strikes: StrikeHandle) -> Option<Arc<dyn Inbound>> {
         self.0
             .for_connection(strikes)
