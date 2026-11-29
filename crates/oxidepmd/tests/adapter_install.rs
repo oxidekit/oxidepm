@@ -2016,7 +2016,12 @@ fn a_bundled_adapter_can_enable_with_reachable_unix_services() {
     let kit = kit_with(&[&a]);
     sign_bundle(&kit);
     let state = oxidepm_core::Paths::new(kit.home.clone()).adapter_state("alpha");
-    let _daemon = kit.daemon_with(&[("TMPDIR", state.to_str().unwrap())]);
+    // This case only exists on kernels without pathname socket restrictions (Landlock ABI < 9),
+    // so simulate one; on newer kernels the socket is blocked and nothing is reachable.
+    let _daemon = kit.daemon_with(&[
+        ("TMPDIR", state.to_str().unwrap()),
+        ("OXIDEPM_TEST_LANDLOCK_ABI", "8"),
+    ]);
     let run = kit.run(&[
         "adapter",
         "import",
