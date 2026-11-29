@@ -64,6 +64,37 @@ fn status_table_output() {
 }
 
 #[test]
+fn coloured_status_table_aligns_rows_and_borders() {
+    let home = TestHome::new();
+    let _daemon = MockDaemon::start(&home, |request| match request {
+        Request::Status => {
+            let apps = [
+                (1, "web", AppStatus::Unhealthy),
+                (2, "report-worker", AppStatus::Errored),
+            ]
+            .into_iter()
+            .map(|(id, name, status)| {
+                let mut spec =
+                    AppSpec::new(name.into(), Runtime::CMD, "sleep".into(), "/srv".into());
+                spec.id = id;
+                let mut state = RunState::new(id);
+                state.status = status;
+                AppInfo::new(spec, state)
+            })
+            .collect();
+            Some(Response::Status { apps })
+        }
+        _ => None,
+    });
+    assert_stdout(
+        &home,
+        &["status"],
+        true,
+        include_str!("tables/status-color-mixed.txt"),
+    );
+}
+
+#[test]
 fn extended_status_table_output() {
     let home = TestHome::new();
     let _daemon = status_daemon(&home);
