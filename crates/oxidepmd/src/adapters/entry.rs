@@ -957,6 +957,9 @@ impl AdapterEntry {
         // anyone can see it ready
         let event_queue = self.events.get().and_then(|link| link.queue.as_ref());
         let mut pump = event_queue.map(|queue| queue.attach(Arc::clone(&conn)));
+        if let Some(queue) = event_queue.filter(|_| initialized) {
+            queue.start_live_logs(&conn);
+        }
         {
             let mut inner = self.inner.lock();
             inner.conn = Some(Arc::clone(&conn));
@@ -965,9 +968,6 @@ impl AdapterEntry {
             inner.retry_at = None;
             inner.note = None;
             self.set_state(&mut inner, EntryState::Ready);
-        }
-        if let Some(queue) = event_queue.filter(|_| initialized) {
-            queue.start_live_logs(&conn);
         }
 
         // serve

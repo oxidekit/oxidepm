@@ -657,6 +657,44 @@ async fn session_ends_when_the_daemon_stops() {
 }
 
 #[tokio::test]
+async fn an_interactive_session_receives_no_live_log_events() {
+    let rig = Rig::new(Setup::new(json!([
+        {"on":"command.invoke","do":[
+            {"host_request":{"request":{"type":"status_snapshot"}}},
+            {"hang":{}}
+        ]}
+    ])));
+    let offer = rig.open();
+    let pty = Pty::new();
+    let (_events, _control) = attach(&offer, &pty).await;
+    let session = rig.wait_invoked();
+    let mut spec = oxidepm_core::AppSpec::new(
+        "worker".into(),
+        oxidepm_core::Runtime::CMD,
+        "sh".into(),
+        rig.project.clone(),
+    );
+    spec.args = vec![
+        "-c".into(),
+        "printf 'synthetic worker output\\n'; exec sleep 90".into(),
+    ];
+    spec.adapters
+        .insert(NAME.into(), json!({"log_stream":true}));
+    let started = rig.daemon.rpc(json!({"type":"start", "spec":spec}));
+    assert_eq!(started["type"], "started", "{started}");
+    let log = oxidepm_core::Paths::new(rig.kit.home.clone()).log_path("worker", "out");
+    assert!(wait_for(10, || std::fs::read_to_string(&log)
+        .is_ok_and(|text| text.contains("synthetic worker output"))));
+    assert!(wait_for(10, || rig.report().iter().any(|row| {
+        row["pid"] == session && row["what"] == "host_answer"
+    })));
+    assert!(rig
+        .report()
+        .iter()
+        .all(|row| { row["pid"] != session || row["frame"]["params"]["family"] != "log" }));
+}
+
+#[tokio::test]
 async fn session_ends_at_its_time_limit() {
     let rig = Rig::new(
         Setup::new(json!([{ "on": "command.invoke", "do": "hang" }]))

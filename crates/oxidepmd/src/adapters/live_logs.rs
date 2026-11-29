@@ -158,7 +158,8 @@ impl LiveLogs {
         state.configs.remove(&id);
         if let Some(app) = state.apps.remove(&id) {
             app.launch.store(false, Ordering::Release);
-            for route in app.source.routes.read().iter() {
+            let routes = std::mem::take(&mut *app.source.routes.write());
+            for route in routes.iter() {
                 if let Some(queue) = route.queue.upgrade() {
                     queue.revoke(route);
                 }

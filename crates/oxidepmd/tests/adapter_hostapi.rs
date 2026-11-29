@@ -229,6 +229,39 @@ async fn status_snapshot_and_pull_logs_are_available_to_an_ordinary_read_grant()
     );
 }
 
+#[tokio::test]
+async fn an_admin_adapter_cannot_create_or_preserve_live_log_opt_ins() {
+    let rig = Rig::new("observer", grant(HostLevel::Admin, HostScope::All)).await;
+    let mut spec = rig.sleeper("owned", json!({}));
+    spec.adapters
+        .insert("observer".into(), json!({"log_stream":true}));
+    let denied = rig.ask(json!({"type":"start", "spec":spec})).await;
+    assert_eq!(code_of(&denied), "E_POLICY_DENIED");
+    let allow = rig.sleeper("plain", json!({}));
+    let denied = rig
+        .ask(json!({"type":"start_batch", "specs":[allow, spec]}))
+        .await;
+    assert_eq!(code_of(&denied), "E_POLICY_DENIED");
+    assert!(rig.h.sup.status_snapshot().is_empty());
+
+    let id = CURRENT_ACTOR
+        .scope("human:cli".into(), rig.h.start(spec.clone()))
+        .await
+        .unwrap();
+    rig.h.stop("owned").await.unwrap();
+    let denied = rig.ask(json!({"type":"start", "spec":spec})).await;
+    assert_eq!(code_of(&denied), "E_POLICY_DENIED");
+    assert_eq!(rig.h.sup.status_snapshot()[0].id, id);
+    assert_eq!(
+        rig.h.sup.status_snapshot()[0].state,
+        oxidepm_core::AppStatus::Stopped
+    );
+
+    spec.adapters.get_mut("observer").unwrap()["log_stream"] = json!(false);
+    let cleared = rig.ask(json!({"type":"start", "spec":spec})).await;
+    assert_eq!(cleared["type"], "started", "{cleared}");
+}
+
 // ---- 27a: the grant ----------------------------------------------------------------------------
 
 #[tokio::test]
