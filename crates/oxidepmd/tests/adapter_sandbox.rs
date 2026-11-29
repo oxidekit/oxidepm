@@ -1508,7 +1508,11 @@ fn enable_accounts_for_reachable_unix_services() {
         let kit = Kit::new();
         kit.publish(&[&package], &IndexOpts::default());
         let state = oxidepm_core::Paths::new(kit.home.clone()).adapter_state("net");
-        let _daemon = kit.daemon_with(&[("TMPDIR", state.to_str().unwrap())]);
+        // Pathname socket restrictions start at Landlock ABI 9.
+        let _daemon = kit.daemon_with(&[
+            ("TMPDIR", state.to_str().unwrap()),
+            ("OXIDEPM_TEST_LANDLOCK_ABI", "8"),
+        ]);
         let imported = kit.run(&["adapter", "import", "net"]);
         assert_eq!(imported.code, 0, "{}", imported.all());
         let fingerprint = package.fingerprint();
@@ -1539,12 +1543,10 @@ fn enable_accounts_for_reachable_unix_services() {
                     .contains(&json!("network")),
                 "{record}"
             );
-            if !oxidepm_sandbox::probe().landlock_unix_connect {
-                let note = "The kernel cannot restrict connections to pathname Unix sockets";
-                assert_eq!(record["caps"]["landlock_unix_connect"], false, "{record}");
-                assert!(run.stderr.contains(note), "{}", run.all());
-                assert!(override_run.stdout.contains(note), "{}", override_run.all());
-            }
+            let note = "The kernel cannot restrict connections to pathname Unix sockets";
+            assert_eq!(record["caps"]["landlock_unix_connect"], false, "{record}");
+            assert!(run.stderr.contains(note), "{}", run.all());
+            assert!(override_run.stdout.contains(note), "{}", override_run.all());
         } else {
             assert_eq!(run.code, 0, "{}", run.all());
         }
@@ -1563,7 +1565,11 @@ fn update_explains_unix_reachability_when_network_enforcement_is_required() {
     let mut index = IndexOpts::default();
     kit.publish(&[&v1], &index);
     let state = oxidepm_core::Paths::new(kit.home.clone()).adapter_state("net");
-    let _daemon = kit.daemon_with(&[("TMPDIR", state.to_str().unwrap())]);
+    // Pathname socket restrictions start at Landlock ABI 9.
+    let _daemon = kit.daemon_with(&[
+        ("TMPDIR", state.to_str().unwrap()),
+        ("OXIDEPM_TEST_LANDLOCK_ABI", "8"),
+    ]);
     let imported = kit.run(&["adapter", "import", "net"]);
     assert_eq!(imported.code, 0, "{}", imported.all());
     let enabled = kit.run(&["adapter", "enable", "net", "--accept", &v1.fingerprint()]);
