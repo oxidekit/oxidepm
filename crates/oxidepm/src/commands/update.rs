@@ -118,17 +118,28 @@ impl PackageManager {
             Self::Pacman => "-Qqo",
             Self::Dpkg => "-S",
         };
-        let Ok(mut child) = tokio::process::Command::new(tool)
-            .arg(arg)
-            .arg(path)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-        else {
-            return PackageOwnership::Unknown;
+        let started = std::time::Instant::now();
+        // As in `probe`: a file that was just written can be "busy" for a moment.
+        let mut child = loop {
+            match tokio::process::Command::new(tool)
+                .arg(arg)
+                .arg(path)
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+            {
+                Ok(child) => break child,
+                Err(e)
+                    if e.raw_os_error() == Some(libc::ETXTBSY)
+                        && started.elapsed() < PACKAGE_QUERY_TIMEOUT =>
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(_) => return PackageOwnership::Unknown,
+            }
         };
         match tokio::time::timeout(PACKAGE_QUERY_TIMEOUT, child.wait()).await {
             Ok(Ok(status)) => match status.code() {
@@ -2627,15 +2638,27 @@ exec sleep 20"#,
         fs::remove_file(fx.bin.join("oxidepm")).unwrap();
         fs::copy("/bin/bash", fx.bin.join("oxidepm")).unwrap();
         fs::set_permissions(fx.bin.join("oxidepm"), fs::Permissions::from_mode(0o755)).unwrap();
-        let mut running = Guard(
+        // Another test thread may fork while the copy is still open for writing; the child keeps
+        // that descriptor until it execs, and Linux refuses to run a file open for writing.
+        let spawn = || {
             Command::new(fx.bin.join("oxidepm"))
                 .args(["-c", "printf 'ready\\n'; IFS= read -r line"])
                 .env_clear()
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
-                .unwrap(),
-        );
+        };
+        let mut attempt = 0;
+        let child = loop {
+            match spawn() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 50 => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                other => break other.unwrap(),
+            }
+        };
+        let mut running = Guard(child);
         let mut ready = String::new();
         BufReader::new(running.0.stdout.take().unwrap())
             .read_line(&mut ready)
