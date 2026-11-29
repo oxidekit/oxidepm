@@ -566,10 +566,23 @@ async fn enabled_adapter_can_request_and_receive_its_own_approval_event() {
     let vars = service.env();
     let vars: Vec<_> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let daemon = DaemonProc::spawn_with_env(&home, &vars);
-    let answer = service
-        .wait_report("host_answer")
-        .await
-        .expect("host request answered");
+    // The approval event can trigger the second request (decide) before the first answer is
+    // recorded, so pick the answer to request 1 explicitly.
+    let mut answer = Value::Null;
+    assert!(
+        wait_until(20, || {
+            if let Some(found) = service
+                .report()
+                .into_iter()
+                .find(|r| r["what"] == "host_answer" && r["frame"]["id"] == 1)
+            {
+                answer = found;
+            }
+            !answer.is_null()
+        })
+        .await,
+        "host request answered"
+    );
     assert!(wait_adapter_state(&daemon, "publisher", "ready", 20).await);
     let row = &answer["frame"]["result"]["response"]["approval"];
     assert_eq!(row["requester"], "adapter:publisher", "{answer}");
