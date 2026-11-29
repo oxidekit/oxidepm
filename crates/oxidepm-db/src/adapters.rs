@@ -3,7 +3,7 @@
 
 use oxidepm_core::{Error, Result};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool, SqliteRow};
-use sqlx::{Connection, Row};
+use sqlx::{AssertSqlSafe, Connection, Row};
 use std::path::Path;
 
 /// One installed adapter. `kind` is `service` or `tool` (the table refuses anything else);
@@ -44,6 +44,7 @@ pub struct PlanRow {
     pub created_at: String,
 }
 
+// Query formatting uses these fixed column lists. Row values are bound separately.
 const ADAPTER_COLUMNS: &str = "name, kind, version, exe_sha256, manifest_json, source, trust, enabled, \
      grant_json, grant_fingerprint, enforced_json, prev_version, prev_exe_sha256, prev_manifest_json, \
      prev_grant_json, state_note, installed_at, updated_at";
@@ -118,9 +119,9 @@ impl AdapterRepository {
     /// Insert a new adapter. A name that is taken, or a `kind` other than `service` or `tool`,
     /// is `AdapterInvalid`; nothing is written then.
     pub async fn insert(&self, a: &AdapterRow) -> Result<()> {
-        let result = sqlx::query(&format!(
+        let result = sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO adapters ({ADAPTER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        ))
+        )))
         .bind(&a.name)
         .bind(&a.kind)
         .bind(&a.version)
@@ -202,9 +203,9 @@ impl AdapterRepository {
 
     /// One adapter by name.
     pub async fn get(&self, name: &str) -> Result<Option<AdapterRow>> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "SELECT {ADAPTER_COLUMNS} FROM adapters WHERE name = ?"
-        ))
+        )))
         .bind(name)
         .fetch_optional(&self.pool)
         .await
@@ -214,9 +215,9 @@ impl AdapterRepository {
 
     /// Every adapter, ordered by name.
     pub async fn list(&self) -> Result<Vec<AdapterRow>> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {ADAPTER_COLUMNS} FROM adapters ORDER BY name"
-        ))
+        )))
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
@@ -308,9 +309,9 @@ impl AdapterRepository {
 
     /// Store the plan of an app, replacing the one it had.
     pub async fn put_plan(&self, p: &PlanRow) -> Result<()> {
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "INSERT OR REPLACE INTO plans ({PLAN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)"
-        ))
+        )))
         .bind(&p.app_name)
         .bind(&p.spec_digest)
         .bind(&p.adapter)
@@ -326,9 +327,9 @@ impl AdapterRepository {
 
     /// The cached plan of an app.
     pub async fn get_plan(&self, app_name: &str) -> Result<Option<PlanRow>> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "SELECT {PLAN_COLUMNS} FROM plans WHERE app_name = ?"
-        ))
+        )))
         .bind(app_name)
         .fetch_optional(&self.pool)
         .await

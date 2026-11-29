@@ -3,7 +3,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_core::{AppSpec, Desired, Error, Result};
 use sqlx::sqlite::{SqlitePool, SqliteRow};
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 
 /// One stored app.
 ///
@@ -47,6 +47,7 @@ impl AppRecord {
     }
 }
 
+// Query formatting uses this fixed column list. Row values are bound separately.
 const COLUMNS: &str =
     "id, name, mode, parent_id, desired_state, spec_json, created_at, protected, ai_control";
 
@@ -197,30 +198,36 @@ impl AppsRepository {
 
     /// Stored app by id, if any.
     pub async fn record_by_id(&self, id: u32) -> Result<Option<AppRecord>> {
-        let row = sqlx::query(&format!("SELECT {COLUMNS} FROM apps WHERE id = ?"))
-            .bind(id as i64)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(db_err)?;
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM apps WHERE id = ?"
+        )))
+        .bind(id as i64)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)?;
         row.as_ref().map(read_row).transpose()
     }
 
     /// Stored app by name, if any.
     pub async fn record_by_name(&self, name: &str) -> Result<Option<AppRecord>> {
-        let row = sqlx::query(&format!("SELECT {COLUMNS} FROM apps WHERE name = ?"))
-            .bind(name)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(db_err)?;
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM apps WHERE name = ?"
+        )))
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)?;
         row.as_ref().map(read_row).transpose()
     }
 
     /// Every stored app, oldest first. Unreadable rows come back as `Broken`.
     pub async fn records(&self) -> Result<Vec<AppRecord>> {
-        let rows = sqlx::query(&format!("SELECT {COLUMNS} FROM apps ORDER BY id"))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(db_err)?;
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM apps ORDER BY id"
+        )))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
         rows.iter().map(read_row).collect()
     }
 

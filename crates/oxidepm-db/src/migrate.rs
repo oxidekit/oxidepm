@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use oxidepm_core::{Error, Result};
 use sqlx::sqlite::SqlitePool;
-use sqlx::{Executor, Row};
+use sqlx::{AssertSqlSafe, Executor, Row};
 use tracing::info;
 
 /// One schema step. `up` may hold several statements.
@@ -91,10 +91,14 @@ impl<'a> Migrator<'a> {
                 .execute(sqlx::raw_sql(m.up))
                 .await
                 .map_err(|e| db_err(format!("migration to v{} failed: {}", m.version, e)))?;
-            sqlx::query(&format!("PRAGMA user_version = {}", m.version))
-                .execute(&mut *tx)
-                .await
-                .map_err(db_err)?;
+            // This PRAGMA has no bind parameters, and the version is an integer.
+            sqlx::query(AssertSqlSafe(format!(
+                "PRAGMA user_version = {}",
+                m.version
+            )))
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
             tx.commit().await.map_err(db_err)?;
             info!("Database {} migrated to v{}", path.display(), m.version);
         }

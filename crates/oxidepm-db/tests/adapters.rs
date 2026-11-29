@@ -43,7 +43,8 @@ async fn tables(db: &Database) -> Vec<String> {
 }
 
 async fn columns(db: &Database, table: &str) -> Vec<String> {
-    let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
+    let rows = sqlx::query("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+        .bind(table)
         .fetch_all(db.pool())
         .await
         .unwrap();

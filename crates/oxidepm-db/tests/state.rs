@@ -22,11 +22,8 @@ fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
-async fn pragma_text(db: &Database, name: &str) -> String {
-    let row = sqlx::query(&format!("PRAGMA {name}"))
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
+async fn pragma_text(db: &Database, pragma: &'static str) -> String {
+    let row = sqlx::query(pragma).fetch_one(db.pool()).await.unwrap();
     match row.try_get::<String, _>(0) {
         Ok(s) => s,
         Err(_) => row.get::<i64, _>(0).to_string(),
@@ -87,11 +84,11 @@ async fn loose_existing_db_file_is_tightened() {
 async fn wal_and_busy_timeout_pragmas_set() {
     let tmp = tempdir().unwrap();
     let db = Database::new(&tmp.path().join("state.db")).await.unwrap();
-    assert_eq!(pragma_text(&db, "journal_mode").await, "wal");
-    assert_eq!(pragma_text(&db, "busy_timeout").await, "5000");
-    assert_eq!(pragma_text(&db, "foreign_keys").await, "1");
-    assert_eq!(pragma_text(&db, "synchronous").await, "1", "NORMAL");
-    assert_eq!(pragma_text(&db, "user_version").await, "2");
+    assert_eq!(pragma_text(&db, "PRAGMA journal_mode").await, "wal");
+    assert_eq!(pragma_text(&db, "PRAGMA busy_timeout").await, "5000");
+    assert_eq!(pragma_text(&db, "PRAGMA foreign_keys").await, "1");
+    assert_eq!(pragma_text(&db, "PRAGMA synchronous").await, "1", "NORMAL");
+    assert_eq!(pragma_text(&db, "PRAGMA user_version").await, "2");
     db.close().await;
 }
 
@@ -582,6 +579,40 @@ async fn migrates_state_file_written_by_older_sqlite() {
         .await
         .unwrap();
     assert_eq!(user_version(backup.pool()).await.unwrap(), 1);
+    assert_eq!(names(&backup).await, ["web"]);
+    backup.close().await;
+}
+
+#[tokio::test]
+async fn opens_and_migrates_released_state_file() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("state.db");
+    // OxidePM 0.4.0 used schema v2 and bundled SQLite 3.44.0.
+    std::fs::write(&path, include_bytes!("fixtures/state-v2.db")).unwrap();
+
+    let db = Database::new(&path).await.unwrap();
+    assert_eq!(user_version(db.pool()).await.unwrap(), 2);
+    assert_eq!(names(&db).await, ["web"]);
+    db.close().await;
+
+    let mut migrations = oxidepm_db::schema::MIGRATIONS.to_vec();
+    migrations.push(Migration {
+        version: 3,
+        up: "ALTER TABLE apps ADD COLUMN extra TEXT NOT NULL DEFAULT 'preserved';",
+    });
+    let db = Database::open(&path, &migrations).await.unwrap();
+    assert_eq!(user_version(db.pool()).await.unwrap(), 3);
+    assert_eq!(names(&db).await, ["web"]);
+    let row = sqlx::query("SELECT protected, extra FROM apps WHERE name = 'web'")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(row.get::<i64, _>("protected"), 1);
+    assert_eq!(row.get::<String, _>("extra"), "preserved");
+    db.close().await;
+
+    let backup = Database::new(&backup_path(&path, 3)).await.unwrap();
+    assert_eq!(user_version(backup.pool()).await.unwrap(), 2);
     assert_eq!(names(&backup).await, ["web"]);
     backup.close().await;
 }
