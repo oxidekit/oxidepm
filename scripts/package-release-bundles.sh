@@ -87,6 +87,7 @@ EOF
         -C "$pkg/usr" share/oxidepm -C "$pkg/usr/share/doc/oxidepm" LICENSE-MIT LICENSE-APACHE
     tar --owner=0 --group=0 --numeric-owner -czf "$input/oxidepm-adapters-$target.tar.gz" \
         -C "$pkg/usr/share/oxidepm/adapters" .
+    printf 'dpkg\n' > "$pkg/usr/share/oxidepm/packaged-by"
     local deb="$input/${pkg##*/}.deb"
     dpkg-deb --root-owner-group --build "$pkg" "$deb"
     test "$(dpkg-deb -f "$deb" Version)" = "$version"

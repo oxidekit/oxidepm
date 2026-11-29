@@ -105,6 +105,8 @@ MOCK
         tar --no-same-owner -xzf "$input/oxidepm-adapters-$target.tar.gz" -C "$adapters"
         "$dpkg_deb" -x "$package" "$deb"
         test "$("$dpkg_deb" -f "$package" Architecture)" = "$arch"
+        test "$(cat "$deb/usr/share/oxidepm/packaged-by")" = dpkg
+        test ! -e "$full/share/oxidepm/packaged-by"
         for dir in "$full/share/oxidepm/adapters" "$adapters" "$deb/usr/share/oxidepm/adapters"; do
             (cd "$dir" && sha256sum --check --strict SHA256SUMS)
             comment=$(minisign -V -H -Q -P "$TEST_BUNDLE_KEY" \
@@ -180,6 +182,7 @@ test_pkgbuild() {
         bash -eu -c 'source "$1"; cd "$2"; package' _ "$work/PKGBUILD" "$work"
     cmp "$work/bundle/index.json" "$work/pkg/usr/share/oxidepm/adapters/index.json"
     cmp "$work/bundle/SHA256SUMS.minisig" "$work/pkg/usr/share/oxidepm/adapters/SHA256SUMS.minisig"
+    test "$(cat "$work/pkg/usr/share/oxidepm/packaged-by")" = pacman
     printf 'ok - extracts the package adapter bundle without archive ownership\n'
 }
 
