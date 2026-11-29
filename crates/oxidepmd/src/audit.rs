@@ -428,6 +428,16 @@ impl Record {
         }
     }
 
+    fn refused(mut self, error: &Error) -> Self {
+        self.decision = Some("deny".into());
+        self.deny = Some(Deny {
+            code: error.code().as_str().to_string(),
+            why: error.to_string(),
+        });
+        self.clip_text();
+        self
+    }
+
     /// The record as one line (no newline), at most [`MAX_LINE`] bytes. Free text is cut at its
     /// own limit; if the line is still too long the targets are dropped from the end and counted
     /// in `targets_more`, then the longer strings are cut down.
@@ -1314,6 +1324,7 @@ pub struct Audit {
     limiter: Mutex<RateLimiter>,
     refusal_budget: Mutex<Bucket>,
     folded: Arc<Mutex<Folded>>,
+    security_folded: Arc<Mutex<Folded>>,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
 
@@ -1325,16 +1336,17 @@ impl Audit {
 
     pub fn with_config(config: AuditConfig) -> Self {
         let folded = Arc::new(Mutex::new(Folded::new(config.fold_window)));
-        let ticker: Ticker = {
-            let folded = Arc::clone(&folded);
+        let security_folded = Arc::new(Mutex::new(Folded::new(config.fold_window)));
+        let ticker = |folded: &Arc<Mutex<Folded>>| -> Ticker {
+            let folded = Arc::clone(folded);
             let clock = Arc::clone(&config.clock);
             Box::new(move |all| folded.lock().take_due(clock(), all))
         };
         let dir = config.main.dir.clone();
         let main_seq = recover_seq(&config.main.dir, &config.main.file, config.main.max_files);
         Self {
-            main: AuditWriter::start_with(config.main, Some(ticker)),
-            security: AuditWriter::start(config.security),
+            main: AuditWriter::start_with(config.main, Some(ticker(&folded))),
+            security: AuditWriter::start_with(config.security, Some(ticker(&security_folded))),
             dir,
             ack_timeout: config.ack_timeout,
             // request numbers continue after a restart, so one never repeats an older one
@@ -1342,6 +1354,7 @@ impl Audit {
             limiter: Mutex::new(RateLimiter::new(config.rates)),
             refusal_budget: Mutex::new(Bucket::full(REFUSAL_BURST, (config.clock)())),
             folded,
+            security_folded,
             clock: config.clock,
         }
     }
@@ -1509,45 +1522,47 @@ impl Audit {
         Ok(())
     }
 
-    /// Keep each refusal in the main file. Non-human refusals share one budget for
-    /// the security file so changing peers, operations or targets cannot increase it.
-    pub(crate) fn refusal(&self, mut record: Record, class: ActorClass, tier: Tier, error: &Error) {
-        record.decision = Some("deny".to_string());
-        record.deny = Some(Deny {
-            code: error.code().as_str().to_string(),
-            why: error.to_string(),
-        });
-        record.clip_text();
-        let mut lanes = lanes_for(class, tier, true).expect("refusals always have audit lanes");
-        if !matches!(class, ActorClass::Human | ActorClass::System) {
-            let mut budget = self.refusal_budget.lock();
-            budget.refill(REFUSALS_PER_SECOND, REFUSAL_BURST, self.now());
-            lanes.security = budget.tokens >= 1.0;
-            if lanes.security {
-                budget.tokens -= 1.0;
-            }
+    /// Non-human refusals share a budget so changing peers or operations cannot increase it.
+    fn admit_refusal(&self, class: ActorClass) -> bool {
+        if matches!(class, ActorClass::Human | ActorClass::System) {
+            return true;
         }
-        self.queue(record, lanes);
+        let mut budget = self.refusal_budget.lock();
+        budget.refill(REFUSALS_PER_SECOND, REFUSAL_BURST, self.now());
+        if budget.tokens < 1.0 {
+            return false;
+        }
+        budget.tokens -= 1.0;
+        true
+    }
+
+    /// Keep individual refusals in the main file and rate-limit the security copies.
+    pub(crate) fn refusal(&self, record: Record, class: ActorClass, tier: Tier, error: &Error) {
+        let mut lanes = lanes_for(class, tier, true).expect("refusals always have audit lanes");
+        lanes.security = self.admit_refusal(class);
+        self.queue(record.refused(error), lanes);
     }
 
     /// Refused approval decisions go to both files. Excess requests are folded by actor.
     pub(crate) fn approval_refusal(
         &self,
-        mut record: Record,
+        record: Record,
         actor: &ActorId,
         view: &ActorView,
         error: &Error,
     ) {
-        if self.check_rate(actor, view, Tier::Safe).is_err() {
+        if !self.admit_refusal(actor.class) {
+            let key = actor_key(actor);
+            let now = self.now();
+            for folded in [&self.folded, &self.security_folded] {
+                folded
+                    .lock()
+                    .hit(Phase::RateLimited, &key, view, Some("approval.decide"), now);
+            }
             return;
         }
-        record.decision = Some("deny".into());
-        record.deny = Some(Deny {
-            code: error.code().as_str().to_string(),
-            why: error.to_string(),
-        });
         self.queue(
-            record,
+            record.refused(error),
             Lanes {
                 main: true,
                 security: true,

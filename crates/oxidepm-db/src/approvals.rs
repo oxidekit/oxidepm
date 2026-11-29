@@ -8,7 +8,8 @@ use sqlx::{
     QueryBuilder, Row, Sqlite,
 };
 
-pub const PAGE_SIZE: u32 = 64;
+// A page of maximum-length rows fits in an adapter host reply.
+pub const PAGE_SIZE: u32 = 32;
 const MAX_PENDING_PER_ACTOR: i64 = 16;
 const MAX_PENDING: i64 = 64;
 

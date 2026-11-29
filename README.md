@@ -809,6 +809,8 @@ oxidepm (CLI) ──IPC──> oxidepmd (daemon)
 - `oxidepm-health` - Health check monitoring (HTTP, TCP, script)
 - `oxidepm-fetch` - Verified downloads, safe archive extraction and atomic install (used by `update` and `adapter import`)
 
+The daemon's approval inbox supports expiring, single-use requests from agents and adapters. [Approval inbox](docs/APPROVALS.md)
+
 **IPC:** the CLI and the daemon talk over the Unix socket `daemon.sock` (mode 0600; the daemon drops connections from any other user; `OXIDEPM_SOCKET` names another socket for the CLI). A request is one line of JSON in an envelope that carries the protocol version (2) and a request id, and the answer is one line; a line may be up to 10 MiB and a connection that sends nothing for 5 minutes is closed. The daemon also binds `agent.sock`, whose every connection counts as an AI agent (see [AI-SAFETY](docs/AI-SAFETY.md)); there a line may be up to 1 MiB, 32 connections are served at a time and a connection that sends nothing for 60 seconds is closed. A config file is sent as one `StartBatch` request that answers per app, so the CLI and the daemon must come from the same release for `oxidepm start <config file>`. The daemon takes an exclusive lock on `oxidepmd.lock`, so there is one daemon per home.
 
 ## Data Directory

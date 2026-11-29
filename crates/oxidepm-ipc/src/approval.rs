@@ -75,3 +75,65 @@ fn digest<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     }
     Ok(value)
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use crate::server::{classify_line, Incoming};
+    use crate::Request;
+
+    fn create() -> Value {
+        json!({
+            "type": "approval.request",
+            "kind": "repo.publish",
+            "subject": "release-notes",
+            "purpose": "Publish the release notes"
+        })
+    }
+
+    #[test]
+    fn request_frames_decode_with_bounded_fields() {
+        assert!(serde_json::from_value::<Request>(create()).is_ok());
+        for (field, value) in [
+            ("kind", json!("a".repeat(33))),
+            ("kind", json!("repo/PUBLISH")),
+            ("subject", json!("é".repeat(257))),
+            ("purpose", json!("é".repeat(513))),
+            ("subject_sha256", json!("x".repeat(64))),
+            ("subject_sha256", json!("a".repeat(63))),
+            ("requester", json!("human:operator")),
+            ("uses", json!(2)),
+        ] {
+            let mut frame = create();
+            frame[field] = value;
+            assert!(serde_json::from_value::<Request>(frame).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn approval_frames_decode_without_panicking_on_mutations() {
+        let id = "apr_0123456789abcdef0123456789abcdef";
+        for request in [
+            create(),
+            json!({"type":"approval.list","state":"pending","offset":2}),
+            json!({"type":"approval.show","id":id}),
+            json!({"type":"approval.decide","id":id,"decision":"deny"}),
+            json!({"type":"approval.cancel","id":id}),
+            json!({"type":"approval.consume","id":id,"kind":"repo.publish","subject":"release-notes"}),
+        ] {
+            let envelope = json!({"protocol":2,"request_id":"test","request":request}).to_string();
+            assert!(matches!(classify_line(&envelope), Incoming::Request(_)));
+            for n in 0..envelope.len() {
+                assert!(matches!(
+                    classify_line(&envelope[..n]),
+                    Incoming::Reject { .. }
+                ));
+                let mut changed = envelope.clone().into_bytes();
+                changed[n] = b'~';
+                let changed = String::from_utf8(changed).unwrap();
+                let _ = classify_line(&changed);
+            }
+        }
+    }
+}

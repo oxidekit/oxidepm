@@ -126,7 +126,7 @@ fn adapter_event_is_critical(kind: &str) -> bool {
 pub enum Payload {
     Lifecycle(Arc<LifecycleEvent>),
     Adapter(Arc<AdapterEvent>),
-    Approval(EventParams),
+    Approval(Box<EventParams>),
 }
 
 struct Queued {
@@ -363,7 +363,7 @@ async fn pump(queue: Arc<ServiceQueue>, conn: Arc<AdapterConn>) {
             Payload::Lifecycle(ev) => lifecycle_params(ev, &queue.name, taken.dropped_before),
             Payload::Adapter(ev) => adapter_params(ev, taken.dropped_before),
             Payload::Approval(ev) => {
-                let mut params = ev.clone();
+                let mut params = ev.as_ref().clone();
                 params.dropped_before = taken.dropped_before;
                 params
             }
@@ -710,7 +710,7 @@ impl EventHub {
                 ("state".into(), json!(approval.state)),
                 ("expires_at".into(), json!(approval.expires_at)),
             ]);
-            Payload::Approval(EventParams {
+            Payload::Approval(Box::new(EventParams {
                 seq,
                 kind: match approval.state {
                     ApprovalState::Pending => "created",
@@ -723,7 +723,7 @@ impl EventHub {
                 data,
                 options: None,
                 dropped_before: None,
-            })
+            }))
         });
     }
 

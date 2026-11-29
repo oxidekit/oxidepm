@@ -350,3 +350,296 @@ fn publish(
         events.publish_approval(row);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::AuditConfig;
+    use crate::policy::{PeerCred, PeerLabel};
+    use oxidepm_core::{ErrorCode, Paths};
+    use oxidepm_db::Database;
+    use oxidepm_ipc::approval::{ApprovalBinding, ApprovalInput};
+    use oxidepm_ipc::Envelope;
+    use tempfile::TempDir;
+
+    struct Rig {
+        _tmp: TempDir,
+        paths: Paths,
+        inbox: ApprovalInbox,
+        audit: Audit,
+    }
+
+    impl Rig {
+        async fn new() -> Self {
+            let tmp = TempDir::new().unwrap();
+            let paths = Paths::new(tmp.path().join("home"));
+            let db = Database::new(&paths.db()).await.unwrap();
+            let audit = Audit::new(&paths);
+            Self {
+                _tmp: tmp,
+                paths,
+                inbox: ApprovalInbox::new(db.approvals()),
+                audit,
+            }
+        }
+
+        async fn call(&self, ctx: &ReqCtx, request: Request) -> Result<Approval> {
+            match self.inbox.handle(ctx, request, &self.audit, None).await? {
+                Response::Approval { approval } => Ok(approval),
+                other => panic!("unexpected reply: {other:?}"),
+            }
+        }
+    }
+
+    fn ctx(via: Via, claim: Option<&str>) -> ReqCtx {
+        let mut envelope = Envelope::new("test", Request::Ping);
+        envelope.actor = claim.map(str::to_string);
+        ReqCtx::new(PeerCred::default(), via, &envelope)
+    }
+
+    fn create() -> Request {
+        Request::ApprovalRequest(ApprovalInput {
+            kind: "repo.publish".into(),
+            subject: "release-notes".into(),
+            subject_sha256: Some("a".repeat(64)),
+            purpose: "Publish the release notes".into(),
+            ttl_secs: None,
+        })
+    }
+
+    fn decide(approval: &Approval) -> Request {
+        Request::ApprovalDecide {
+            id: approval.id.clone(),
+            decision: ApprovalDecision::Approve,
+            decision_note: Some("Looks\n good\u{202e}".into()),
+        }
+    }
+
+    fn binding(approval: &Approval) -> ApprovalBinding {
+        ApprovalBinding {
+            id: approval.id.clone(),
+            kind: approval.kind.clone(),
+            subject: approval.subject.clone(),
+            subject_sha256: approval.subject_sha256.clone(),
+        }
+    }
+
+    #[test]
+    fn an_attributed_adapter_cannot_decide_on_the_main_socket() {
+        use oxidepm_adapter_proto::{HostLevel, HostScope};
+
+        let mut envelope = Envelope::new("test", Request::Ping);
+        envelope.actor = Some("human:operator".into());
+        let label = PeerLabel::Adapter {
+            name: "publisher".into(),
+            grant: crate::policy::AdapterGrant {
+                level: HostLevel::Admin,
+                scope: HostScope::All,
+                admission: false,
+            },
+        };
+        let ctx = ReqCtx::attributed(
+            PeerCred {
+                uid: Some(nix::unistd::geteuid().as_raw()),
+                pid: Some(std::process::id() as i32),
+            },
+            Via::Main,
+            &envelope,
+            Some(&label),
+        );
+        assert_eq!(ctx.actor.class, ActorClass::Adapter);
+        assert_eq!(
+            crate::policy::require_approval_terminal(&ctx)
+                .unwrap_err()
+                .code(),
+            ErrorCode::PolicyDenied
+        );
+    }
+
+    #[tokio::test]
+    async fn only_one_decision_and_one_matching_claim_can_commit() {
+        let rig = Rig::new().await;
+        let requester = ctx(Via::Agent, Some("ai:publisher"));
+        let human = ctx(Via::Main, Some("human:operator"));
+        let row = rig.call(&requester, create()).await.unwrap();
+        // Exercise the inbox after authorization, independent of the terminal check.
+        let approved = rig.call(&human, decide(&row)).await.unwrap();
+        assert_eq!(approved.state, ApprovalState::Approved);
+        assert_eq!(approved.decider.as_deref(), Some("human:operator"));
+        assert_eq!(approved.decision_note.as_deref(), Some("Looks good"));
+        assert_eq!(
+            rig.call(&human, decide(&row)).await.unwrap_err().code(),
+            ErrorCode::ApprovalConflict
+        );
+
+        let mut wrong = binding(&row);
+        wrong.subject_sha256 = Some("b".repeat(64));
+        for mismatch in [
+            wrong.clone(),
+            ApprovalBinding {
+                kind: "repo.push".into(),
+                ..binding(&row)
+            },
+            ApprovalBinding {
+                subject: "other-notes".into(),
+                ..binding(&row)
+            },
+            ApprovalBinding {
+                subject_sha256: None,
+                ..binding(&row)
+            },
+        ] {
+            assert_eq!(
+                rig.call(&requester, Request::ApprovalConsume(mismatch))
+                    .await
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::ApprovalConflict
+            );
+        }
+        assert_eq!(
+            rig.call(
+                &ctx(Via::Agent, Some("ai:other")),
+                Request::ApprovalConsume(binding(&row))
+            )
+            .await
+            .unwrap_err()
+            .code(),
+            ErrorCode::ApprovalNotFound
+        );
+
+        let (one, two) = tokio::join!(
+            rig.call(&requester, Request::ApprovalConsume(binding(&row))),
+            rig.call(&requester, Request::ApprovalConsume(binding(&row)))
+        );
+        let (ok, err) = if one.is_ok() { (one, two) } else { (two, one) };
+        assert_eq!(ok.unwrap().state, ApprovalState::Consumed);
+        assert_eq!(err.unwrap_err().code(), ErrorCode::ApprovalConflict);
+
+        rig.audit.close(Duration::from_secs(3)).await;
+        for path in [rig.paths.audit_log(), rig.paths.audit_security_log()] {
+            let log = std::fs::read_to_string(path).unwrap();
+            let lines: Vec<Record> = log
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let records: Vec<_> = lines
+                .iter()
+                .filter(|line| line.phase == Phase::Approval)
+                .filter_map(|line| line.approval.as_ref())
+                .collect();
+            assert_eq!(
+                records
+                    .iter()
+                    .map(|entry| entry.state.as_str())
+                    .collect::<Vec<_>>(),
+                ["pending", "approved", "consumed"]
+            );
+            assert_eq!(records[1].decider.as_deref(), Some("human:operator"));
+            assert!(!log.contains("Looks good"));
+        }
+    }
+
+    #[tokio::test]
+    async fn approval_transitions_fail_closed_if_the_security_audit_is_unavailable() {
+        let rig = Rig::new().await;
+        let requester = ctx(Via::Agent, Some("ai:publisher"));
+        let human = ctx(Via::Main, None);
+        let pending = rig.call(&requester, create()).await.unwrap();
+        let accepted = rig.call(&requester, create()).await.unwrap();
+        rig.call(&human, decide(&accepted)).await.unwrap();
+        rig.audit.close(Duration::from_secs(3)).await;
+
+        let mut config = AuditConfig::new(&rig.paths);
+        config.security.dir = rig.paths.audit_security_log();
+        let audit = Audit::with_config(config);
+        for (caller, request, id, state) in [
+            (
+                &human,
+                decide(&pending),
+                &pending.id,
+                ApprovalState::Pending,
+            ),
+            (
+                &requester,
+                Request::ApprovalConsume(binding(&accepted)),
+                &accepted.id,
+                ApprovalState::Approved,
+            ),
+        ] {
+            let result = rig.inbox.handle(caller, request, &audit, None).await;
+            assert_eq!(result.unwrap_err().code(), ErrorCode::AuditUnavailable);
+            assert_eq!(rig.inbox.repo.get(id).await.unwrap().unwrap().state, state);
+        }
+        audit.close(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn requests_and_approved_grants_expire_on_either_clock() {
+        let rig = Rig::new().await;
+        let requester = ctx(Via::Agent, Some("ai:publisher"));
+        let human = ctx(Via::Main, None);
+        let pending = rig.call(&requester, create()).await.unwrap();
+        let accepted = rig.call(&requester, create()).await.unwrap();
+        rig.call(&human, decide(&accepted)).await.unwrap();
+        {
+            let mut deadlines = rig.inbox.deadlines.lock().await;
+            deadlines.get_mut(&pending.id).unwrap().monotonic = Instant::now();
+            deadlines.get_mut(&accepted.id).unwrap().wall = Utc::now();
+        }
+        assert_eq!(
+            rig.call(&human, decide(&pending)).await.unwrap_err().code(),
+            ErrorCode::ApprovalExpired
+        );
+        assert_eq!(
+            rig.call(&requester, Request::ApprovalConsume(binding(&accepted)))
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::ApprovalExpired
+        );
+        for id in [pending.id, accepted.id] {
+            assert_eq!(
+                rig.inbox.repo.get(&id).await.unwrap().unwrap().state,
+                ApprovalState::Expired
+            );
+        }
+        rig.audit.close(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn pending_limits_are_shared_across_agent_labels_and_enforced_globally() {
+        let rig = Rig::new().await;
+        for n in 0..16 {
+            rig.call(
+                &ctx(Via::Agent, Some(&format!("ai:publisher-{n}"))),
+                create(),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            rig.call(&ctx(Via::Agent, Some("ai:other")), create())
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::RateLimited
+        );
+        for name in ["docs", "notes", "changelog"] {
+            let actor = ActorId::adapter(name, Via::AdapterChannel);
+            let mut adapter = ctx(Via::AdapterChannel, None);
+            adapter.actor = actor;
+            for _ in 0..16 {
+                rig.call(&adapter, create()).await.unwrap();
+            }
+        }
+        assert_eq!(
+            rig.call(&ctx(Via::Main, None), create())
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::RateLimited
+        );
+        rig.audit.close(Duration::from_secs(3)).await;
+    }
+}

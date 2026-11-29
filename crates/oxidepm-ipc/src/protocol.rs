@@ -2,10 +2,10 @@
 
 use chrono::{DateTime, Utc};
 use oxidepm_core::approval::{Approval, ApprovalState};
-
-use crate::approval::{ApprovalBinding, ApprovalDecision, ApprovalInput};
 use oxidepm_core::{AppInfo, AppSpec, AppStatus, Desired, ErrorCode, ProcessTreeStats, Selector};
 use serde::{Deserialize, Serialize};
+
+use crate::approval::{ApprovalBinding, ApprovalDecision, ApprovalInput};
 
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: u32 = 2;

@@ -199,6 +199,19 @@ The markers limit requests, not the daemon's own work: a crash restart, a `resta
 
 ---
 
+## Approval Inbox
+
+The approval inbox helps prevent an agent from overstepping its intended role.
+A hostile process sharing the daemon's Linux UID can pose as a person on the
+main socket or modify local state. For isolation, run agents under a separate
+Linux UID or give their container access only to the agent socket.
+
+Agents and adapters can submit and read their own requests. Only a person on
+the main socket with a daemon-verified terminal may approve or deny one.
+Decisions stay closed while terminal verification is unavailable. An approval
+expires and can be used once for the recorded action. State changes go to both
+audit logs. [Approval inbox protocol](APPROVALS.md)
+
 ## The Audit Log
 
 Everything an AI or an adapter asks for is recorded, and so is every caution or dangerous request by anyone. The log is two JSON-lines files in `~/.oxidepm/audit/` (directory `0700`, files `0600`, created when the first line is written):

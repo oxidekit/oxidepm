@@ -689,6 +689,7 @@ impl RestartLimiter {
 mod tests {
     use super::*;
     use oxidepm_core::{AppSpec, Runtime, Selector};
+    use oxidepm_ipc::approval::{ApprovalBinding, ApprovalDecision, ApprovalInput};
     use oxidepm_ipc::AdapterRequest;
 
     fn spec() -> AppSpec {
@@ -713,6 +714,12 @@ mod tests {
                 | Request::Restart { .. }
                 | Request::SetHold { .. }
                 | Request::ClearHold { .. }
+                | Request::ApprovalRequest(_)
+                | Request::ApprovalList { .. }
+                | Request::ApprovalShow { .. }
+                | Request::ApprovalDecide { .. }
+                | Request::ApprovalCancel { .. }
+                | Request::ApprovalConsume(_)
                 | Request::Delete { .. }
                 | Request::Status
                 | Request::StatusSnapshot
@@ -791,6 +798,58 @@ mod tests {
                 true,
             ),
             (Request::ClearHold { app: sel() }, Tier::Caution, true),
+            (
+                Request::ApprovalRequest(ApprovalInput {
+                    kind: "repo.publish".into(),
+                    subject: "notes".into(),
+                    purpose: "Publish the release notes".into(),
+                    subject_sha256: None,
+                    ttl_secs: None,
+                }),
+                Tier::Caution,
+                true,
+            ),
+            (
+                Request::ApprovalList {
+                    state: None,
+                    offset: 0,
+                },
+                Tier::Safe,
+                false,
+            ),
+            (
+                Request::ApprovalShow {
+                    id: "approval".into(),
+                },
+                Tier::Safe,
+                false,
+            ),
+            (
+                Request::ApprovalDecide {
+                    id: "approval".into(),
+                    decision: ApprovalDecision::Approve,
+                    decision_note: None,
+                },
+                Tier::Dangerous,
+                true,
+            ),
+            (
+                Request::ApprovalCancel {
+                    id: "approval".into(),
+                },
+                Tier::Caution,
+                true,
+            ),
+            (
+                Request::ApprovalConsume(ApprovalBinding {
+                    id: "approval".into(),
+                    kind: "repo.publish".into(),
+                    subject: "notes".into(),
+                    subject_sha256: None,
+                }),
+                Tier::Caution,
+                true,
+            ),
             (Request::Reload { selector: sel() }, Tier::Caution, true),
             (Request::Save { force: false }, Tier::Caution, true),
             (Request::Resurrect, Tier::Caution, true),
@@ -877,7 +936,7 @@ mod tests {
         let mut names: Vec<&str> = all.iter().map(|(r, ..)| r.name()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 23, "one entry per request: {names:?}");
+        assert_eq!(names.len(), 29, "one entry per request: {names:?}");
         for (request, tier, mutates) in &all {
             let c = classify(request, false);
             assert_eq!((c.tier, c.mutates), (*tier, *mutates), "{}", request.name());
@@ -890,7 +949,10 @@ mod tests {
             assert_eq!(
                 c.human_only,
                 matches!(request, Request::Adapter(a) if !a.is_read())
-                    || matches!(request, Request::Kill | Request::SetPolicy { .. })
+                    || matches!(
+                        request,
+                        Request::Kill | Request::SetPolicy { .. } | Request::ApprovalDecide { .. }
+                    )
             );
         }
     }
