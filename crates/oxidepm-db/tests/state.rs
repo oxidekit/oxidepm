@@ -515,7 +515,7 @@ async fn migration2_adds_marker_columns_and_keeps_rows() {
     db.close().await;
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 3);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 4);
     assert!(
         backup_path(&path, 2).exists(),
         "the v1 file is copied before it is migrated"
@@ -556,7 +556,7 @@ async fn migrates_state_file_written_by_older_sqlite() {
     std::fs::write(&path, include_bytes!("fixtures/state-v1.db")).unwrap();
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 3);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 4);
     let app = db.apps().record_by_name("web").await.unwrap().unwrap();
     let AppRecord::Ok {
         spec,
@@ -591,17 +591,17 @@ async fn opens_and_migrates_released_state_file() {
     std::fs::write(&path, include_bytes!("fixtures/state-v2.db")).unwrap();
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 3);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 4);
     assert_eq!(names(&db).await, ["web"]);
     db.close().await;
 
     let mut migrations = oxidepm_db::schema::MIGRATIONS.to_vec();
     migrations.push(Migration {
-        version: 4,
+        version: 5,
         up: "ALTER TABLE apps ADD COLUMN extra TEXT NOT NULL DEFAULT 'preserved';",
     });
     let db = Database::open(&path, &migrations).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 4);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 5);
     assert_eq!(names(&db).await, ["web"]);
     let row = sqlx::query("SELECT protected, extra FROM apps WHERE name = 'web'")
         .fetch_one(db.pool())
@@ -611,8 +611,8 @@ async fn opens_and_migrates_released_state_file() {
     assert_eq!(row.get::<String, _>("extra"), "preserved");
     db.close().await;
 
-    let backup = Database::new(&backup_path(&path, 4)).await.unwrap();
-    assert_eq!(user_version(backup.pool()).await.unwrap(), 3);
+    let backup = Database::new(&backup_path(&path, 5)).await.unwrap();
+    assert_eq!(user_version(backup.pool()).await.unwrap(), 4);
     assert_eq!(names(&backup).await, ["web"]);
     backup.close().await;
 }
