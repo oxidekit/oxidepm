@@ -46,7 +46,7 @@ const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 const DAEMON_STOP_WAIT: Duration = Duration::from_secs(150);
 /// How long `oxidepm --version` of the installed file may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-const PACKAGE_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
+const PACKAGE_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The executables of a release archive, in the order they are installed. The first is required;
 /// the others are installed when the archive has them (`oxidepm-sandbox` arrives with the
@@ -81,6 +81,12 @@ enum PackageManager {
     Dpkg,
 }
 
+enum PackageOwnership {
+    Owned,
+    NotOwned,
+    Unknown,
+}
+
 impl PackageManager {
     fn from_marker(path: &Path) -> Option<Self> {
         let file = fs::OpenOptions::new()
@@ -107,7 +113,7 @@ impl PackageManager {
         }
     }
 
-    async fn owns(self, tool: &Path, path: &Path) -> bool {
+    async fn owns(self, tool: &Path, path: &Path) -> PackageOwnership {
         let arg = match self {
             Self::Pacman => "-Qqo",
             Self::Dpkg => "-S",
@@ -122,13 +128,20 @@ impl PackageManager {
             .kill_on_drop(true)
             .spawn()
         else {
-            return false;
+            return PackageOwnership::Unknown;
         };
         match tokio::time::timeout(PACKAGE_QUERY_TIMEOUT, child.wait()).await {
-            Ok(status) => status.is_ok_and(|status| status.success()),
+            Ok(Ok(status)) => match status.code() {
+                Some(0) => PackageOwnership::Owned,
+                // dpkg-query(1) documents 1 for no match and 2 for a fatal error.
+                // `pacman -Qqo` returns 1 when a single path has no owner.
+                Some(1) => PackageOwnership::NotOwned,
+                _ => PackageOwnership::Unknown,
+            },
+            Ok(Err(_)) => PackageOwnership::Unknown,
             Err(_) => {
                 let _ = child.kill().await;
-                false
+                PackageOwnership::Unknown
             }
         }
     }
@@ -173,7 +186,7 @@ impl PackageQueries {
 
         paths.extend(binaries.iter().map(|binary| backup_path(binary)));
         for path in paths {
-            if let Some(manager) = query_package_owner(&tools, &path).await {
+            if let Some(manager) = query_package_owner(&tools, &path).await? {
                 return Ok(Some(manager));
             }
         }
@@ -181,7 +194,7 @@ impl PackageQueries {
         // Replacing a bundle also replaces its contents and can remove the previous backup.
         let mut pending = vec![backup_path(bundle), bundle.to_path_buf()];
         while let Some(path) = pending.pop() {
-            if let Some(manager) = query_package_owner(&tools, &path).await {
+            if let Some(manager) = query_package_owner(&tools, &path).await? {
                 return Ok(Some(manager));
             }
             match path.symlink_metadata() {
@@ -205,13 +218,19 @@ impl PackageQueries {
 async fn query_package_owner(
     tools: &[(PackageManager, &Path)],
     path: &Path,
-) -> Option<PackageManager> {
+) -> Result<Option<PackageManager>> {
     for &(manager, tool) in tools {
-        if manager.owns(tool, path).await {
-            return Some(manager);
+        match manager.owns(tool, path).await {
+            PackageOwnership::Owned => return Ok(Some(manager)),
+            PackageOwnership::NotOwned => continue,
+            PackageOwnership::Unknown => bail!(
+                "Ownership of {} could not be checked with {}. If OxidePM came from a package, update it with the package manager. Otherwise, reinstall with the install script.",
+                path.display(),
+                tool.display(),
+            ),
         }
     }
-    None
+    Ok(None)
 }
 
 impl Env {
@@ -1279,9 +1298,9 @@ mod tests {
                 connection = daemon.accept() => panic!("update contacted the daemon: {connection:?}"),
                 result = execute_at(env, None, true, dry_run) => result,
             };
-            let error = result.expect_err("a package-managed installation must refuse self-update");
-            assert!(error.to_string().contains(hint), "{error:#}");
             assert!(server.requests().is_empty(), "{:?}", server.requests());
+            let error = result.expect_err("the package ownership check must refuse self-update");
+            assert!(error.to_string().contains(hint), "{error:#}");
             assert!(tokio::time::timeout(Duration::ZERO, daemon.accept())
                 .await
                 .is_err());
@@ -1426,7 +1445,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_tolerates_a_package_query_timeout() {
+    async fn update_refuses_a_package_query_timeout() {
         let fx = Fixture::new();
         let server = Server::start().await;
         standard_release(&server, None);
@@ -1437,16 +1456,62 @@ mod tests {
 echo "$$" > "${0%/*}/query.pid"
 exec sleep 20"#,
         );
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            execute_at(&env, None, false, false),
-        )
-        .await
-        .expect("the package query must be bounded")
-        .unwrap();
+        let result =
+            tokio::time::timeout(Duration::from_secs(10), execute_at(&env, None, true, false))
+                .await
+                .expect("the package query must be bounded");
         let pid = fs::read_to_string(fx.dir.path().join("query.pid")).unwrap();
         assert!(!Path::new("/proc").join(pid.trim()).exists());
-        assert_eq!(fx.read("oxidepmd"), "new oxidepmd");
+        assert!(server.requests().is_empty(), "{:?}", server.requests());
+        let error = result.expect_err("a timed-out query must refuse self-update");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Ownership of {} could not be checked with {}. If OxidePM came from a package, update it with the package manager. Otherwise, reinstall with the install script.",
+                env.current_exe.display(),
+                env.package_queries.pacman.display(),
+            ),
+        );
+        assert_eq!(fx.read("oxidepmd"), "old oxidepmd");
+    }
+
+    #[tokio::test]
+    async fn update_refuses_a_package_query_error() {
+        for name in ["pacman", "dpkg-query"] {
+            let fx = Fixture::new();
+            let server = Server::start().await;
+            standard_release(&server, None);
+            let env = fx.env(&server);
+            let tool = fx.dir.path().join(name);
+            mock_package_query(&tool, "exit 2");
+            let hint = format!("could not be checked with {}", tool.display());
+            assert_package_update_refused(&env, &fx, &server, &hint).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn update_refuses_a_package_query_killed_by_a_signal() {
+        let fx = Fixture::new();
+        let server = Server::start().await;
+        standard_release(&server, None);
+        let env = fx.env(&server);
+        let tool = &env.package_queries.pacman;
+        mock_package_query(tool, r#"kill -KILL "$$""#);
+        let hint = format!("could not be checked with {}", tool.display());
+        assert_package_update_refused(&env, &fx, &server, &hint).await;
+    }
+
+    #[tokio::test]
+    async fn update_refuses_a_package_query_that_cannot_start() {
+        let fx = Fixture::new();
+        let server = Server::start().await;
+        standard_release(&server, None);
+        let env = fx.env(&server);
+        let tool = &env.package_queries.dpkg_query;
+        fs::write(tool, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(tool, fs::Permissions::from_mode(0o644)).unwrap();
+        let hint = format!("could not be checked with {}", tool.display());
+        assert_package_update_refused(&env, &fx, &server, &hint).await;
     }
 
     async fn assert_update_refused(
