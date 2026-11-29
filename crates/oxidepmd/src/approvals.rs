@@ -605,7 +605,10 @@ mod tests {
         );
         let mut handler =
             crate::handlers::RequestHandler::with_audit(supervisor, Arc::clone(&audit));
-        handler.load_approvals(HARD_MAX_TTL_SECS).await.unwrap();
+        handler
+            .load_approvals(&oxidepm_core::DaemonConfig::default())
+            .await
+            .unwrap();
 
         // Delay the state change so the caller can disconnect after the claim was admitted.
         let write_lock = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
