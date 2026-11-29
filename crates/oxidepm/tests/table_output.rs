@@ -6,18 +6,49 @@ use common::{MockDaemon, TestHome};
 use oxidepm_core::{AppInfo, AppSpec, AppStatus, RunState, Runtime};
 use oxidepm_ipc::{AdapterInfo, AdapterReply, AdapterRequest, Request, Response};
 
-fn assert_stdout(home: &TestHome, args: &[&str], color: bool, snapshot: &str) {
-    let expected = snapshot.replace("\\x1b", "\x1b");
-    home.cmd()
+/// The output of `args`, byte for byte, against `tests/tables/<snapshot>` (an escape character is
+/// written `\\x1b` there). `extra` is the terminal the command believes it has: the environment
+/// that decides the look is cleared first, so a snapshot never depends on where the tests run.
+fn assert_stdout_in(
+    home: &TestHome,
+    args: &[&str],
+    color: bool,
+    extra: &[(&str, &str)],
+    snapshot: &str,
+) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/tables")
+        .join(snapshot);
+    let mut cmd = home.cmd();
+    for key in [
+        "COLORTERM",
+        "COLORFGBG",
+        "TERM",
+        "CLICOLOR",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+    ] {
+        cmd.env_remove(key);
+    }
+    let assert = cmd
         .args(args)
         .env("CLICOLOR_FORCE", if color { "1" } else { "0" })
         .env("NO_COLOR", "1")
+        .envs(extra.iter().copied())
         .assert()
-        .success()
-        .stdout(expected);
+        .success();
+    let expected = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .replace("\\x1b", "\x1b");
+    assert.stdout(expected);
 }
 
-fn status_daemon(home: &TestHome) -> MockDaemon {
+fn assert_stdout(home: &TestHome, args: &[&str], color: bool, snapshot: &str) {
+    assert_stdout_in(home, args, color, &[], snapshot);
+}
+
+fn status_apps() -> Vec<AppInfo> {
     let mut web = AppSpec::new(
         "web".into(),
         Runtime::CMD,
@@ -43,7 +74,11 @@ fn status_daemon(home: &TestHome) -> MockDaemon {
     errored.status = AppStatus::Errored;
     errored.restarts = 10;
 
-    let apps = vec![AppInfo::new(web, running), AppInfo::new(worker, errored)];
+    vec![AppInfo::new(web, running), AppInfo::new(worker, errored)]
+}
+
+fn status_daemon(home: &TestHome) -> MockDaemon {
+    let apps = status_apps();
     MockDaemon::start(home, move |request| match request {
         Request::Status => Some(Response::Status { apps: apps.clone() }),
         _ => None,
@@ -54,17 +89,12 @@ fn status_daemon(home: &TestHome) -> MockDaemon {
 fn status_table_output() {
     let home = TestHome::new();
     let _daemon = status_daemon(&home);
-    assert_stdout(&home, &["status"], false, include_str!("tables/status.txt"));
-    assert_stdout(
-        &home,
-        &["status"],
-        true,
-        include_str!("tables/status-color.txt"),
-    );
+    assert_stdout(&home, &["status"], false, "status.txt");
+    assert_stdout(&home, &["status"], true, "status-color.txt");
 }
 
 #[test]
-fn coloured_status_table_aligns_rows_and_borders() {
+fn coloured_status_table_aligns_its_columns() {
     let home = TestHome::new();
     let _daemon = MockDaemon::start(&home, |request| match request {
         Request::Status => {
@@ -86,34 +116,19 @@ fn coloured_status_table_aligns_rows_and_borders() {
         }
         _ => None,
     });
-    assert_stdout(
-        &home,
-        &["status"],
-        true,
-        include_str!("tables/status-color-mixed.txt"),
-    );
+    assert_stdout(&home, &["status"], true, "status-color-mixed.txt");
 }
 
 #[test]
 fn extended_status_table_output() {
     let home = TestHome::new();
     let _daemon = status_daemon(&home);
-    assert_stdout(
-        &home,
-        &["status", "--more"],
-        false,
-        include_str!("tables/status-more.txt"),
-    );
-    assert_stdout(
-        &home,
-        &["status", "--more"],
-        true,
-        include_str!("tables/status-more-color.txt"),
-    );
+    assert_stdout(&home, &["status", "--more"], false, "status-more.txt");
+    assert_stdout(&home, &["status", "--more"], true, "status-more-color.txt");
 }
 
 #[test]
-fn extended_status_table_preserves_path_widths() {
+fn extended_status_table_keeps_wide_paths_aligned_and_on_one_line() {
     let home = TestHome::new();
     let _daemon = MockDaemon::start(&home, |request| match request {
         Request::Status => {
@@ -130,12 +145,7 @@ fn extended_status_table_preserves_path_widths() {
         }
         _ => None,
     });
-    assert_stdout(
-        &home,
-        &["status", "--more"],
-        false,
-        include_str!("tables/status-more-paths.txt"),
-    );
+    assert_stdout(&home, &["status", "--more"], false, "status-more-paths.txt");
 }
 
 #[test]
@@ -171,12 +181,95 @@ fn adapter_list_table_output() {
         }
         _ => None,
     });
-    for color in [false, true] {
-        assert_stdout(
+    assert_stdout(&home, &["adapter", "list"], false, "adapter-list.txt");
+    assert_stdout(&home, &["adapter", "list"], true, "adapter-list-color.txt");
+}
+
+// ---- the look of a terminal: palette, glyphs, and the ways to switch them off ----
+
+#[test]
+fn a_truecolour_terminal_gets_the_brand_palette() {
+    let home = TestHome::new();
+    let _daemon = status_daemon(&home);
+    assert_stdout_in(
+        &home,
+        &["status"],
+        true,
+        &[("COLORTERM", "truecolor")],
+        "status-truecolor.txt",
+    );
+}
+
+#[test]
+fn a_locale_without_utf8_gets_colour_and_no_glyphs() {
+    let home = TestHome::new();
+    let _daemon = status_daemon(&home);
+    assert_stdout_in(
+        &home,
+        &["status"],
+        true,
+        &[("LANG", "C")],
+        "status-color-ascii.txt",
+    );
+}
+
+#[test]
+fn plain_output_is_the_same_whatever_the_terminal_claims() {
+    let home = TestHome::new();
+    let _daemon = status_daemon(&home);
+    // not a terminal, NO_COLOR set: nothing the environment says may change a byte
+    for extra in [
+        &[("COLORTERM", "truecolor")][..],
+        &[("LANG", "C")],
+        &[("TERM", "dumb")],
+        &[("TERM", "linux"), ("LC_ALL", "POSIX")],
+        &[("COLORFGBG", "0;15"), ("CLICOLOR", "1")],
+    ] {
+        assert_stdout_in(&home, &["status"], false, extra, "status.txt");
+        assert_stdout_in(
             &home,
-            &["adapter", "list"],
-            color,
-            include_str!("tables/adapter-list.txt"),
+            &["status", "--more"],
+            false,
+            extra,
+            "status-more.txt",
         );
+    }
+}
+
+#[test]
+fn show_output() {
+    let home = TestHome::new();
+    let apps = status_apps();
+    let _daemon = MockDaemon::start(&home, move |request| match request {
+        Request::Show { .. } => Some(Response::Show {
+            app: apps[0].clone(),
+        }),
+        _ => None,
+    });
+    assert_stdout(&home, &["show", "web"], false, "show.txt");
+    assert_stdout(&home, &["show", "web"], true, "show-color.txt");
+}
+
+#[test]
+fn nothing_plain_carries_an_escape_sequence() {
+    let home = TestHome::new();
+    let _daemon = status_daemon(&home);
+    for args in [
+        &["status"][..],
+        &["status", "--more"],
+        &["--help"],
+        &["start", "--help"],
+        &["logs", "-h"],
+    ] {
+        // a pipe, with and without NO_COLOR and with a terminal that says it is dumb
+        for env in [&[][..], &[("NO_COLOR", "1")], &[("TERM", "dumb")]] {
+            let mut cmd = home.cmd();
+            cmd.env_remove("NO_COLOR").env_remove("CLICOLOR_FORCE");
+            let out = cmd.args(args).envs(env.iter().copied()).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            for stream in [&out.stdout, &out.stderr] {
+                assert!(!stream.contains(&0x1b), "{args:?} {env:?}");
+            }
+        }
     }
 }

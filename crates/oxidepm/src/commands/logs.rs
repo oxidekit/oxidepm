@@ -10,6 +10,7 @@ use tokio::signal;
 
 use crate::cli::LogsArgs;
 use crate::output::{is_json_mode, print_error, print_logs};
+use crate::style::{self, Role, Theme};
 
 pub async fn execute(args: LogsArgs) -> Result<()> {
     let selector = Selector::parse(&args.selector);
@@ -56,23 +57,40 @@ pub async fn execute(args: LogsArgs) -> Result<()> {
         keep.as_ref().map(|f| f as &dyn Fn(&str) -> bool),
     )?;
 
+    let json = is_json_mode();
+    // on a terminal, with both streams on screen, a bar in front of each line says which is which
+    let theme = style::out();
+    let marked = !json && streams.len() > 1;
+    let gutters = Gutters {
+        out: gutter(&theme, marked, LogStream::Out),
+        err: gutter(&theme, marked, LogStream::Err),
+    };
+
     if !args.follow {
-        let lines: Vec<String> = entries.into_iter().map(|e| e.line).collect();
-        print_logs(&lines);
+        if json || !marked || !theme.styled() {
+            let lines: Vec<String> = entries.into_iter().map(|e| e.line).collect();
+            print_logs(&lines);
+        } else {
+            let mut stdout = std::io::stdout().lock();
+            for entry in &entries {
+                if writeln!(stdout, "{}{}", gutters.of(entry.stream), entry.line).is_err() {
+                    break;
+                }
+            }
+        }
         return Ok(());
     }
 
-    let json = is_json_mode();
     for entry in &entries {
         // Same rule as for followed lines: trimmed, blank lines skipped
         let Some(line) = visible(&entry.line) else {
             continue;
         };
-        if !emit(entry.stream, line, json) {
+        if !emit(entry.stream, line, json, &gutters) {
             return Ok(());
         }
     }
-    follow_logs(&mut followers, grep_regex.as_ref(), json).await
+    follow_logs(&mut followers, grep_regex.as_ref(), json, &gutters).await
 }
 
 /// Log files to read: stdout unless only --err, stderr unless only --out
@@ -114,13 +132,43 @@ fn json_line(stream: LogStream, line: &str) -> String {
     serde_json::json!({ "stream": stream.as_str(), "line": line }).to_string()
 }
 
+/// What goes in front of a line of each stream: nothing, except on a styled terminal that shows
+/// both streams.
+struct Gutters {
+    out: String,
+    err: String,
+}
+
+impl Gutters {
+    fn of(&self, stream: LogStream) -> &str {
+        match stream {
+            LogStream::Out => &self.out,
+            LogStream::Err => &self.err,
+        }
+    }
+}
+
+/// The bar in front of a line of `stream`: dim for stdout, red for stderr. Empty when the lines
+/// are not `marked` and wherever output is plain, so pipes and files get the log as it is.
+fn gutter(theme: &Theme, marked: bool, stream: LogStream) -> String {
+    if !marked || !theme.styled() {
+        return String::new();
+    }
+    let bar = if theme.unicode() { "│" } else { "|" };
+    let role = match stream {
+        LogStream::Out => Role::Dim,
+        LogStream::Err => Role::Bad,
+    };
+    format!("{} ", theme.paint(role, bar))
+}
+
 /// Print one followed line; returns false when stdout is closed
-fn emit(stream: LogStream, line: &str, json: bool) -> bool {
+fn emit(stream: LogStream, line: &str, json: bool, gutters: &Gutters) -> bool {
     let mut stdout = std::io::stdout().lock();
     let result = if json {
         writeln!(stdout, "{}", json_line(stream, line))
     } else {
-        writeln!(stdout, "{}", line)
+        writeln!(stdout, "{}{}", gutters.of(stream), line)
     };
     result.is_ok()
 }
@@ -130,6 +178,7 @@ async fn follow_logs(
     followers: &mut [(LogStream, LogFollower)],
     grep_regex: Option<&Regex>,
     json: bool,
+    gutters: &Gutters,
 ) -> Result<()> {
     // Last poll error shown per follower: a persistent error is reported once,
     // not on every poll
@@ -159,7 +208,7 @@ async fn follow_logs(
                         continue;
                     }
                 }
-                if !emit(*stream, line, json) {
+                if !emit(*stream, line, json, gutters) {
                     return Ok(());
                 }
             }
@@ -208,6 +257,15 @@ mod tests {
         assert_eq!(visible("abc  \t"), Some("abc"));
         assert_eq!(visible("  \r"), None);
         assert_eq!(visible(""), None);
+    }
+
+    #[test]
+    fn only_a_styled_terminal_showing_both_streams_marks_its_lines() {
+        let terminal = Theme::detect(&|_| None, true);
+        assert_eq!(gutter(&terminal, true, LogStream::Out), "\x1b[2m│\x1b[0m ");
+        assert_eq!(gutter(&terminal, true, LogStream::Err), "\x1b[31m│\x1b[0m ");
+        assert_eq!(gutter(&terminal, false, LogStream::Err), "", "one stream");
+        assert_eq!(gutter(&Theme::PLAIN, true, LogStream::Err), "", "a pipe");
     }
 
     #[test]

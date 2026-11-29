@@ -1,0 +1,14 @@
+Name:      web
+ID:        2
+Mode:      cmd
+Status:    online
+PID:       1234
+Restarts:  0
+Uptime:    1h 1m
+CPU:       15.5%
+Memory:    128.0M
+
+Command:   sleep
+CWD:       /srv/web
+
+Policy:    protected

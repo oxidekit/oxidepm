@@ -10,7 +10,6 @@
 //! fails.
 
 use anyhow::{bail, Context, Result};
-use colored::Colorize;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
@@ -21,6 +20,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use crate::output::print_plan;
+use crate::style::{self, Role};
 use oxidepm_adapter_proto::{host_target, official_keys, verify_minisign, IndexKey};
 use oxidepm_core::release_bundle::DIRECTORY as BUNDLE_PATH;
 use oxidepm_core::{Error, Paths};
@@ -329,7 +329,7 @@ async fn execute_at(
         if release.version == env.current_version {
             println!(
                 "{} Already up to date (v{})",
-                "✓".green(),
+                style::out().mark_ok(),
                 env.current_version
             );
             return Ok(None);
@@ -346,7 +346,7 @@ async fn execute_at(
     println!(
         "Updating oxidepm: v{} → {}",
         env.current_version,
-        release.tag.cyan()
+        style::out().paint(Role::Accent, &release.tag)
     );
 
     // a private working directory: the archive and its unpacked files live here and nowhere else
@@ -442,13 +442,21 @@ async fn execute_at(
         for (destination, file) in staged {
             install_one(&destination, file, backups.path(), &mut done)
                 .with_context(|| format!("Could not install {}", destination.display()))?;
-            println!("  {} {}", "Updated".green(), destination.display());
+            println!(
+                "  {} {}",
+                style::out().paint(Role::Ok, "Updated"),
+                destination.display()
+            );
         }
         if let Some(bundle) = &staged_bundle {
             bundle
                 .install(&bundle_destination, &mut done)
                 .with_context(|| format!("Could not install {}", bundle_destination.display()))?;
-            println!("  {} {}", "Updated".green(), bundle_destination.display());
+            println!(
+                "  {} {}",
+                style::out().paint(Role::Ok, "Updated"),
+                bundle_destination.display()
+            );
         }
         probe(&executable, &release.version)
             .await
@@ -489,8 +497,8 @@ async fn execute_at(
 
     println!(
         "\n{} Updated to {} (release checksums verified with signing key {}).",
-        "✓".green(),
-        release.tag.cyan(),
+        style::out().mark_ok(),
+        style::out().paint(Role::Accent, &release.tag),
         key_id
     );
     println!("  Start the daemon again with: oxidepmd &   (or restart its service)");

@@ -1,0 +1,3 @@
+ \x1b[2mID\x1b[0m  \x1b[2mNAME\x1b[0m           \x1b[2mSTATUS\x1b[0m   \x1b[2mRST\x1b[0m    \x1b[2mCPU\x1b[0m     \x1b[2mMEM\x1b[0m  \x1b[2mUPTIME\x1b[0m   \x1b[2mPID\x1b[0m  \x1b[2mMODE\x1b[0m
+  \x1b[2m2\x1b[0m  \x1b[1mweb\x1b[0m            \x1b[32monline\x1b[0m     \x1b[2m0\x1b[0m  15.5%  128.0M   1h 1m  \x1b[2m1234\x1b[0m  \x1b[2mcmd\x1b[0m
+\x1b[2m123\x1b[0m  \x1b[1mreport-worker\x1b[0m  \x1b[1;31merrored\x1b[0m   \x1b[33m10\x1b[0m   \x1b[2m0.0%\x1b[0m      \x1b[2m0B\x1b[0m      \x1b[2m0s\x1b[0m     \x1b[2m-\x1b[0m  \x1b[2mnode\x1b[0m

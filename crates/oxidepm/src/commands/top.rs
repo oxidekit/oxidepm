@@ -1,12 +1,15 @@
 //! Top command — real-time process resource monitor
 
 use anyhow::{bail, Result};
-use colored::Colorize;
-use oxidepm_core::AppStatus;
+use oxidepm_core::AppInfo;
 use oxidepm_ipc::{Request, Response};
 use std::io::Write;
 
-use crate::output::{is_json_mode, truncate_chars};
+use crate::output::{is_json_mode, status_table};
+use crate::style::{self, Role, Theme};
+
+/// The lines of a frame that are not table rows: title, blank, header, blank, footer.
+const FRAME_LINES: usize = 5;
 
 pub async fn execute() -> Result<()> {
     // top redraws a live screen; there is no meaningful single JSON document.
@@ -15,9 +18,10 @@ pub async fn execute() -> Result<()> {
     }
 
     let client = super::get_client();
-
-    println!("{}", "oxidepm top — press Ctrl+C to exit".dimmed());
-    println!();
+    let theme = style::out();
+    // a pipe or a file gets the frames one after another, with no cursor movement at all
+    let screen = style::stdout_is_screen();
+    let mut first = true;
 
     loop {
         let response = super::send(&client, &Request::Status).await?;
@@ -32,74 +36,28 @@ pub async fn execute() -> Result<()> {
                         .unwrap_or(std::cmp::Ordering::Equal)
                 });
 
-                // Clear screen and move cursor to top
-                print!("\x1B[2J\x1B[H");
-
-                // Header
-                let running = apps.iter().filter(|a| a.state.status.has_child()).count();
-                let total = apps.len();
-                println!(
-                    "{} — {} processes ({} running)",
-                    "oxidepm top".cyan().bold(),
-                    total,
-                    running
-                );
-                println!();
-
-                // Table header
-                println!(
-                    "  {:>3} {:<16} {:<8} {:>7} {:>8} {:>8} {:>10}",
-                    "ID".dimmed(),
-                    "NAME".dimmed(),
-                    "STATUS".dimmed(),
-                    "CPU".dimmed(),
-                    "MEM".dimmed(),
-                    "PID".dimmed(),
-                    "UPTIME".dimmed(),
-                );
-                println!("{}", "─".repeat(70).dimmed());
-
-                for app in &apps {
-                    let status_str = match app.state.status {
-                        AppStatus::Running => "online".green().to_string(),
-                        AppStatus::Stopped => "stopped".red().to_string(),
-                        AppStatus::Errored => "errored".red().bold().to_string(),
-                        AppStatus::Stopping => "stopping".yellow().to_string(),
-                        _ => format!("{:?}", app.state.status).dimmed().to_string(),
-                    };
-
-                    let cpu = format!("{:.1}%", app.state.cpu_percent);
-                    let mem = format_bytes(app.state.memory_bytes);
-                    let pid = app
-                        .state
-                        .pid
-                        .map(|p| p.to_string())
-                        .unwrap_or_else(|| "-".to_string());
-                    let uptime = format_uptime(app.state.uptime_secs);
-
-                    println!(
-                        "  {:>3} {:<16} {:<8} {:>7} {:>8} {:>8} {:>10}",
-                        app.spec.id,
-                        truncate_chars(&app.spec.name, 16),
-                        status_str,
-                        if app.state.status.has_child() {
-                            cpu.to_string()
-                        } else {
-                            "-".dimmed().to_string()
-                        },
-                        if app.state.status.has_child() {
-                            mem
-                        } else {
-                            "-".dimmed().to_string()
-                        },
-                        pid,
-                        uptime,
-                    );
+                let size = style::stdout_size();
+                let lines = frame(&theme, &apps, size);
+                let mut out = std::io::stdout().lock();
+                if screen {
+                    // the whole screen once, then only what changed: home, overwrite each line
+                    // and clear what is left of it, then clear below (no flicker)
+                    let start = if first { "\x1B[2J\x1B[H" } else { "\x1B[H" };
+                    write!(out, "{start}")?;
+                    for line in &lines {
+                        writeln!(out, "{line}\x1B[K")?;
+                    }
+                    write!(out, "\x1B[J")?;
+                } else {
+                    if !first {
+                        writeln!(out)?;
+                    }
+                    for line in &lines {
+                        writeln!(out, "{line}")?;
+                    }
                 }
-
-                println!("\n{}", "Refreshing every 2s — Ctrl+C to exit".dimmed());
-
-                std::io::stdout().flush()?;
+                out.flush()?;
+                first = false;
             }
             Response::Error { message, .. } => bail!(message),
             _ => bail!("Unexpected response from daemon"),
@@ -109,35 +67,100 @@ pub async fn execute() -> Result<()> {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
-    if bytes == 0 {
-        return "0B".to_string();
-    }
-    let units = ["B", "K", "M", "G"];
-    let mut val = bytes as f64;
-    let mut unit_idx = 0;
-    while val >= 1024.0 && unit_idx < units.len() - 1 {
-        val /= 1024.0;
-        unit_idx += 1;
-    }
-    if unit_idx == 0 {
-        format!("{}B", bytes)
+/// One frame: the title with the counts, the status table (as many rows as the terminal has
+/// room for) and how to leave.
+fn frame(theme: &Theme, apps: &[AppInfo], size: Option<(usize, usize)>) -> Vec<String> {
+    let running = apps.iter().filter(|a| a.state.status.has_child()).count();
+    let dash = if theme.unicode() { "—" } else { "-" };
+    let mut lines = vec![
+        format!(
+            "{} {}",
+            theme.paint(Role::Heading, "oxidepm top"),
+            theme.paint(
+                Role::Dim,
+                &format!("{dash} {} processes ({running} running)", apps.len())
+            )
+        ),
+        String::new(),
+    ];
+    let room = size.map(|(_, rows)| rows.saturating_sub(FRAME_LINES + 1).max(1));
+    let shown = room.map_or(apps.len(), |room| apps.len().min(room));
+    if apps.is_empty() {
+        lines.push(theme.paint(Role::Dim, "No processes running"));
     } else {
-        format!("{:.1}{}", val, units[unit_idx])
+        lines.extend(status_table(
+            theme,
+            &apps[..shown],
+            size.map(|(columns, _)| columns),
+        ));
     }
+    if shown < apps.len() {
+        lines.push(theme.paint(
+            Role::Dim,
+            &format!("{} more (the terminal is too short)", apps.len() - shown),
+        ));
+    }
+    lines.push(String::new());
+    lines.push(theme.paint(
+        Role::Dim,
+        &format!("Refreshing every 2s {dash} Ctrl+C to exit"),
+    ));
+    lines
 }
 
-fn format_uptime(secs: u64) -> String {
-    if secs == 0 {
-        return "-".dimmed().to_string();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxidepm_core::{AppSpec, AppStatus, RunState, Runtime};
+
+    fn app(id: u32, name: &str, status: AppStatus) -> AppInfo {
+        let mut spec = AppSpec::new(name.into(), Runtime::CMD, "sleep".into(), "/srv".into());
+        spec.id = id;
+        let mut state = RunState::new(id);
+        state.status = status;
+        if status == AppStatus::Running {
+            state.pid = Some(4000 + id);
+            state.cpu_percent = 1.5;
+            state.memory_bytes = 3 * 1024 * 1024;
+            state.uptime_secs = 125;
+        }
+        AppInfo::new(spec, state)
     }
-    if secs < 60 {
-        format!("{}s", secs)
-    } else if secs < 3600 {
-        format!("{}m", secs / 60)
-    } else if secs < 86400 {
-        format!("{}h{}m", secs / 3600, (secs % 3600) / 60)
-    } else {
-        format!("{}d{}h", secs / 86400, (secs % 86400) / 3600)
+
+    #[test]
+    fn a_frame_without_a_terminal_is_plain_text() {
+        let apps = [
+            app(1, "web", AppStatus::Running),
+            app(2, "worker", AppStatus::Stopped),
+        ];
+        assert_eq!(
+            frame(&Theme::PLAIN, &apps, None),
+            [
+                "oxidepm top — 2 processes (1 running)",
+                "",
+                "ID  NAME    STATUS   ↺   CPU   MEM  UPTIME   PID  MODE",
+                " 1  web     online   0  1.5%  3.0M   2m 5s  4001  cmd",
+                " 2  worker  stopped  0  0.0%    0B      0s     -  cmd",
+                "",
+                "Refreshing every 2s — Ctrl+C to exit",
+            ]
+        );
+        assert_eq!(frame(&Theme::PLAIN, &[], None)[2], "No processes running");
+    }
+
+    #[test]
+    fn a_short_terminal_shows_the_rows_that_fit_and_says_how_many_are_left() {
+        let apps: Vec<AppInfo> = (1..=20)
+            .map(|id| app(id, &format!("app-{id}"), AppStatus::Running))
+            .collect();
+        let lines = frame(&Theme::PLAIN, &apps, Some((80, 12)));
+        assert!(lines.len() <= 12, "{lines:#?}");
+        assert!(lines
+            .iter()
+            .any(|l| l == "14 more (the terminal is too short)"));
+        // and a narrow one keeps name and state
+        let narrow = frame(&Theme::PLAIN, &apps, Some((24, 40)));
+        assert!(narrow[2].contains("NAME") && narrow[2].contains("STATUS"));
+        assert!(narrow.iter().all(|l| crate::table::width(l) <= 40));
     }
 }

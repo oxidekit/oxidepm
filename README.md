@@ -169,13 +169,10 @@ same commands in text.
 The status table as a text sample:
 
 ```
-╭────┬────────┬───────┬───────┬───┬────────┬──────┬────────┬────────╮
-│ id │ name   │ mode  │ pid   │ ↺ │ status │ cpu  │ mem    │ uptime │
-├────┼────────┼───────┼───────┼───┼────────┼──────┼────────┼────────┤
-│  0 │ api    │ cargo │ 12345 │ 0 │ online │ 0.5% │ 24.2M  │ 2h     │
-│  1 │ web    │ npm   │ 12346 │ 2 │ online │ 1.2% │ 128.5M │ 45m    │
-│  2 │ worker │ node  │ 12347 │ 0 │ online │ 0.1% │ 45.0M  │ 1d     │
-╰────┴────────┴───────┴───────┴───┴────────┴──────┴────────┴────────╯
+ID  NAME    STATUS    ↺   CPU     MEM  UPTIME    PID  MODE
+ 0  api     ● online  0  0.5%   24.2M   2h 0m  12345  cargo
+ 1  web     ● online  2  1.2%  128.5M  45m 0s  12346  npm
+ 2  worker  ● online  0  0.1%   45.0M   1d 0h  12347  node
 ```
 
 ## Release status
@@ -489,6 +486,12 @@ The `init`, `git-start`, `deploy` and `diff` adapters run their previews through
 `check` has no dry run. Use plain `check` to report findings without making project changes.
 
 **Selectors:** Process name, ID, `all`, or `@tag` for groups.
+
+**Terminal output:** on a terminal, tables and messages use colour, state marks (`●` online, `✗` errored)
+and dim secondary text, and a narrow terminal drops the less important columns. Pipes, files,
+`NO_COLOR`, `CLICOLOR=0` and `TERM=dumb` get plain text with no escape sequences and no marks.
+`COLORTERM=truecolor` selects the 24-bit palette; otherwise the 16 terminal colours are used. A locale
+that is not UTF-8 gets ASCII marks. `CLICOLOR_FORCE=1` forces colour. Scripts should read `--json`.
 
 </details>
 

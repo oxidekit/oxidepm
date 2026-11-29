@@ -26,6 +26,251 @@ pub struct Cli {
     pub dry_run: bool,
 }
 
+/// How `oxidepm --help` groups the commands. A command that is in no group is listed under
+/// "Other", so none can go missing from the help.
+const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Processes",
+        &[
+            "start", "stop", "restart", "reload", "delete", "hold", "release", "reap",
+        ],
+    ),
+    (
+        "Inspect",
+        &[
+            "status", "show", "logs", "top", "describe", "env", "audit", "ping",
+        ],
+    ),
+    ("Safety", &["policy", "approvals"]),
+    (
+        "State",
+        &["save", "resurrect", "startup", "backup", "restore", "flush"],
+    ),
+    ("Extend", &["adapter", "import"]),
+    ("Setup", &["update", "kill", "completions", "man", "help"]),
+];
+
+/// clap adds `help` itself, after the listing is made.
+const HELP_ABOUT: &str = "Print this message or the help of the given subcommand(s)";
+
+const ROOT_EXAMPLES: &[(&str, &str)] = &[
+    ("oxidepm start app.js --name web", "Start a program"),
+    ("oxidepm status", "See what is running"),
+    ("oxidepm logs web --follow", "Follow an app's log"),
+    ("oxidepm restart web", "Restart it"),
+    ("oxidepm <command> --help", "Everything a command takes"),
+];
+
+/// Examples under the help of single commands.
+const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "start",
+        &[
+            ("oxidepm start app.js", "Start a program"),
+            (
+                "oxidepm start ./my-project --name api --max-memory 512",
+                "Name it, and restart it above 512 MB",
+            ),
+            (
+                "oxidepm start oxidepm.config.toml",
+                "Start every app of a config file",
+            ),
+            (
+                "oxidepm start ./server -- --port 3000",
+                "Pass arguments on to the app",
+            ),
+        ],
+    ),
+    (
+        "status",
+        &[
+            ("oxidepm status", "The apps and what they use"),
+            (
+                "oxidepm status --more",
+                "Working directory, port and policy markers",
+            ),
+            (
+                "oxidepm status --json",
+                "The versioned document, for scripts and agents",
+            ),
+            ("oxidepm status --daemon", "How the daemon itself is"),
+        ],
+    ),
+    (
+        "logs",
+        &[
+            ("oxidepm logs web", "The last 15 lines of both streams"),
+            ("oxidepm logs web --follow", "Keep following"),
+            (
+                "oxidepm logs web --err --lines 100",
+                "The last 100 lines of stderr",
+            ),
+            (
+                "oxidepm logs web --grep 'error|warn'",
+                "Only the lines that match",
+            ),
+        ],
+    ),
+];
+
+/// `text` in lines of at most `width` columns, broken at spaces.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// Rows of a name and what it does, the descriptions in one column and wrapped to `width`.
+fn described(
+    rows: &[(String, String)],
+    name: clap::builder::styling::Style,
+    text: clap::builder::styling::Style,
+    width: Option<usize>,
+) -> String {
+    let column = rows
+        .iter()
+        .map(|(n, _)| n.chars().count())
+        .max()
+        .unwrap_or(0);
+    let room = width.map(|w| w.saturating_sub(column + 4).max(20));
+    let mut out = String::new();
+    for (label, about) in rows {
+        let pad = " ".repeat(column - label.chars().count());
+        let lines = match room {
+            Some(room) => wrap(about, room),
+            None => vec![about.clone()],
+        };
+        for (i, line) in lines.iter().enumerate() {
+            if i == 0 {
+                out.push_str(&format!(
+                    "  {name}{label}{name:#}{pad}  {text}{line}{text:#}\n"
+                ));
+            } else {
+                out.push_str(&format!("  {}  {text}{line}{text:#}\n", " ".repeat(column)));
+            }
+        }
+    }
+    out
+}
+
+/// The commands under their group headings.
+fn command_listing(
+    command: &clap::Command,
+    styles: &clap::builder::Styles,
+    width: Option<usize>,
+) -> String {
+    let mut rest: Vec<(String, String)> = command
+        .get_subcommands()
+        .filter(|c| !c.is_hide_set())
+        .map(|c| {
+            let about = c.get_about().map(|a| a.to_string()).unwrap_or_default();
+            (c.get_name().to_string(), about)
+        })
+        .collect();
+    rest.push(("help".to_string(), HELP_ABOUT.to_string()));
+    let column = rest
+        .iter()
+        .map(|(n, _)| n.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut groups: Vec<(&str, Vec<(String, String)>)> = Vec::new();
+    for (title, names) in GROUPS {
+        let mut rows = Vec::new();
+        for name in *names {
+            if let Some(at) = rest.iter().position(|(n, _)| n == name) {
+                rows.push(rest.remove(at));
+            }
+        }
+        groups.push((title, rows));
+    }
+    groups.push(("Other", rest));
+    let header = styles.get_header();
+    let mut out = String::new();
+    for (title, mut rows) in groups {
+        if rows.is_empty() {
+            continue;
+        }
+        // one description column for all groups
+        for (name, _) in &mut rows {
+            let pad = column - name.chars().count();
+            name.push_str(&" ".repeat(pad));
+        }
+        out.push_str(&format!("{header}{title}:{header:#}\n"));
+        out.push_str(&described(
+            &rows,
+            *styles.get_literal(),
+            clap::builder::styling::Style::new(),
+            width,
+        ));
+        out.push('\n');
+    }
+    out
+}
+
+/// An "Examples" section for the end of a help screen.
+fn examples(
+    styles: &clap::builder::Styles,
+    items: &[(&str, &str)],
+    width: Option<usize>,
+) -> String {
+    let header = styles.get_header();
+    let rows: Vec<(String, String)> = items
+        .iter()
+        .map(|(command, what)| (command.to_string(), what.to_string()))
+        .collect();
+    let body = described(
+        &rows,
+        *styles.get_literal(),
+        *styles.get_placeholder(),
+        width,
+    );
+    format!("{header}Examples:{header:#}\n{}", body.trim_end())
+}
+
+/// The command line with the look of this terminal: the palette, the commands in groups, and
+/// examples. clap strips every style itself for pipes, `NO_COLOR` and `TERM=dumb`, and help that
+/// is not going to a terminal is not wrapped (it is laid out as it always was).
+pub fn command() -> clap::Command {
+    use clap::CommandFactory;
+
+    let theme = crate::style::for_help();
+    let styles = theme.clap_styles();
+    let brand = theme.clap_style(crate::style::Role::Highlight);
+    let width = crate::style::stdout_width().map(|w| w.min(100));
+    let mut command = Cli::command().styles(styles.clone());
+    command = match width {
+        Some(_) => command.max_term_width(100),
+        None => command.term_width(0),
+    };
+    let header = styles.get_header();
+    let dim = styles.get_placeholder();
+    let listing = command_listing(&command, &styles, width);
+    command = command
+        .help_template(format!(
+            "{brand}{{name}}{brand:#} {dim}{{version}}{dim:#}\n{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{listing}{header}Options:{header:#}\n{{options}}{{after-help}}"
+        ))
+        .after_help(format!(
+            "{}\n\n{dim}Enabled adapters add commands of their own: oxidepm adapter list{dim:#}",
+            examples(&styles, ROOT_EXAMPLES, width)
+        ));
+    for (name, items) in EXAMPLES {
+        let section = examples(&styles, items, width);
+        command = command.mut_subcommand(name, |sub| sub.after_help(section));
+    }
+    command
+}
+
 /// What `--dry-run` means for a command.
 pub enum DryRun {
     /// The daemon answers with a plan.
@@ -322,6 +567,7 @@ pub enum Commands {
     },
 
     /// Clear/truncate log files for process(es).
+    ///
     /// Log rotation is automatic (default: 10MB max, 5 files).
     /// Configure per-process in config file: log_max_size, log_max_files, log_compress.
     Flush {
@@ -836,6 +1082,82 @@ pub(crate) fn removed_start_flag_hint(error: &clap::Error) -> Option<&'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_grouped_help_lists_every_command_once() {
+        use clap::CommandFactory;
+        let command = Cli::command();
+        let names: Vec<&str> = command.get_subcommands().map(|c| c.get_name()).collect();
+        let grouped: Vec<&str> = GROUPS
+            .iter()
+            .flat_map(|(_, names)| names.iter().copied())
+            .collect();
+        for name in &names {
+            assert_eq!(
+                grouped.iter().filter(|g| g == &name).count(),
+                1,
+                "{name} must be in exactly one help group"
+            );
+        }
+        for name in &grouped {
+            assert!(
+                *name == "help" || names.contains(name),
+                "{name} is not a command"
+            );
+        }
+        let listing = command_listing(&command, &clap::builder::Styles::plain(), None);
+        assert!(!listing.contains("Other:"), "{listing}");
+        // descriptions are template text: a brace in one would be read as a template tag
+        assert!(
+            !listing.contains('{') && !listing.contains('}'),
+            "{listing}"
+        );
+        for name in names {
+            assert!(
+                listing.contains(&format!("\n  {name} ")),
+                "{name}: {listing}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_examples_are_commands_that_parse() {
+        for (command, _) in ROOT_EXAMPLES
+            .iter()
+            .chain(EXAMPLES.iter().flat_map(|(_, items)| items.iter()))
+        {
+            if command.contains('<') {
+                continue;
+            }
+            // the shell removes the quotes of an argument
+            let words = command.split_whitespace().map(|w| w.trim_matches('\''));
+            let parsed = command_for_test().try_get_matches_from(words);
+            assert!(parsed.is_ok(), "{command}: {}", parsed.err().unwrap());
+        }
+        for (name, _) in EXAMPLES {
+            assert!(command_for_test().find_subcommand(name).is_some(), "{name}");
+        }
+    }
+
+    fn command_for_test() -> clap::Command {
+        command()
+    }
+
+    #[test]
+    fn long_descriptions_wrap_into_the_description_column() {
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("", 7), [""]);
+        assert_eq!(wrap("unbreakable", 3), ["unbreakable"]);
+        let rows = [(
+            "flush".to_string(),
+            "Clear the log files of an app".to_string(),
+        )];
+        let plain = clap::builder::styling::Style::new();
+        assert_eq!(
+            described(&rows, plain, plain, Some(29)),
+            "  flush  Clear the log files\n         of an app\n"
+        );
+    }
 
     #[test]
     fn test_parse_duration_hours() {

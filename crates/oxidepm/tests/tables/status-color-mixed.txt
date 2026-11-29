@@ -1,6 +1,3 @@
-╭────┬───────────────┬──────┬─────┬───┬───────────┬──────┬─────┬────────╮
-│ id │ name          │ mode │ pid │ ↺ │ status    │ cpu  │ mem │ uptime │
-├────┼───────────────┼──────┼─────┼───┼───────────┼──────┼─────┼────────┤
-│  1 │ web           │ cmd  │ -   │ 0 │ \x1b[31munhealthy\x1b[0m │ 0.0% │ 0B  │ 0s     │
-│  2 │ report-worker │ cmd  │ -   │ 0 │ \x1b[1;31merrored\x1b[0m   │ 0.0% │ 0B  │ 0s     │
-╰────┴───────────────┴──────┴─────┴───┴───────────┴──────┴─────┴────────╯
+\x1b[2mID\x1b[0m  \x1b[2mNAME\x1b[0m           \x1b[2mSTATUS\x1b[0m       \x1b[2m↺\x1b[0m   \x1b[2mCPU\x1b[0m  \x1b[2mMEM\x1b[0m  \x1b[2mUPTIME\x1b[0m  \x1b[2mPID\x1b[0m  \x1b[2mMODE\x1b[0m
+ \x1b[2m1\x1b[0m  \x1b[1mweb\x1b[0m            \x1b[31m▲ unhealthy\x1b[0m  \x1b[2m0\x1b[0m  0.0%   0B      0s    \x1b[2m-\x1b[0m  \x1b[2mcmd\x1b[0m
+ \x1b[2m2\x1b[0m  \x1b[1mreport-worker\x1b[0m  \x1b[1;31m✗ errored\x1b[0m    \x1b[2m0\x1b[0m  \x1b[2m0.0%\x1b[0m   \x1b[2m0B\x1b[0m      \x1b[2m0s\x1b[0m    \x1b[2m-\x1b[0m  \x1b[2mcmd\x1b[0m

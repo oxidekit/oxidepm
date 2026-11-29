@@ -4,7 +4,6 @@
 use std::io::{self, IsTerminal};
 
 use anyhow::{bail, Result};
-use colored::Colorize;
 use oxidepm_adapter_proto::signing::{
     is_official_release_trust, BUNDLED_UNVERIFIED_TRUST, BUNDLED_VERIFIED_TRUST,
 };
@@ -20,6 +19,7 @@ use super::coded;
 use super::preview::{self, sanitize, Machine, Preview};
 use super::stage::Staged;
 use crate::output::{is_json_mode, print_success};
+use crate::style::{self, Role};
 
 /// Send an `adapter` request. A rehearsal's plan is shown and `Ok(None)` returned.
 async fn call(request: AdapterRequest, autostart: bool) -> Result<Option<AdapterReply>> {
@@ -48,7 +48,7 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
 
 fn print_warnings(warnings: &[String]) {
     for w in warnings {
-        println!("  {} {}", "!".yellow(), sanitize(w, false));
+        println!("  {} {}", style::out().mark_warn(), sanitize(w, false));
     }
 }
 
@@ -80,7 +80,7 @@ pub async fn index_update(fetched: &super::index_src::Fetched, needs_daemon: boo
                 for name in disabled {
                     eprintln!(
                         "{} adapter '{}' was disabled: the index revokes its executable",
-                        "!".yellow(),
+                        style::err().mark_warn(),
                         sanitize(&name, false)
                     );
                 }
@@ -111,7 +111,7 @@ pub async fn index_update(fetched: &super::index_src::Fetched, needs_daemon: boo
             if !clean {
                 bail!("Daemon is not running. Run `oxidepm resurrect` before using the adapter index in this home");
             }
-            eprintln!("{} The daemon is not running, so the index was not compared with the last one seen", "!".yellow());
+            eprintln!("{} The daemon is not running, so the index was not compared with the last one seen", style::err().mark_warn());
             Ok(())
         }
         Err(e) => Err(e.into()),
@@ -381,7 +381,7 @@ pub fn show_enabled(reply: &AdapterReply) -> Result<()> {
             );
         }
         if let Some(note) = unix_note {
-            println!("  {} {}", "!".yellow(), sanitize(note, false));
+            println!("  {} {}", style::out().mark_warn(), sanitize(note, false));
         }
     }
     Ok(())
@@ -461,9 +461,23 @@ pub async fn list() -> Result<()> {
         .max()
         .unwrap_or(4)
         .max(4);
+    // padded first, painted after: the columns are the same with and without colour
+    let theme = style::out();
+    let cell = |role: Option<Role>, text: &str, width: usize| {
+        let pad = " ".repeat(width.saturating_sub(text.chars().count()));
+        match role {
+            Some(role) => format!("{}{pad}", theme.paint(role, text)),
+            None => format!("{text}{pad}"),
+        }
+    };
+    let dim = Some(Role::Dim);
     println!(
-        "{:<width$}  {:<7}  {:<9}  {:<15}  TRUST",
-        "NAME", "KIND", "VERSION", "STATE"
+        "{}  {}  {}  {}  {}",
+        cell(dim, "NAME", width),
+        cell(dim, "KIND", 7),
+        cell(dim, "VERSION", 9),
+        cell(dim, "STATE", 15),
+        theme.paint(Role::Dim, "TRUST")
     );
     for a in &adapters {
         let trust = match a.trust.strip_prefix("signed:") {
@@ -473,27 +487,44 @@ pub async fn list() -> Result<()> {
             None => "pinned by you".to_string(),
         };
         println!(
-            "{:<width$}  {:<7}  {:<9}  {:<15}  {}",
-            sanitize(&a.name, false),
-            sanitize(&a.kind, false),
-            sanitize(&a.version, false),
-            sanitize(&a.state, false),
+            "{}  {}  {}  {}  {}",
+            cell(Some(Role::Strong), &sanitize(&a.name, false), width),
+            cell(dim, &sanitize(&a.kind, false), 7),
+            cell(None, &sanitize(&a.version, false), 9),
+            cell(state_role(&a.state), &sanitize(&a.state, false), 15),
             sanitize(&trust, false)
         );
         if let Some(note) = &a.note {
-            println!("{:<width$}  {}", "", sanitize(note, false));
+            println!(
+                "{:<width$}  {}",
+                "",
+                theme.paint(Role::Dim, &sanitize(note, false))
+            );
         }
         if let Some(reason) = &a.yanked {
-            println!("{:<width$}  yanked: {}", "", sanitize(reason, false));
+            let line = format!("yanked: {}", sanitize(reason, false));
+            println!("{:<width$}  {}", "", theme.paint(Role::Warn, &line));
         }
         if let Some(grant) = grant_of(a) {
             let unenforced = enforced_of(a).is_some_and(|r| r.allow_unenforced);
             if unenforced {
-                println!("{:<width$}  runs with --allow-unenforced: the OS does not enforce everything it requires (grant: level {})", "", level_name(&grant));
+                let line = format!("runs with --allow-unenforced: the OS does not enforce everything it requires (grant: level {})", level_name(&grant));
+                println!("{:<width$}  {}", "", theme.paint(Role::Warn, &line));
             }
         }
     }
     Ok(())
+}
+
+/// How an adapter's state reads at a glance.
+fn state_role(state: &str) -> Option<Role> {
+    match state {
+        "ready" => Some(Role::Ok),
+        "disabled" | "stopped" => Some(Role::Dim),
+        "starting" | "backoff" => Some(Role::Warn),
+        s if s.starts_with("failed") => Some(Role::Bad),
+        _ => None,
+    }
 }
 
 fn grant_of(a: &AdapterInfo) -> Option<Permissions> {
@@ -547,7 +578,7 @@ pub async fn info(name: &str) -> Result<bool> {
     };
     println!(
         "{} {} ({})  {}",
-        sanitize(&info.name, false).bold(),
+        style::out().paint(Role::Strong, &sanitize(&info.name, false)),
         sanitize(&info.version, false),
         kind,
         sanitize(&info.summary, false)

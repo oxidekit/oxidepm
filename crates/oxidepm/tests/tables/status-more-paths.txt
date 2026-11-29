@@ -1,7 +1,3 @@
-╭────┬────────┬──────┬─────┬───┬─────────┬──────┬─────────┬────────┬────────╮
-│ id │ name   │ mode │ pid │ ↺ │ status  │ port │ cwd     │ uptime │ policy │
-├────┼────────┼──────┼─────┼───┼─────────┼──────┼─────────┼────────┼────────┤
-│  1 │ web    │ cmd  │ -   │ 0 │ stopped │ -    │ /srv/🫩 │ 0s     │ -      │
-│  2 │ worker │ cmd  │ -   │ 0 │ stopped │ -    │ /srv/   │ 0s     │ -      │
-│    │        │      │     │   │         │      │ 🫩abc   │        │        │
-╰────┴────────┴──────┴─────┴───┴─────────┴──────┴─────────┴────────┴────────╯
+ID  NAME    STATUS   ↺  UPTIME  PID  MODE  PORT  POLICY  CWD
+ 1  web     stopped  0      0s    -  cmd      -  -       /srv/🫩
+ 2  worker  stopped  0      0s    -  cmd      -  -       /srv/�🫩abc

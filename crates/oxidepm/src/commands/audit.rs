@@ -13,6 +13,7 @@ use std::path::Path;
 
 use crate::cli::{parse_duration, AuditArgs};
 use crate::output::{is_json_mode, print_info, sanitize_terminal};
+use crate::style::{self, Role, Theme};
 
 /// Files kept per log by the daemon, the live one included.
 const MAX_FILES: usize = 10;
@@ -284,10 +285,34 @@ pub fn execute(args: AuditArgs) -> Result<()> {
         ));
         return Ok(());
     }
+    let theme = style::out();
     for line in &shown {
-        println!("{}", format_line(line));
+        println!("{}", paint_line(&theme, line, &format_line(line)));
     }
     Ok(())
+}
+
+/// A formatted record as a terminal shows it: the time and sequence number recede, and a denial,
+/// a failure or a rate limit takes the colour of what happened. The words are never changed.
+fn paint_line(theme: &Theme, line: &Value, text: &str) -> String {
+    let role = match line["phase"].as_str().unwrap_or("") {
+        "decision" if line["decision"].as_str() == Some("deny") => Some(Role::Bad),
+        "result" if line["ok"].as_bool() != Some(true) => Some(Role::Bad),
+        "rate_limited" => Some(Role::Warn),
+        _ => None,
+    };
+    // the head is "<time> #<seq>", the sequence number padded to six columns
+    let head = text
+        .find(" #")
+        .map(|at| (at + 8).min(text.len()))
+        .filter(|at| text.is_char_boundary(*at))
+        .unwrap_or(0);
+    let (head, rest) = text.split_at(head);
+    let rest = match role {
+        Some(role) => theme.paint(role, rest),
+        None => rest.to_string(),
+    };
+    format!("{}{rest}", theme.paint(Role::Dim, head))
 }
 
 #[cfg(test)]
@@ -315,6 +340,24 @@ mod tests {
             "2026-11-02T08:00:00+00:00"
         );
         assert!(parse_since("yesterday", now).is_err());
+    }
+
+    #[test]
+    fn a_terminal_sets_off_denials_and_a_pipe_gets_the_line_as_it_is() {
+        let denied = json!({"seq":7,"ts":"2026-11-02T10:00:00.000Z","phase":"decision","req":"r1","op":"stop","tier":"caution","decision":"deny","deny":{"code":"E_POLICY_DENIED","why":"protected"},"actor":{"class":"ai","label":"a"}});
+        let allowed = json!({"seq":8,"ts":"2026-11-02T10:00:01.000Z","phase":"decision","req":"r2","op":"status","tier":"safe","decision":"allow","actor":{"class":"ai","label":"a"}});
+        let text = format_line(&denied);
+        assert_eq!(paint_line(&Theme::PLAIN, &denied, &text), text);
+        let terminal = Theme::detect(&|_| None, true);
+        assert_eq!(
+            paint_line(&terminal, &denied, &text),
+            "\x1b[2m2026-11-02T10:00:00.000Z #7     \x1b[0m\x1b[31m ai:a stop [caution] DENIED E_POLICY_DENIED: protected\x1b[0m"
+        );
+        let text = format_line(&allowed);
+        assert_eq!(
+            paint_line(&terminal, &allowed, &text),
+            "\x1b[2m2026-11-02T10:00:01.000Z #8     \x1b[0m ai:a status [safe] allow"
+        );
     }
 
     #[test]
