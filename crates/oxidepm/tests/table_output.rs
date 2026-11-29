@@ -82,6 +82,32 @@ fn extended_status_table_output() {
 }
 
 #[test]
+fn extended_status_table_preserves_path_widths() {
+    let home = TestHome::new();
+    let _daemon = MockDaemon::start(&home, |request| match request {
+        Request::Status => {
+            let apps = [(1, "web", "/srv/🫩"), (2, "worker", "/srv/\n🫩abc")]
+                .into_iter()
+                .map(|(id, name, cwd)| {
+                    let mut spec =
+                        AppSpec::new(name.into(), Runtime::CMD, "sleep".into(), cwd.into());
+                    spec.id = id;
+                    AppInfo::new(spec, RunState::new(id))
+                })
+                .collect();
+            Some(Response::Status { apps })
+        }
+        _ => None,
+    });
+    assert_stdout(
+        &home,
+        &["status", "--more"],
+        false,
+        include_str!("tables/status-more-paths.txt"),
+    );
+}
+
+#[test]
 fn adapter_list_table_output() {
     let home = TestHome::new();
     let adapter = AdapterInfo {
