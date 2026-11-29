@@ -97,7 +97,8 @@ async fn shutdown_cancels_a_start_that_is_waiting_out_its_delay() {
     );
     let sup = Arc::clone(&h.sup);
     let start = tokio::spawn(async move { sup.start(spec).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.wait_registered("slow-start").await;
+    h.wait_status("slow-start", AppStatus::Waiting).await;
 
     let begun = Instant::now();
     h.shutdown().await;

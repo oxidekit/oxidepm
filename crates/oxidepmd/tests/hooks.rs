@@ -171,11 +171,10 @@ fn hung_hook_is_killed_with_its_children_on_timeout() {
     wait_for("the hook's sleep to start", Duration::from_secs(10), || {
         !Harness::procs_with_cmdline(&needle).is_empty()
     });
-    // the timeout is 0.5 s; two seconds later neither the hook nor its sleep may be left
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(
-        Harness::procs_with_cmdline(&needle).is_empty(),
-        "the hook's child outlived the timeout"
+    wait_for(
+        "the timed-out hook's child to exit",
+        Duration::from_secs(10),
+        || Harness::procs_with_cmdline(&needle).is_empty(),
     );
 }
 

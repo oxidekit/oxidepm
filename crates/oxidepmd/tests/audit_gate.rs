@@ -302,11 +302,23 @@ async fn audit_recovers_when_directory_is_writable_again() {
     assert_eq!(handler.audit().state().state, "degraded");
 
     std::fs::remove_file(&dir).unwrap();
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let response = handler
-        .guarded(&ctx(Some("ai:test"), &request), request)
-        .await
-        .expect("the log is back");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let response = loop {
+        match handler
+            .guarded(&ctx(Some("ai:test"), &request), request.clone())
+            .await
+        {
+            Ok(response) => break response,
+            Err(err) => {
+                assert_eq!(err.code().as_str(), "E_AUDIT_UNAVAILABLE", "{err}");
+                assert!(
+                    Instant::now() < deadline,
+                    "the audit writer did not recover"
+                );
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    };
     assert!(
         matches!(response, Response::Stopped { count: 1, .. }),
         "{response:?}"

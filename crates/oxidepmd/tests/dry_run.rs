@@ -1283,8 +1283,14 @@ fn dry_run_changes_nothing() {
     let daemon = busy_daemon(&tmp);
     std::fs::write(daemon.home().join("logs/db-out.log"), b"log text\n").unwrap();
     std::fs::write(daemon.home().join("logs/web-err.log"), b"more log text\n").unwrap();
-    // let the sampler and the logs settle, then look
-    std::thread::sleep(Duration::from_millis(300));
+    // Wait for the final setup request's audit result before taking the baseline.
+    let request = wait_audit(&daemon, "audit.jsonl", |line| {
+        (line["phase"] == "decision" && line["op"] == "start" && line["selector"] == "open")
+            .then(|| line["req"].clone())
+    });
+    wait_audit(&daemon, "audit.jsonl", |line| {
+        (line["phase"] == "result" && line["req"] == request).then_some(())
+    });
     let before = snapshot(&daemon);
     assert!(before.children.len() >= 5, "the apps run: {before:?}");
 

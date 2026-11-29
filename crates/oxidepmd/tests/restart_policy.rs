@@ -214,12 +214,10 @@ async fn slow_crashes_never_exhaust_the_budget() {
         }),
     );
     h.start(spec).await.expect("start");
-    tokio::time::sleep(Duration::from_secs(7)).await;
-    assert!(
-        Harness::line_count(&launches) >= 4,
-        "launches: {}",
-        Harness::line_count(&launches)
-    );
+    h.eventually("four launches", Duration::from_secs(20), || {
+        Harness::line_count(&launches) >= 4
+    })
+    .await;
     let state = h.state("pol-slow").await;
     assert_ne!(state.status, AppStatus::Errored, "{state:?}");
     h.stop("pol-slow").await.expect("stop");

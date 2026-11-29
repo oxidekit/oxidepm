@@ -1346,7 +1346,13 @@ async fn second_signal_kills_adapters_at_once() {
     let leader = fx.start_pids()[0];
 
     daemon.signal(Signal::SIGTERM);
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        wait_until(4, || fx.report().iter().any(|r| r["what"] == "frame"
+            && r["dir"] == "in"
+            && r["frame"]["method"] == "shutdown"))
+        .await,
+        "the adapter received the shutdown request"
+    );
     assert!(
         pid_alive(leader),
         "the first signal is a polite one: the adapter is still being asked"

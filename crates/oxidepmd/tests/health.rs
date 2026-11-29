@@ -74,12 +74,12 @@ async fn script_probe_timeout_kills_probe_group() {
     })
     .await;
     let first = first.unwrap();
-    // its timeout is one second
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    assert!(
-        !Harness::procs_with_cmdline(&needle).contains(&first),
-        "the probe's child {first} outlived the probe timeout"
-    );
+    h.eventually(
+        &format!("the timed-out probe's child {first} to exit"),
+        Duration::from_secs(10),
+        || !Harness::procs_with_cmdline(&needle).contains(&first),
+    )
+    .await;
     h.stop("probe-hang").await.expect("stop");
 }
 
@@ -247,11 +247,18 @@ async fn tcp_probe_open_port_stays_healthy() {
     .await
     .expect("start");
 
-    // past the first probe (5 s after the start plus one interval)
-    tokio::time::sleep(Duration::from_secs(9)).await;
-    let state = h.state("tcp-open").await;
-    assert!(state.healthy && !h.is_unhealthy(&state), "{state:?}");
-    assert!(state.last_health_check.is_some(), "a probe did run");
+    let first = h
+        .wait_until_for("tcp-open", "first probe", Duration::from_secs(20), |s| {
+            s.last_health_check.is_some()
+        })
+        .await;
+    assert!(first.healthy && !h.is_unhealthy(&first), "{first:?}");
+    let next = h
+        .wait_until_for("tcp-open", "another probe", Duration::from_secs(20), |s| {
+            s.last_health_check > first.last_health_check
+        })
+        .await;
+    assert!(next.healthy && !h.is_unhealthy(&next), "{next:?}");
     h.stop("tcp-open").await.expect("stop");
     drop(listener);
 }

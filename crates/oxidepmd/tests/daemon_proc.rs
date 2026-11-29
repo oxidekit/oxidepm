@@ -737,42 +737,32 @@ fn status_answers_while_stop_waits_for_kill_timeout() {
     let daemon = DaemonProc::spawn(&tmp.path().join("home"));
     let workdir = tmp.path().join("work");
     std::fs::create_dir_all(&workdir).unwrap();
-    let ready = workdir.join("trap.ready");
-    let script = format!(
-        "trap '' TERM; touch '{}'; while :; do sleep 0.1; done # 305.1",
-        ready.display()
-    );
-    let mut spec = shell_app("stubborn", &script, &workdir);
-    spec.kill_timeout_ms = 3000;
-    let started = daemon.rpc(json!({ "type": "start", "spec": spec }));
-    assert_eq!(started["type"], "started", "{started}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !ready.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the app never installed its trap"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let spec = trap_app("stubborn", "305.1", "touch stop.received", 8000, &workdir);
+    start_and_wait_ready(&daemon, &spec, &workdir);
+    let received = workdir.join("stop.received");
 
     std::thread::scope(|scope| {
+        let began = Instant::now();
+        let deadline = began + Duration::from_secs(6);
         let stop = scope.spawn(|| {
             timed_rpc(
                 &daemon,
                 json!({ "type": "stop", "selector": { "by": "name", "value": "stubborn" } }),
             )
         });
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let (status, ms) = timed_rpc(&daemon, json!({ "type": "status" }));
+        wait_for_file(&received, deadline);
+        let status = daemon.rpc(json!({ "type": "status" }));
         assert_eq!(status["type"], "status", "{status}");
+        // A status queued behind stop cannot answer before its 8 s kill timeout.
         assert!(
-            ms < 500,
-            "status took {ms} ms while a stop waited for the kill timeout"
+            Instant::now() < deadline,
+            "status answered after {:?} with a stop pending",
+            began.elapsed()
         );
         let (stopped, stop_ms) = stop.join().expect("stop thread");
         assert_eq!(stopped["type"], "stopped", "{stopped}");
         assert!(
-            stop_ms >= 2500,
+            stop_ms >= 7500,
             "the stop really did wait for the kill timeout ({stop_ms} ms)"
         );
     });
@@ -1242,16 +1232,19 @@ fn start_and_wait_ready(
     let started = daemon.rpc(json!({ "type": "start", "spec": spec }));
     assert_eq!(started["type"], "started", "{started}");
     let ready = workdir.join(format!("{}.ready", spec.name));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready.exists() {
+    wait_for_file(&ready, Instant::now() + Duration::from_secs(10));
+    pid_of(daemon, &spec.name)
+}
+
+fn wait_for_file(path: &std::path::Path, deadline: Instant) {
+    while !path.exists() {
         assert!(
             Instant::now() < deadline,
-            "{} never installed its trap",
-            spec.name
+            "timed out waiting for {}",
+            path.display()
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    pid_of(daemon, &spec.name)
 }
 
 /// The pid of a running app, from `status`.
@@ -1332,23 +1325,27 @@ fn second_sigterm_forces_immediate_exit() {
     let workdir = tmp.path().join("work");
     std::fs::create_dir_all(&workdir).unwrap();
     let mut daemon = DaemonProc::spawn(&tmp.path().join("home"));
-    let spec = trap_app("stubborn-2", "309.3", "", 20_000, &workdir);
+    let spec = trap_app(
+        "stubborn-2",
+        "309.3",
+        "touch shutdown.received",
+        20_000,
+        &workdir,
+    );
     let pid = start_and_wait_ready(&daemon, &spec, &workdir);
 
     daemon.signal(Signal::SIGTERM);
-    std::thread::sleep(Duration::from_millis(400));
+    wait_for_file(
+        &workdir.join("shutdown.received"),
+        Instant::now() + Duration::from_secs(8),
+    );
     assert!(
         daemon.try_exit().is_none(),
         "the first SIGTERM starts a slow shutdown"
     );
-    let second = Instant::now();
     daemon.signal(Signal::SIGTERM);
-    let status = daemon.wait_exit();
-    assert!(
-        second.elapsed() < Duration::from_secs(2),
-        "took {:?}",
-        second.elapsed()
-    );
+    // Even after waiting for the first signal, this ends before the 20 s grace expires.
+    let status = daemon.wait_exit_for(Duration::from_secs(8));
     assert_eq!(status.code(), Some(130), "{status}");
     let deadline = Instant::now() + Duration::from_secs(3);
     while alive(pid) {
