@@ -444,8 +444,9 @@ async fn capture_stream<R: AsyncRead + Unpin>(
     writer: &Arc<Mutex<LogWriter>>,
     label: &'static str,
     activity: &OutputActivity,
+    tap: Option<Box<dyn CaptureTap>>,
 ) {
-    capture_stream_with(reader, writer, label, activity, read_error_backoff).await;
+    capture_stream_with(reader, writer, label, activity, read_error_backoff, tap).await;
 }
 
 /// The writer is locked for one batch of lines at a time and never across an await, so
@@ -456,6 +457,7 @@ async fn capture_stream_with<R: AsyncRead + Unpin>(
     label: &'static str,
     activity: &OutputActivity,
     backoff: impl Fn(u32) -> Duration,
+    mut tap: Option<Box<dyn CaptureTap>>,
 ) {
     let mut chunk = vec![0u8; 8192];
     let mut splitter = LineSplitter::new();
@@ -468,6 +470,9 @@ async fn capture_stream_with<R: AsyncRead + Unpin>(
             Ok(n) => {
                 activity.record();
                 read_errors = 0;
+                if let Some(tap) = tap.as_mut() {
+                    tap.bytes(&chunk[..n]);
+                }
                 let mut lines = Vec::new();
                 splitter.push(&chunk[..n], &mut |line| lines.push(line));
                 if !lines.is_empty() {
@@ -484,11 +489,20 @@ async fn capture_stream_with<R: AsyncRead + Unpin>(
             }
         }
     }
+    if let Some(tap) = tap.as_mut() {
+        tap.eof();
+    }
     let mut lines = Vec::new();
     splitter.finish(&mut |line| lines.push(line));
     if !lines.is_empty() {
         write_batch(writer, label, lines, failed).await;
     }
+}
+
+/// Optional observer for one captured pipe. Callbacks must return without waiting for delivery.
+pub trait CaptureTap: Send {
+    fn bytes(&mut self, bytes: &[u8]);
+    fn eof(&mut self);
 }
 
 /// Async log capture from process stdout/stderr
@@ -534,6 +548,15 @@ impl LogCapture {
         stdout: Option<ChildStdout>,
         stderr: Option<ChildStderr>,
     ) -> CaptureTasks {
+        self.spawn_tapped_capture(stdout, stderr, [None, None])
+    }
+
+    pub fn spawn_tapped_capture(
+        self,
+        stdout: Option<ChildStdout>,
+        stderr: Option<ChildStderr>,
+        [out_tap, err_tap]: [Option<Box<dyn CaptureTap>>; 2],
+    ) -> CaptureTasks {
         let activity = Arc::new(OutputActivity::new());
         {
             let mut captures = locked(capture_activity());
@@ -555,12 +578,12 @@ impl LogCapture {
         let stdout_handle = stdout.map(|out| {
             let activity = Arc::clone(&activity);
             tokio::spawn(async move {
-                capture_stream(out, &out_writer, "stdout", &activity).await;
+                capture_stream(out, &out_writer, "stdout", &activity, out_tap).await;
             })
         });
         let stderr_handle = stderr.map(|err| {
             tokio::spawn(async move {
-                capture_stream(err, &err_writer, "stderr", &activity).await;
+                capture_stream(err, &err_writer, "stderr", &activity, err_tap).await;
             })
         });
 
@@ -968,6 +991,7 @@ mod tests {
             "stdout",
             &OutputActivity::new(),
             |_| Duration::ZERO,
+            None,
         )
         .await;
 
@@ -994,7 +1018,7 @@ mod tests {
         let activity = OutputActivity::new();
         tokio::join!(
             biased;
-            capture_stream(&b"line\n"[..], &writer, "stdout", &activity),
+            capture_stream(&b"line\n"[..], &writer, "stdout", &activity, None),
             async { let _ = progress_tx.send(()); },
         );
         assert!(worker.join().unwrap());

@@ -8,6 +8,7 @@ pub mod host;
 pub mod hostapi;
 pub mod install;
 pub mod invoke;
+pub(crate) mod live_logs;
 pub mod peer;
 pub mod proc;
 pub mod runtime;

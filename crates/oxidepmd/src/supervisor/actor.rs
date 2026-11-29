@@ -64,6 +64,7 @@ pub struct ActorCtx {
     pub store: AppStore,
     pub paths: Arc<Paths>,
     pub lifecycle: Arc<Lifecycle>,
+    pub(super) live_logs: std::sync::OnceLock<Arc<crate::adapters::live_logs::LiveLogs>>,
     /// Weak: the registry holds the handles, and a handle must be able to end the actor.
     pub registry: Weak<Registry>,
     pub stats: Arc<Stats>,
@@ -806,6 +807,11 @@ impl ProcessActor {
             self.desired = Desired::Running;
         }
         self.log_subscriptions = Arc::new(approved);
+        if self.parent_id.is_none() {
+            if let Some(logs) = self.ctx.live_logs.get() {
+                logs.configure(self.id, Arc::clone(&self.log_subscriptions));
+            }
+        }
         self.spec = Arc::new(spec);
         self.created_pending = created;
         self.reset_for_operator_launch();
@@ -1028,6 +1034,9 @@ impl ProcessActor {
                 return Flow::Continue;
             }
         }
+        if let Some(logs) = self.ctx.live_logs.get() {
+            logs.remove_app(self.id);
+        }
         let was_active = self.state.is_active();
         let had_child = self.state.has_child();
         self.drop_pipeline();
@@ -1059,6 +1068,9 @@ impl ProcessActor {
     async fn discard_pending_start(&mut self) -> bool {
         if !std::mem::take(&mut self.created_pending) {
             return false;
+        }
+        if let Some(logs) = self.ctx.live_logs.get() {
+            logs.remove_app(self.id);
         }
         if let Err(e) = self.ctx.store.delete(self.id).await {
             warn!(
@@ -1582,7 +1594,22 @@ impl ProcessActor {
             start_ticks,
         }));
         let (stdout, stderr) = (child.take_stdout(), child.take_stderr());
-        let tasks = capture.spawn_controlled_capture(stdout, stderr);
+        let taps = self.ctx.live_logs.get().map_or([None, None], |logs| {
+            let (owner, approved) = match self.parent_id {
+                None => (self.id, Arc::clone(&self.log_subscriptions)),
+                Some(id) => self
+                    .ctx
+                    .registry()
+                    .and_then(|r| r.get(id))
+                    .map(|parent| parent.snapshot())
+                    .filter(|parent| parent.children.contains(&self.id))
+                    .map_or((self.id, Arc::default()), |parent| {
+                        (id, Arc::clone(&parent.log_subscriptions))
+                    }),
+            };
+            logs.start_capture(Arc::clone(&self.spec), owner, approved)
+        });
+        let tasks = capture.spawn_tapped_capture(stdout, stderr, taps);
 
         let mut handles = Vec::new();
         let mut counts = Vec::new();

@@ -406,6 +406,9 @@ impl GroupActor {
             self.desired = Desired::Running;
         }
         self.log_subscriptions = Arc::new(approved);
+        if let Some(logs) = self.ctx.live_logs.get() {
+            logs.configure(self.id, Arc::clone(&self.log_subscriptions));
+        }
         let spec = Arc::new(spec);
         self.spec = Arc::clone(&spec);
 
@@ -523,6 +526,9 @@ impl GroupActor {
     /// The row is gone (the instances' rows with it): every instance that is still there is
     /// deleted without touching the database, and the cluster leaves the registry.
     async fn finish_delete(&mut self, ctx: &CmdCtx) {
+        if let Some(logs) = self.ctx.live_logs.get() {
+            logs.remove_app(self.id);
+        }
         let deletes = self.child_handles().into_iter().map(|child| async move {
             // the rows went with the parent's
             child

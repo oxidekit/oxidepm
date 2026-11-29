@@ -17,6 +17,13 @@ const LEVELS: [(&str, LogLevel); 7] = [
     ("unknown", LogLevel::Unknown),
 ];
 
+pub(crate) fn selects(mask: u8, level: LogLevel) -> bool {
+    LEVELS
+        .iter()
+        .enumerate()
+        .any(|(index, (_, known))| *known == level && mask & (1 << index) != 0)
+}
+
 fn configured_levels(options: &Value) -> Option<u8> {
     let options = options.as_object()?;
     if options.get("log_stream").and_then(Value::as_bool) != Some(true) {

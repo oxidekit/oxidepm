@@ -46,6 +46,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use super::conn::{AdapterConn, CallError};
+use super::live_logs::{LiveLogs, LogQueue};
 use crate::supervisor::{Cause, EventSink, LifecycleEvent, LifecycleKind};
 
 /// The family of the core's lifecycle events.
@@ -53,6 +54,7 @@ pub const FAMILY_LIFECYCLE: &str = "lifecycle";
 /// The family of the adapter system's own events.
 pub const FAMILY_ADAPTER: &str = "adapter";
 const FAMILY_APPROVAL: &str = "approval";
+const FAMILY_LOG: &str = "log";
 
 /// The longest `reason` an event carries, in characters.
 pub const REASON_MAX_CHARS: usize = 1024;
@@ -168,6 +170,13 @@ pub struct ServiceQueue {
     limits: QueueLimits,
     state: Mutex<QueueState>,
     wake: Notify,
+    live_logs: Arc<LiveLogs>,
+    logs: Mutex<LogBinding>,
+}
+
+struct LogBinding {
+    allowed: bool,
+    queue: Option<Arc<LogQueue>>,
 }
 
 impl ServiceQueue {
@@ -176,6 +185,7 @@ impl ServiceQueue {
         families: &[String],
         scope: HostScope,
         limits: QueueLimits,
+        live_logs: Arc<LiveLogs>,
     ) -> Arc<ServiceQueue> {
         Arc::new(ServiceQueue {
             name: name.to_string(),
@@ -187,6 +197,11 @@ impl ServiceQueue {
             limits,
             state: Mutex::new(QueueState::default()),
             wake: Notify::new(),
+            live_logs,
+            logs: Mutex::new(LogBinding {
+                allowed: families.iter().any(|f| f == FAMILY_LOG),
+                queue: None,
+            }),
         })
     }
 
@@ -200,6 +215,7 @@ impl ServiceQueue {
             FAMILY_LIFECYCLE => self.lifecycle,
             FAMILY_ADAPTER => self.adapter,
             FAMILY_APPROVAL => self.approval,
+            FAMILY_LOG => self.logs.lock().allowed,
             _ => false,
         }
     }
@@ -293,8 +309,13 @@ impl ServiceQueue {
 
     /// The pump has written (or given up on) the event it took.
     pub fn finished(&self) {
-        let mut state = self.state.lock();
-        state.in_progress = state.in_progress.saturating_sub(1);
+        {
+            let mut state = self.state.lock();
+            state.in_progress = state.in_progress.saturating_sub(1);
+        }
+        if let Some(queue) = &self.logs.lock().queue {
+            queue.wake();
+        }
     }
 
     /// An event that was taken could not be sent: it is part of the gap.
@@ -328,6 +349,7 @@ impl ServiceQueue {
     /// The connection is gone: what was queued is dropped (and counted), not kept for another
     /// process.
     pub fn go_down(&self) {
+        self.stop_live_logs();
         let mut state = self.state.lock();
         state.live = false;
         let lost = (state.normal.len() + state.critical.len()) as u64;
@@ -348,6 +370,31 @@ impl ServiceQueue {
         Pump {
             task,
             queue: Arc::clone(self),
+        }
+    }
+
+    pub(super) fn start_live_logs(self: &Arc<Self>, conn: &Arc<AdapterConn>) {
+        let mut binding = self.logs.lock();
+        if binding.allowed && !conn.is_closed() {
+            let queue = LogQueue::new(conn, self, self.limits.event_line);
+            conn.bind_live_logs(Arc::clone(&queue));
+            self.live_logs.connect(&self.name, Arc::clone(&queue));
+            binding.queue = Some(queue);
+        }
+    }
+
+    pub(super) fn stop_live_logs(&self) {
+        let mut binding = self.logs.lock();
+        if let Some(queue) = binding.queue.take() {
+            self.live_logs.disconnect(&self.name, &queue);
+        }
+    }
+
+    fn revoke_live_logs(&self) {
+        let mut binding = self.logs.lock();
+        binding.allowed = false;
+        if let Some(queue) = binding.queue.take() {
+            self.live_logs.disconnect(&self.name, &queue);
         }
     }
 }
@@ -615,6 +662,7 @@ pub struct EventHub {
     adapter_subscribers: AtomicUsize,
     adapter_seq: AtomicU64,
     limits: QueueLimits,
+    live_logs: Arc<LiveLogs>,
 }
 
 impl EventHub {
@@ -629,6 +677,7 @@ impl EventHub {
             adapter_subscribers: AtomicUsize::new(0),
             adapter_seq: AtomicU64::new(0),
             limits,
+            live_logs: LiveLogs::new(),
         })
     }
 
@@ -647,11 +696,19 @@ impl EventHub {
             .cloned()
             .collect();
         let mut queues = self.queues.write();
+        if let Some(previous) = queues.remove(name) {
+            previous.revoke_live_logs();
+        }
         let queue = if known.is_empty() {
-            queues.remove(name);
             None
         } else {
-            let queue = ServiceQueue::new(name, &known, scope, self.limits);
+            let queue = ServiceQueue::new(
+                name,
+                &known,
+                scope,
+                self.limits,
+                Arc::clone(&self.live_logs),
+            );
             queues.insert(name.to_string(), Arc::clone(&queue));
             Some(queue)
         };
@@ -664,6 +721,16 @@ impl EventHub {
             Ordering::Relaxed,
         );
         queue
+    }
+
+    pub(crate) fn live_logs(&self) -> &Arc<LiveLogs> {
+        &self.live_logs
+    }
+
+    pub(super) fn revoke_live_logs(&self, name: &str) {
+        if let Some(queue) = self.queue(name) {
+            queue.revoke_live_logs();
+        }
     }
 
     pub fn queue(&self, name: &str) -> Option<Arc<ServiceQueue>> {

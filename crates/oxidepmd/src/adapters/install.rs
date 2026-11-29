@@ -782,6 +782,7 @@ impl AdapterHost {
     /// Stop the entry of `name` (not a crash), kill what is left of it and take it out of the
     /// registry and the event hub.
     pub(super) async fn retire(&self, name: &str) {
+        self.events.revoke_live_logs(name);
         let entry = self.entries.write().remove(name);
         if let Some(entry) = entry {
             // what the stop does to its state is not news about the row

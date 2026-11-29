@@ -532,6 +532,7 @@ impl Daemon {
         handler.set_adapter_host(Arc::clone(&adapters));
         handler.load_approvals(&config).await?;
         adapter_sink.bind(Arc::clone(adapters.events()));
+        supervisor.bind_live_logs(Arc::clone(adapters.events().live_logs()));
         runtimes.bind(Arc::clone(&adapters));
         let core = Arc::new(Core {
             pid: std::process::id(),

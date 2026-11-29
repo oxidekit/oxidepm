@@ -23,7 +23,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -37,10 +37,12 @@ use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
+
+use super::live_logs::{LogQueue, LogWrite};
 
 // ---------------------------------------------------------------------------------------------
 // Pure parts
@@ -457,6 +459,7 @@ type Reply = Result<Params, CallError>;
 
 enum WriterMsg {
     Line(Vec<u8>),
+    Log(LogWrite),
     /// Close the adapter's stdin and stop writing (the adapter's cue to exit).
     CloseInput,
 }
@@ -501,6 +504,8 @@ struct Shared {
     cancel: CancellationToken,
     counters: AtomicCounters,
     inbound_in_flight: AtomicU32,
+    live_logs: OnceLock<Arc<LogQueue>>,
+    logs_bound: Notify,
 }
 
 /// The connection to one adapter. Dropping it stops its tasks and closes the adapter's stdin.
@@ -515,6 +520,15 @@ impl Drop for AdapterConn {
 }
 
 impl Shared {
+    async fn next_log(&self) -> LogWrite {
+        loop {
+            if let Some(queue) = self.live_logs.get() {
+                return queue.next().await;
+            }
+            self.logs_bound.notified().await;
+        }
+    }
+
     fn close(&self, reason: CloseReason) {
         let first = self.closed.send_if_modified(|current| {
             if current.is_none() {
@@ -764,6 +778,8 @@ impl AdapterConn {
             cancel: CancellationToken::new(),
             counters: AtomicCounters::default(),
             inbound_in_flight: AtomicU32::new(0),
+            live_logs: OnceLock::new(),
+            logs_bound: Notify::new(),
         });
 
         let inbound = inbound
@@ -959,6 +975,12 @@ impl AdapterConn {
         }
     }
 
+    pub(super) fn bind_live_logs(&self, queue: Arc<LogQueue>) {
+        if self.shared.live_logs.set(queue).is_ok() {
+            self.shared.logs_bound.notify_one();
+        }
+    }
+
     /// Close the adapter's stdin (its cue to exit) and stop writing. Reading goes on.
     pub fn close_input(&self) {
         let _ = self.shared.out.try_send(WriterMsg::CloseInput);
@@ -1028,24 +1050,30 @@ async fn writer_loop<W: AsyncWrite + Unpin>(
 ) {
     loop {
         let msg = tokio::select! {
+            biased;
             _ = shared.cancel.cancelled() => break,
             msg = rx.recv() => msg,
-        };
-        let line = match msg {
-            Some(WriterMsg::Line(line)) => line,
-            // closing stdin ends this task; dropping the writer is what the adapter sees
-            Some(WriterMsg::CloseInput) | None => break,
+            log = shared.next_log() => Some(WriterMsg::Log(log)),
         };
         let write = async {
-            writer.write_all(&line).await?;
-            writer.flush().await
+            match msg {
+                Some(WriterMsg::Line(line)) => {
+                    writer.write_all(&line).await?;
+                    writer.flush().await?;
+                }
+                Some(WriterMsg::Log(log)) => log.write(&mut writer).await?,
+                // Dropping the writer closes the adapter's stdin.
+                Some(WriterMsg::CloseInput) | None => return Ok::<_, io::Error>(false),
+            }
+            Ok(true)
         };
         let result = tokio::select! {
             _ = shared.cancel.cancelled() => break,
             r = tokio::time::timeout(shared.cfg.write_timeout, write) => r,
         };
         match result {
-            Ok(Ok(())) => {}
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => break,
             Ok(Err(e)) => {
                 // a broken pipe is the adapter having gone: the reader reports the end
                 if e.kind() != io::ErrorKind::BrokenPipe {

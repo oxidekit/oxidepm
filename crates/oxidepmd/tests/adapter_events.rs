@@ -957,3 +957,88 @@ async fn daemon_delivers_lifecycle_events_to_an_installed_service() {
         assert!(!raw.contains(secret), "{secret} reached the adapter: {raw}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opted_in_live_logs_are_scrubbed_and_omit_options() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let fx = install(
+        &home,
+        InstallSpec {
+            perms: Some(json!({ "events": ["lifecycle", "log"] })),
+            ..InstallSpec::service("svc", json!([]))
+        },
+    )
+    .await;
+    let env = fx.env();
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut daemon = DaemonProc::spawn_with_env(&home, &env);
+    assert!(wait_adapter_state(&daemon, "svc", "ready", 20).await);
+
+    let mut app = AppSpec::new(
+        "logged".into(),
+        Runtime::CMD,
+        "sh".into(),
+        tmp.path().into(),
+    );
+    app.args = vec![
+        "-c".into(),
+        "printf '[WARN] %s\n' \"$TOKEN\"; printf 'last bytes' >&2; sleep 1".into(),
+    ];
+    app.env.insert("TOKEN".into(), "literal-secret".into());
+    app.adapters.insert(
+        "svc".into(),
+        json!({"log_stream": true, "chat": "ops-room"}),
+    );
+    let started = daemon.rpc(json!({"type": "start", "spec": app}));
+    assert_eq!(started["type"], "started", "{started}");
+    let all = || event_frames(&fx.report());
+    let received = wait_until(5, || {
+        all()
+            .iter()
+            .filter(|event| event["family"] == "log")
+            .flat_map(|event| event["data"]["lines"].as_array().unwrap())
+            .count()
+            >= 2
+    })
+    .await;
+    let events = all();
+    daemon.signal(Signal::SIGTERM);
+    assert!(daemon.wait_exit().success());
+    assert!(received, "{events:?}");
+    let mut last_seq = None;
+    let mut text = Vec::new();
+    for event in events.iter().filter(|e| e["family"] == "log") {
+        assert_eq!(event["app"]["id"], started["id"]);
+        assert_eq!(event["app"]["name"], "logged");
+        assert!(event.get("options").is_none(), "{event}");
+        let lines = event["data"]["lines"].as_array().unwrap();
+        assert_eq!(event["seq"], lines[0]["seq"]);
+        for line in lines {
+            let seq = line["seq"].as_u64().unwrap();
+            assert!(last_seq.is_none_or(|last| seq > last));
+            last_seq = Some(seq);
+            assert_eq!(line["untrusted"], true);
+            assert!(line["ts"].as_str().unwrap().ends_with('Z'));
+            chrono::DateTime::parse_from_rfc3339(line["ts"].as_str().unwrap()).unwrap();
+            text.push((
+                line["stream"].clone(),
+                line["level"].clone(),
+                line["line"].clone(),
+            ));
+        }
+    }
+    assert!(
+        text.contains(&(json!("stdout"), json!("warn"), json!("[WARN] <redacted>"))),
+        "{text:?}"
+    );
+    assert!(
+        text.contains(&(json!("stderr"), json!("unknown"), json!("last bytes"))),
+        "{text:?}"
+    );
+    let lifecycle = events.iter().find(|e| e["kind"] == "started").unwrap();
+    assert_eq!(lifecycle["options"]["chat"], "ops-room");
+    let disk =
+        std::fs::read_to_string(oxidepm_core::Paths::new(home).log_path("logged", "out")).unwrap();
+    assert!(disk.contains("[WARN] literal-secret"), "{disk}");
+}

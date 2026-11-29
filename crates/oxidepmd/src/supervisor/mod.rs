@@ -343,6 +343,7 @@ impl Supervisor {
             store: AppStore::new(Arc::clone(&db)).await?,
             paths: Arc::clone(&paths),
             lifecycle: Arc::new(Lifecycle::new(sinks)),
+            live_logs: std::sync::OnceLock::new(),
             registry: Arc::downgrade(&registry),
             stats: Arc::new(Stats::default()),
             pids: PidTable::new(paths.pids()),
@@ -369,6 +370,10 @@ impl Supervisor {
             _metrics: metrics,
             hold_expiry: parking_lot::Mutex::new(None),
         })
+    }
+
+    pub(crate) fn bind_live_logs(&self, logs: Arc<crate::adapters::live_logs::LiveLogs>) {
+        let _ = self.ctx.live_logs.set(logs);
     }
 
     /// The instance ids of a cluster parent (empty for any other app).

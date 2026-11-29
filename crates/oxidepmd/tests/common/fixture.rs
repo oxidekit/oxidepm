@@ -648,6 +648,9 @@ pub async fn install(home: &Path, spec: InstallSpec) -> Installed {
             permissions[key.as_str()] = serde_json::from_str(&text).expect("perms stay JSON");
         }
     }
+    let live_logs = permissions["events"]
+        .as_array()
+        .is_some_and(|events| events.iter().any(|event| event == "log"));
     let manifest = json!({
         "schema": 1,
         "name": spec.name,
@@ -655,7 +658,7 @@ pub async fn install(home: &Path, spec: InstallSpec) -> Installed {
         "kind": kind_text,
         "summary": "The fixture adapter.",
         "protocol": [1],
-        "min_daemon": "0.1.0",
+        "min_daemon": if live_logs { env!("CARGO_PKG_VERSION") } else { "0.1.0" },
         "exec": exec_name,
         "provides": spec.provides,
         "permissions": permissions
@@ -665,6 +668,11 @@ pub async fn install(home: &Path, spec: InstallSpec) -> Installed {
     } else {
         fixture_sha256().to_string()
     };
+    let grant_fingerprint = (spec.enabled && live_logs).then(|| {
+        oxidepm_adapter_proto::Manifest::parse(manifest.to_string().as_bytes())
+            .unwrap()
+            .fingerprint(&digest)
+    });
     let row = AdapterRow {
         name: spec.name.to_string(),
         kind: kind_text.to_string(),
@@ -675,7 +683,7 @@ pub async fn install(home: &Path, spec: InstallSpec) -> Installed {
         trust: "pinned".to_string(),
         enabled: spec.enabled,
         grant_json: spec.enabled.then(|| permissions.to_string()),
-        grant_fingerprint: None,
+        grant_fingerprint,
         enforced_json: spec.enforced.as_ref().map(|v| v.to_string()),
         prev_version: None,
         prev_exe_sha256: None,

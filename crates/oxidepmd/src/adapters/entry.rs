@@ -952,14 +952,11 @@ impl AdapterEntry {
             }
         }
 
-        let _ = conn.notify(method::INITIALIZED, &json!({}));
+        let initialized = conn.notify(method::INITIALIZED, &json!({})).is_ok();
         // a service that listens gets its events from now on, after `initialized` and before
         // anyone can see it ready
-        let mut pump = self
-            .events
-            .get()
-            .and_then(|link| link.queue.as_ref())
-            .map(|queue| queue.attach(Arc::clone(&conn)));
+        let event_queue = self.events.get().and_then(|link| link.queue.as_ref());
+        let mut pump = event_queue.map(|queue| queue.attach(Arc::clone(&conn)));
         {
             let mut inner = self.inner.lock();
             inner.conn = Some(Arc::clone(&conn));
@@ -968,6 +965,9 @@ impl AdapterEntry {
             inner.retry_at = None;
             inner.note = None;
             self.set_state(&mut inner, EntryState::Ready);
+        }
+        if let Some(queue) = event_queue.filter(|_| initialized) {
+            queue.start_live_logs(&conn);
         }
 
         // serve
@@ -982,6 +982,9 @@ impl AdapterEntry {
             why = self.monitor_cycle(watch_pid, watch_pgid) => Ended::OverLimit(why),
             why = &mut quota => Ended::OverQuota(why),
         };
+        if let Some(queue) = event_queue {
+            queue.stop_live_logs();
+        }
         match ended {
             Ended::Stop | Ended::Idle => {
                 // what the apps' stop just produced goes out before `shutdown` does
