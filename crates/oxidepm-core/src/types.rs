@@ -785,7 +785,7 @@ impl FromStr for AppStatus {
 }
 
 /// Resource use summed across the processes belonging to an application.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProcessTreeStats {
     pub process_count: u32,
     /// 100 percent represents one fully occupied CPU core.

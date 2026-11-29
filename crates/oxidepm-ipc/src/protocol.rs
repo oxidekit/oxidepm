@@ -1,7 +1,7 @@
 //! IPC Protocol - Request/Response types
 
 use chrono::{DateTime, Utc};
-use oxidepm_core::{AppInfo, AppSpec, AppStatus, ErrorCode, Selector};
+use oxidepm_core::{AppInfo, AppSpec, AppStatus, Desired, ErrorCode, ProcessTreeStats, Selector};
 use serde::{Deserialize, Serialize};
 
 /// The protocol version this build speaks.
@@ -109,6 +109,36 @@ pub enum DaemonPhase {
     Ready,
     /// A shutdown has begun: new work is refused.
     ShuttingDown,
+}
+
+/// Operational status of one registered app, without its configuration or log contents.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppStatusSnapshot {
+    pub id: u32,
+    pub name: String,
+    pub state: AppStatus,
+    pub desired: Desired,
+    pub pid: Option<u32>,
+    pub tree: ProcessTreeStats,
+    pub seconds_since_output: Option<u64>,
+    pub restarts: u32,
+    /// Reserved for a wait or hold reason.
+    pub hold_reason: Option<String>,
+    pub health: StatusHealth,
+    pub last_exit: Option<StatusExit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusHealth {
+    pub healthy: bool,
+    pub last_check_at: Option<DateTime<Utc>>,
+    pub failures: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusExit {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
 }
 
 /// What happened to one app in a multi-app operation.
@@ -238,6 +268,9 @@ pub enum Request {
     /// Get status of all processes
     Status,
 
+    /// Get operational status and process tree metrics for every app.
+    StatusSnapshot,
+
     /// Get detailed info for a process
     Show { selector: Selector },
 
@@ -303,6 +336,7 @@ impl Request {
             Request::Restart { .. } => "restart",
             Request::Delete { .. } => "delete",
             Request::Status => "status",
+            Request::StatusSnapshot => "status_snapshot",
             Request::Show { .. } => "show",
             Request::Logs { .. } => "logs",
             Request::Save { .. } => "save",
@@ -444,6 +478,9 @@ pub enum Response {
 
     /// Status response with all app info
     Status { apps: Vec<AppInfo> },
+
+    /// Operational status and process tree metrics, in app ID order.
+    StatusSnapshot { apps: Vec<AppStatusSnapshot> },
 
     /// Show response with single app detail
     Show { app: AppInfo },

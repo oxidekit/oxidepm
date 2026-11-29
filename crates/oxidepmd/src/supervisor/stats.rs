@@ -3,7 +3,8 @@
 //! Task counters are compiled only with `test-stats`. A [`Counted`] guard is otherwise a zero-sized
 //! type and costs nothing, so production builds carry no counters.
 
-use oxidepm_core::{AppStats, ProcessTreeStats};
+use oxidepm_core::{AppStats, OutputStats, ProcessTreeStats};
+use oxidepm_ipc::protocol::{AppStatusSnapshot, StatusExit, StatusHealth};
 use oxidepm_logs::LogCapture;
 
 /// The kinds of task that are counted.
@@ -122,8 +123,7 @@ impl super::Supervisor {
         let handle = self.registry.get(id)?;
         let live = handle.live();
         let output = if live.proc().is_some() {
-            let path = self.paths.log_path(&handle.snapshot().spec.name, "out");
-            LogCapture::output_stats(&path)
+            self.output_stats(&handle.snapshot().spec.name)
         } else {
             Default::default()
         };
@@ -131,5 +131,60 @@ impl super::Supervisor {
             tree: live.metrics().tree,
             output,
         })
+    }
+
+    /// Operational fields from the published snapshots and live measurements, in app ID order.
+    pub fn status_snapshot(&self) -> Vec<AppStatusSnapshot> {
+        self.registry
+            .list()
+            .into_iter()
+            .map(|handle| {
+                let snap = handle.snapshot();
+                let state = &snap.state;
+                let live = handle.live();
+                let (mut tree, mut seconds_since_output) = (ProcessTreeStats::default(), None);
+                let mut health = StatusHealth {
+                    healthy: state.healthy,
+                    last_check_at: state.last_health_check,
+                    failures: state.health_check_failures,
+                };
+                if let Some(proc) = live
+                    .proc()
+                    .filter(|proc| state.pid == Some(proc.pid) && snap.generation == proc.gen)
+                {
+                    let metrics = live.metrics();
+                    let output = self.output_stats(&snap.spec.name);
+                    let last_check_at = live.last_health();
+                    let failures = live.health_failures();
+                    // A restart can replace the measurements while the snapshot is being read.
+                    if live.proc() == Some(proc) {
+                        tree = metrics.tree;
+                        seconds_since_output = output.seconds_since_output;
+                        health.last_check_at = last_check_at;
+                        health.failures = failures;
+                    }
+                }
+
+                let (code, signal) = (state.last_exit_code, state.last_exit_signal);
+                AppStatusSnapshot {
+                    id: handle.id,
+                    name: snap.spec.name.clone(),
+                    state: state.status,
+                    desired: snap.desired,
+                    pid: state.pid,
+                    tree,
+                    seconds_since_output,
+                    restarts: state.restarts,
+                    hold_reason: None,
+                    health,
+                    last_exit: (code.is_some() || signal.is_some())
+                        .then_some(StatusExit { code, signal }),
+                }
+            })
+            .collect()
+    }
+
+    fn output_stats(&self, app_name: &str) -> OutputStats {
+        LogCapture::output_stats(&self.paths.log_path(app_name, "out"))
     }
 }

@@ -164,6 +164,7 @@ pub fn classify(request: &Request, reveal: bool) -> Classified {
         Request::Hello { .. } => (Tier::Safe, "hello", false, false),
         Request::Ping => (Tier::Safe, "ping", false, false),
         Request::Status => (Tier::Safe, "status", false, false),
+        Request::StatusSnapshot => (Tier::Safe, "status_snapshot", false, false),
         Request::Show { .. } if reveal => (Tier::Dangerous, "show --reveal", false, false),
         Request::Show { .. } => (Tier::Safe, "show", false, false),
         Request::Describe { .. } if reveal => (Tier::Dangerous, "describe --reveal", false, false),
@@ -629,6 +630,7 @@ mod tests {
                 | Request::Restart { .. }
                 | Request::Delete { .. }
                 | Request::Status
+                | Request::StatusSnapshot
                 | Request::Show { .. }
                 | Request::Logs { .. }
                 | Request::Save { .. }
@@ -660,6 +662,7 @@ mod tests {
             (Request::Hello { client: "t".into() }, Tier::Safe, false),
             (Request::Ping, Tier::Safe, false),
             (Request::Status, Tier::Safe, false),
+            (Request::StatusSnapshot, Tier::Safe, false),
             (Request::DaemonStatus, Tier::Safe, false),
             (Request::Show { selector: sel() }, Tier::Safe, false),
             (Request::Describe { selector: sel() }, Tier::Safe, false),
@@ -927,6 +930,18 @@ mod tests {
         let human = ActorId::new(ActorClass::Human, "cli", Via::Main);
         assert!(authorize(&human, None, &c, vec![], &[]).unwrap().reveal());
         assert!(authorize(&ai(), None, &c, vec![], &[]).is_err());
+    }
+
+    #[test]
+    fn status_snapshot_is_read_only_and_has_no_reveal() {
+        for reveal in [false, true] {
+            let c = classify(&Request::StatusSnapshot, reveal);
+            assert_eq!(c.tier, Tier::Safe);
+            assert_eq!(c.op, "status_snapshot");
+            assert!(!c.mutates && !c.global && !c.reveal && !c.human_only);
+            let auth = authorize(&ai(), None, &c, vec![], &[view(1, "p", true, false)]).unwrap();
+            assert!(auth.ids().is_empty() && !auth.reveal());
+        }
     }
 
     #[test]

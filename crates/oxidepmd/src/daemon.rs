@@ -316,7 +316,7 @@ impl Core {
                     features: FEATURES.iter().map(|f| f.to_string()).collect(),
                 };
             }
-            Request::Status => {
+            Request::Status | Request::StatusSnapshot => {
                 self.discovered_phase().await;
             }
             // Kill is the same routine as a signal; the reply is sent when it is over.

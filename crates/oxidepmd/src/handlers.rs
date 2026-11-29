@@ -225,7 +225,12 @@ impl RequestHandler {
         }
 
         // repeated status polls of a non-human actor are one line a minute, not one each
-        if !human && matches!(request, Request::Status | Request::DaemonStatus) {
+        if !human
+            && matches!(
+                request,
+                Request::Status | Request::StatusSnapshot | Request::DaemonStatus
+            )
+        {
             self.audit.poll(&ctx.actor, &view, classified.op);
             return Ok((self.authorize(ctx, request).await?, None));
         }
@@ -478,6 +483,9 @@ impl RequestHandler {
             Request::Restart { selector } => self.restart(&selector, ids).await,
             Request::Delete { selector } => self.delete(&selector, ids).await,
             Request::Status => self.status().await,
+            Request::StatusSnapshot => Ok(Response::StatusSnapshot {
+                apps: self.supervisor.status_snapshot(),
+            }),
             Request::Show { selector } => self.show(selector, auth.reveal()).await,
             Request::Logs {
                 selector,
