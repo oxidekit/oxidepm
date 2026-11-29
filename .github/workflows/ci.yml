@@ -34,6 +34,15 @@ jobs:
           sh scripts/tests/install.sh
           cargo test --workspace --no-fail-fast --locked
 
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94"
+      - run: cargo +1.94 check --workspace --locked
+
   unused-deps:
     runs-on: ubuntu-latest
     steps:

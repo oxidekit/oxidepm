@@ -60,6 +60,8 @@ sudo dpkg -i oxidepm_0.4.0_arm64.deb
 
 ### Arch Linux (AUR)
 
+The AUR package builds from source and uses the Rust toolchain listed under [Requirements](#requirements).
+
 ```bash
 yay -S oxidepm
 # or
@@ -68,15 +70,17 @@ git clone https://github.com/oxidekit/oxidepm.git && cd oxidepm/dist/aur && make
 
 ### From Source
 
+Use the Rust toolchain listed under [Requirements](#requirements).
+
 ```bash
 git clone https://github.com/oxidekit/oxidepm
 cd oxidepm
-cargo build --workspace --release
+cargo build --workspace --release --locked
 
 # Install binaries
-cargo install --path crates/oxidepm
-cargo install --path crates/oxidepmd
-cargo install --path crates/oxidepm-sandbox
+cargo install --locked --path crates/oxidepm
+cargo install --locked --path crates/oxidepmd
+cargo install --locked --path crates/oxidepm-sandbox
 ```
 
 A source build supports the `cmd` runtime. To use the language runtimes, copy
@@ -868,7 +872,7 @@ All data stored in `~/.oxidepm/` (the `OXIDEPM_HOME` environment variable names 
 ## Requirements
 
 - Linux only (x86_64 and aarch64, glibc)
-- A current stable Rust toolchain (only for building from source)
+- Rust 1.94 or later (only for building from source)
 - Runtimes only needed for their respective app types:
   - Node.js for Node/npm/pnpm/yarn apps
   - Python 3 for Python apps
