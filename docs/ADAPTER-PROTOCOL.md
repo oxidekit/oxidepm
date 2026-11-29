@@ -118,7 +118,8 @@ An app started on behalf of an `admin` adapter runs as a child of `oxidepmd`, ou
 The capability is independent of the host level and follows its target scope.
 A read grant with admission can change holds. Changing holds grants no lifecycle access.
 Protected apps and clusters with protected instances refuse adapter hold changes.
-Dry-run tool execution drops admission along with other host write access.
+A rehearsal for an adapter with admission requires a verb with dry-run support.
+The adapter receives a read-only host connection. A service runs the rehearsal in a separate process.
 
 ```json
 {"jsonrpc":"2.0","id":3,"method":"host.request","params":{"request":{"type":"set_hold","app":{"by":"name","value":"worker"},"reason":"Waiting for maintenance","expires":"2030-01-01T12:00:00Z","gate_crash_restarts":true}}}

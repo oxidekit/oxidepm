@@ -1388,7 +1388,7 @@ impl AdapterEntry {
             }
         };
         match self.spec.kind {
-            Kind::Service => {
+            Kind::Service if !call.params.dry_run || !self.spec.admission => {
                 let conn = self.acquire().await?;
                 let _release = Release { entry: self };
                 self.drive(
@@ -1400,7 +1400,8 @@ impl AdapterEntry {
                 )
                 .await
             }
-            Kind::Tool => self.invoke_alone(call, out, cancel).await,
+            // An admission-capable service rehearses under a separate read grant.
+            Kind::Service | Kind::Tool => self.invoke_alone(call, out, cancel).await,
         }
     }
 

@@ -1830,12 +1830,22 @@ async fn adapters_can_clear_only_their_own_holds() {
 
 #[tokio::test]
 async fn read_only_adapter_execution_drops_admission() {
+    for service in [false, true] {
+        check_admission_rehearsal(service).await;
+    }
+}
+
+async fn check_admission_rehearsal(service: bool) {
     use common::adapter_kit::{IndexOpts, Kit, Pkg};
     use std::io::Write;
     use std::os::unix::net::UnixStream;
     let kit = Kit::new();
-    let fixture = Pkg::tool("guard", "0.1.0")
-        .with("ai_driven", json!(true))
+    let pkg = if service {
+        Pkg::service("guard", "0.1.0")
+    } else {
+        Pkg::tool("guard", "0.1.0")
+    };
+    let fixture = pkg.with("ai_driven", json!(true))
         .with("provides", json!({"verbs":[
             {"name":"preview-hold","summary":"Preview a hold","tier":"caution","writes":true,"dry_run":true},
             {"name":"inspect-hold","summary":"Inspect a hold","tier":"safe"},
@@ -1848,7 +1858,12 @@ async fn read_only_adapter_execution_drops_admission() {
         }))
         .package();
     kit.publish(&[&fixture], &IndexOpts::default());
-    kit.write_script("guard", json!([]));
+    kit.write_script(
+        "guard",
+        json!([{"on":"command.invoke","do":[
+            {"host_request":{"request":hold_request("worker")}}
+        ]}]),
+    );
     let env = kit.script_env("guard");
     let state = kit.home.join("adapters/state/guard");
     let report = state.join("report.jsonl");
@@ -1881,12 +1896,6 @@ async fn read_only_adapter_execution_drops_admission() {
         daemon.rpc(json!({"type":"start","spec":spec}))["type"],
         "started"
     );
-    kit.write_script(
-        "guard",
-        json!([{"on":"command.invoke","do":[
-            {"host_request":{"request":hold_request("worker")}}
-        ]}]),
-    );
     let mut stream = UnixStream::connect(daemon.socket()).unwrap();
     writeln!(
         stream,
@@ -1897,15 +1906,33 @@ async fn read_only_adapter_execution_drops_admission() {
         })
     )
     .unwrap();
+    let answer = || {
+        oxidepm_adapter_fixture::report::read_report(&report)
+            .into_iter()
+            .find(|r| r["what"] == "host_answer")
+    };
     assert!(
-        wait_until(10, || oxidepm_adapter_fixture::report::read_report(&report)
-            .iter()
-            .any(|r| r["what"] == "host_answer"
-                && r["frame"]["result"]["response"]["code"]
-                    == "E_POLICY_DENIED"))
-        .await
+        wait_until(10, || answer().is_some()).await,
+        "no answer from service={service}"
+    );
+    let response = answer().unwrap();
+    assert_eq!(
+        response["frame"]["result"]["response"]["code"], "E_POLICY_DENIED",
+        "service={service}: {response}"
     );
     drop(stream);
+    let unsupported = daemon.rpc_dry_on(
+        &daemon.socket(),
+        "undeclared-preview",
+        None,
+        json!({
+            "type":"adapter","op":"invoke","verb":"inspect-hold","argv":[],"cwd":project
+        }),
+    );
+    assert_eq!(
+        unsupported["response"]["code"], "E_DRY_RUN_UNSUPPORTED",
+        "{unsupported}"
+    );
     assert!(daemon.rpc(json!({"type":"status_snapshot"}))["apps"][0]["hold_reason"].is_null());
 
     for (op, verb) in [("invoke", "inspect-hold"), ("session_open", "watch-hold")] {

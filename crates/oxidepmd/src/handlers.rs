@@ -718,7 +718,7 @@ impl RequestHandler {
         // a rate token taken for a safe request does not cover a caution one
         let rate_checked = rate_checked && classified.tier == Tier::Safe;
         let denial = self.invoke_denial(ctx, resolved, cwd).await;
-        let dry_run = invoke_dry_run(ctx, &resolved.verb);
+        let dry_run = invoke_dry_run(ctx, resolved);
         self.begin_with(ctx, request, classified, dry_run, denial, rate_checked)
             .await
             .map(|(_, ticket)| ticket)
@@ -873,8 +873,8 @@ impl RequestHandler {
     }
 
     /// Run a verb that [`begin_invoke`](Self::begin_invoke) allowed. The output goes to `out` as it
-    /// comes; the answer is `InvokeDone`. Ask for a rehearsal of verbs that write or declare
-    /// dry-run support.
+    /// comes; the answer is `InvokeDone`. A dry-run invocation includes verbs that write,
+    /// verbs with rehearsal support and adapters with admission access.
     pub async fn run_invoke(
         &self,
         ctx: &ReqCtx,
@@ -887,7 +887,7 @@ impl RequestHandler {
         let host = self.adapters.as_ref().ok_or_else(|| {
             Error::Unsupported("this daemon runs without the adapter host".to_string())
         })?;
-        let dry_run = invoke_dry_run(ctx, &resolved.verb);
+        let dry_run = invoke_dry_run(ctx, resolved);
         if ctx.dry_run && !dry_run {
             let _ = out
                 .send(Output {
@@ -1483,8 +1483,8 @@ fn verb_classified(verb: &oxidepm_adapter_proto::Verb) -> policy::Classified {
     }
 }
 
-fn invoke_dry_run(ctx: &ReqCtx, verb: &oxidepm_adapter_proto::Verb) -> bool {
-    ctx.dry_run && (verb.writes || verb.dry_run)
+fn invoke_dry_run(ctx: &ReqCtx, resolved: &ResolvedVerb) -> bool {
+    ctx.dry_run && (resolved.verb.writes || resolved.verb.dry_run || resolved.grant.admission)
 }
 
 /// A refusal by the policy or the rate limit (as opposed to a request that failed to run).
