@@ -121,6 +121,28 @@ impl From<&AppInfo> for StatusRow {
     }
 }
 
+/// One line per app that is held or waiting, for under the status table: the table itself has no
+/// room for the reason, and a held app otherwise just looks stopped.
+pub fn status_notes(apps: &[AppStatusSnapshot]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for app in apps {
+        let name = sanitize_terminal(&app.name);
+        if let Some(reason) = &app.hold_reason {
+            let until = app
+                .hold_until
+                .map(|t| format!(" (until {})", t.format("%Y-%m-%d %H:%M UTC")))
+                .unwrap_or_default();
+            notes.push(format!(
+                "held     {name}: {}{until}",
+                sanitize_terminal(reason)
+            ));
+        } else if let Some(reason) = &app.wait_reason {
+            notes.push(format!("waiting  {name}: {}", sanitize_terminal(reason)));
+        }
+    }
+    notes
+}
+
 pub fn print_status_table(apps: &[AppInfo]) {
     if apps.is_empty() {
         println!("No processes running");
@@ -609,6 +631,42 @@ mod tests {
         assert_eq!(
             shorten_path("/very/long/path/to/some/app", 14),
             "…/some/app"
+        );
+    }
+
+    fn snapshot_json(name: &str, extra: serde_json::Value) -> AppStatusSnapshot {
+        let mut row = serde_json::json!({
+            "id": 1, "name": name, "state": "stopped", "desired": "stopped", "pid": null,
+            "tree": {"process_count": 0, "cpu_percent": 0.0, "memory_bytes": 0},
+            "seconds_since_output": null, "restarts": 0,
+            "health": {"healthy": true, "last_check_at": null, "failures": 0}, "last_exit": null,
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        serde_json::from_value(row).unwrap()
+    }
+
+    #[test]
+    fn status_notes_name_held_and_waiting_apps_only() {
+        let plain = snapshot_json("web", serde_json::json!({}));
+        let held = snapshot_json(
+            "worker",
+            serde_json::json!({"hold_reason": "maintenance", "hold_until": "2030-01-01T12:00:00Z"}),
+        );
+        let open_hold = snapshot_json(
+            "cron",
+            serde_json::json!({"hold_reason": "disk\u{1b}[2Kfull"}),
+        );
+        let waiting = snapshot_json("api", serde_json::json!({"wait_reason": "waiting for db"}));
+        let notes = status_notes(&[plain, held, open_hold, waiting]);
+        assert_eq!(
+            notes,
+            vec![
+                "held     worker: maintenance (until 2030-01-01 12:00 UTC)".to_string(),
+                "held     cron: disk\u{FFFD}[2Kfull".to_string(),
+                "waiting  api: waiting for db".to_string(),
+            ]
         );
     }
 

@@ -5,7 +5,7 @@ use oxidepm_ipc::{Request, Response};
 
 use crate::output::{
     is_json_mode, print_error, print_status_snapshot, print_status_table,
-    print_status_table_extended,
+    print_status_table_extended, status_notes,
 };
 
 pub async fn execute(show_more: bool, lanes: bool) -> Result<()> {
@@ -26,6 +26,17 @@ pub async fn execute(show_more: bool, lanes: bool) -> Result<()> {
                 print_status_table_extended(&apps);
             } else {
                 print_status_table(&apps);
+            }
+            // Holds and waits are only in the status snapshot. A daemon that does not answer it
+            // (an older one, or a socket that refuses it) just gets the table.
+            if !apps.is_empty() {
+                if let Ok(Response::StatusSnapshot { apps }) =
+                    super::send(&client, &Request::StatusSnapshot).await
+                {
+                    for note in status_notes(&apps) {
+                        println!("{note}");
+                    }
+                }
             }
             Ok(())
         }

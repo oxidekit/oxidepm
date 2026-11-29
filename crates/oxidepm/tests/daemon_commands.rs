@@ -712,6 +712,57 @@ fn status_reports_hold_and_dependency_fields_additively() {
 }
 
 #[test]
+fn status_table_lists_held_and_waiting_apps_under_it() {
+    let home = TestHome::new();
+    let prior: Value = serde_json::from_str(include_str!("status-json.json")).unwrap();
+    let mut apps: Vec<oxidepm_ipc::protocol::AppStatusSnapshot> =
+        serde_json::from_value(prior["apps"].clone()).unwrap();
+    let held = apps[0].name.clone();
+    let waiting = apps[1].name.clone();
+    apps[0].hold_reason = Some("Maintenance".into());
+    apps[0].hold_until = Some("2030-01-01T12:00:00Z".parse().unwrap());
+    apps[1].wait_reason = Some("Waiting for dependency 'web'".into());
+    let table_apps = vec![app_info(&held, &[]), app_info(&waiting, &[])];
+    let _daemon = MockDaemon::start(&home, move |request| match request {
+        Request::Status => Some(Response::Status {
+            apps: table_apps.clone(),
+        }),
+        Request::StatusSnapshot => Some(Response::StatusSnapshot { apps: apps.clone() }),
+        _ => None,
+    });
+    let output = home.cmd().arg("status").assert().success();
+    let stdout = String::from_utf8_lossy(&output.get_output().stdout).to_string();
+    assert!(
+        stdout.contains(&format!(
+            "held     {held}: Maintenance (until 2030-01-01 12:00 UTC)"
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("waiting  {waiting}: Waiting for dependency 'web'")),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn status_table_still_prints_when_the_daemon_has_no_snapshot() {
+    let home = TestHome::new();
+    let _daemon = MockDaemon::start(&home, |request| match request {
+        Request::Status => Some(Response::Status {
+            apps: vec![app_info("web", &[])],
+        }),
+        _ => None,
+    });
+    let output = home.cmd().arg("status").assert().success();
+    let stdout = String::from_utf8_lossy(&output.get_output().stdout).to_string();
+    assert!(stdout.contains("web"), "{stdout}");
+    assert!(
+        !stdout.contains("held") && !stdout.contains("waiting"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn hold_and_release_send_one_named_request_each() {
     use oxidepm_core::Selector;
     let home = TestHome::new();

@@ -184,7 +184,7 @@ Two markers belong to an app and are off by default: `ai_control` (`oxidepm star
 An `ai` actor can restart or reload the same app once every 10 seconds and five times in ten minutes (`E_RATE_LIMITED`), so a looping agent cannot keep an app down. `restart` also starts an app that is at rest, which is how an AI brings back what it may control.
 
 AI actors cannot set or clear holds. This also applies to apps with `ai_control` enabled.
-A person can set or clear any hold. Read hold reasons with `oxidepm status --json`.
+A person can set or clear any hold. `oxidepm status` lists held apps and their reasons under the table; `oxidepm status --json` has them per app.
 
 `reap` acts only on survivors of recorded job groups and sessions, including descendants whose
 parentage the daemon verified. An AI actor can list survivors across all apps and can end them only
