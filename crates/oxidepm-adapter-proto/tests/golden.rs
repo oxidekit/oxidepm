@@ -43,6 +43,22 @@ fn check(name: &str, frame: &Frame, original: &Value) {
         "command.invoke.request" => typed::<InvokeParams>(frame, original),
         "command.invoke.response" => typed::<InvokeResult>(frame, original),
         "event.notification" => typed::<EventParams>(frame, original),
+        "event.log.notification" => {
+            let event: EventParams = frame.decode().expect("event envelope");
+            assert_eq!(
+                (event.family.as_str(), event.kind.as_str()),
+                ("log", "lines")
+            );
+            assert!(event.options.is_none());
+            let batch: LogBatchData =
+                serde_json::from_value(Value::Object(event.data)).expect("log batch data");
+            assert_eq!(event.seq, batch.lines[0].seq);
+            assert!(batch.lines[0].untrusted);
+            assert_eq!(
+                serde_json::to_value(batch).unwrap(),
+                original["params"]["data"]
+            );
+        }
         "cancel.notification" => typed::<CancelParams>(frame, original),
         "host.request.request"
         | "host.request.set_hold.request"
@@ -105,7 +121,7 @@ fn golden_frames_roundtrip() {
         seen += 1;
     }
     assert_eq!(
-        seen, 24,
+        seen, 25,
         "a golden file was added or removed; update the table above"
     );
 }

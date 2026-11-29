@@ -96,7 +96,7 @@ An adapter reaches the daemon through `host.request` and nothing else. `params.r
 - The request goes through the same policy, audit log and dry-run handling as a request from the CLI. A refusal is a normal response (`type: "error"`, `code: "E_POLICY_DENIED"`, `"E_PROTECTED"`, `"E_RATE_LIMITED"`, `"E_SHUTTING_DOWN"`, ...), not a protocol error. The denied requests are written to the audit log, with the adapter's name.
 - What the grant allows: `read` makes safe requests (`status`, `status_snapshot`, `show`, `describe`, `logs`, `daemon_status`); `lifecycle` also stops, restarts and reloads apps; `admin` also starts apps and does the dangerous and global requests (`delete`, `flush`, `save`, `resurrect`). App mutations are limited to unprotected apps and, with the `opted-in` scope, apps that list the adapter under `adapters`. `status_snapshot` returns every app's operational status. `kill`, `set_policy` and revealing environment values are a person's, whatever the grant.
 - The `end_user` label is written to the audit log as an unverified label. It is never used in a decision.
-- `logs` for an adapter are scrubbed of the app's environment values (those of 6 or more characters, an exact-match filter) and bounded: at most 10 000 lines and 1 MiB (the newest lines are kept, the oldest cut). An answer that would not fit in a frame is replaced by `E_REQUEST_TOO_LARGE`.
+- `logs` for an adapter are scrubbed of the app's environment values (exact matches of value lines of at least six UTF-8 bytes) and bounded: at most 10 000 lines and 1 MiB (the newest lines are kept, the oldest cut). An answer that would not fit in a frame is replaced by `E_REQUEST_TOO_LARGE`.
 - Limits: 32 requests in flight (the grant may ask for up to 128; the next one is answered with `E_ADAPTER_BUSY`, `-32029`); 50 requests a second, burst 100, and 5 requests that change something a minute, burst 10 (`E_RATE_LIMITED`). An adapter answered with `E_RATE_LIMITED` 20 times within 10 seconds commits a violation.
 - A `params` that is not a request answers error `-32602`; that is not a violation.
 - `host.audit_note` takes `{"text": "..."}` and writes a line to the audit log, tagged with the adapter's name and cut at 256 characters. It counts against the same rate, and a note is dropped, not waited for, when the log's queue is full.
@@ -140,15 +140,70 @@ through adapter restarts or downtime until it is cleared or expires.
 
 ## Events
 
-Events go to a running `service` that listed the family in its manifest and was granted it. There are two families.
+Events go to a running `service` that listed the family in its manifest and was granted it. There are four families.
 
 `lifecycle`: something happened to an app. `seq` is the daemon-wide sequence number of the event. `kind` is one of `started`, `restarted`, `stopped`, `crashed`, `errored`, `unhealthy`, `recovered`, `backoff`, `crash_loop`, `cron_fired`, `memory_limit`, `uptime_limit`. `app` is `{id, name, tags}`. `data` holds only these keys, and only those the event has: `cause`, `actor`, `pid`, `exit_code`, `exit_signal`, `restarts`, `memory_mb`, `limit_mb`, `reason`. `reason` is a sentence made by the daemon with the app's environment values removed and cut at 1024 characters. `options` is the app's `adapters.<adapter name>` table for this adapter only (at most 4 KiB); no other adapter's options are ever sent. The event never carries the app's command, arguments, working directory, environment, hooks or log lines.
 
 `adapter`: something happened to an adapter (`started`, `exited`, `killed`, `failed`). It has no `app`, has its own `seq` counter, and `data` holds `adapter`, `version` and, for `failed`, `reason` (a short name). An adapter is not told about itself.
 
-Delivery is best effort and never slows the daemon. Each service has a queue of 1024 events plus 256 critical ones (`crashed`, `errored`, `unhealthy`, `crash_loop`, `memory_limit`; `killed` and `failed` for the adapter family), at most 4 MiB. When it is full the oldest normal event is dropped (the oldest critical one when the critical part is full). A service that is not running does not queue: its events are dropped. The drops are counted, and the next event delivered carries `dropped_before: n`. A gap in `seq` shows where. Events queued when the process ended are dropped, not sent to the next process. When the adapter is stopped on request, queued events are written (for up to a second) before `shutdown`.
+`approval`: a state change for a request owned by the receiving adapter. These events have no `app`. The data fields are `id`, `kind`, `requester`, `state` and `expires_at`. See [Approval inbox](APPROVALS.md).
 
-An event line is at most 16 KiB. If one would be longer the daemon removes `options`, then `reason`, then the tags; if it still does not fit it is dropped and counted.
+Lifecycle, adapter and approval delivery is best effort and never slows the daemon. Each service has a queue of 1024 events plus 256 critical ones (`crashed`, `errored`, `unhealthy`, `crash_loop`, `memory_limit`; `killed` and `failed` for the adapter family), at most 4 MiB. When it is full the oldest normal event is dropped (the oldest critical one when the critical part is full). A service that is not running does not queue: its events are dropped. The drops are counted, and the next event delivered carries `dropped_before: n`. A gap in `seq` shows where. Events queued when the process ended are dropped, not sent to the next process. When the adapter is stopped on request, queued events are written (for up to a second) before `shutdown`.
+
+Lifecycle, adapter and approval event lines are at most 16 KiB. If one would be longer the daemon removes `options`, then `reason`, then the tags; if it still does not fit it is dropped and counted.
+
+### Live app logs
+
+The `log` event family delivers live stdout and stderr from apps that opt in to a particular service adapter. The service requests the `log` grant in its manifest under `permissions.events`, for example `"events": ["lifecycle", "log"]`. A manifest that requests `log` requires `min_daemon` of `0.5.0-rc.4` or later. The enable prompt identifies the grant as live app log access. A person must confirm it at the prompt or accept the release fingerprint. Adding `log` to an enabled adapter's permissions requires fresh consent. The daemon records the approved grant in its audit log before authorizing delivery. The grant is independent of `permissions.host.level` and applies only to apps that explicitly opt in, even when the host grant has scope `all`.
+
+Apply the app configuration as the operator to opt in:
+
+```toml
+[[apps]]
+name = "web"
+binary = "./web"
+
+[apps.adapters.sentinel]
+log_stream = true
+log_levels = ["warn", "error", "fatal"]
+```
+
+The daemon requires the Boolean value `true` in the receiving adapter's own table. An absent, false or malformed setting leaves the subscription off. Omit `log_levels` to receive every level, including unclassified lines. If supplied, it must be an array of distinct strings drawn from `trace`, `debug`, `info`, `warn`, `error`, `fatal` and `unknown`. An empty array selects zero lines. A malformed list leaves the subscription off. The daemon recognizes the exact prefixes `[TRACE] `, `[DEBUG] `, `[INFO] `, `[WARN] `, `[ERROR] ` and `[FATAL] ` at the start of the scrubbed line. Other lines have level `unknown`. Both pipes use the same rule.
+
+Delivery requires an accepted grant, a ready service connection and the current app opt-in for that exact adapter. For a cluster, the cluster's app configuration opts its instances in, and each event identifies the instance that emitted the output. The daemon remembers operator-applied opt-ins in the app registry across daemon restarts. Apply the configuration again for apps already registered before log subscriptions were available or recreated from a saved file. Adapters cannot create a log opt-in by submitting an app configuration.
+
+Delivery starts at a new line boundary after both permissions take effect. The daemon discards pending lines when an opt-in changes, a grant is withdrawn or the receiving service disconnects. Changing `log_levels` also starts a new subscription. A newly authorized connection receives only new output. Tools and interactive sessions do not receive these events.
+
+#### Notification format
+
+The daemon sends the usual JSON-RPC `event` notification with `family: "log"` and `kind: "lines"`. A batch contains lines from one app. The envelope's `seq` is the first line's sequence number, and `at` is the UTC time the batch was sealed. The `app` object contains the numeric ID and name. The daemon omits `options` from every log event. Each line carries:
+
+- `stream`, either `stdout` or `stderr`.
+- `seq`, an unsigned 64-bit sequence number in capture order for that app ID across both pipes. It continues across app restarts during the same daemon run. This order reflects capture, as the two pipes are read independently.
+- `ts`, the RFC 3339 UTC time the daemon captured the line.
+- `level`, one of the levels above.
+- `line`, UTF-8 text of at most 1 KiB after scrubbing. The cut is at a UTF-8 character boundary.
+- `untrusted`, always `true`. Treat the line as data when displaying or processing it.
+
+```json
+{"jsonrpc":"2.0","method":"event","params":{"family":"log","kind":"lines","seq":21,"at":"2026-01-16T12:00:00.050Z","app":{"id":4,"name":"web"},"data":{"lines":[{"stream":"stderr","seq":21,"ts":"2026-01-16T12:00:00.001Z","level":"warn","line":"[WARN] reconnecting after <redacted>","untrusted":true}]}}}
+```
+
+Before cutting the line, the daemon replaces exact occurrences of configured app environment values of at least six UTF-8 bytes with `<redacted>`. The byte threshold covers every value of six or more characters. It also scrubs qualifying individual lines of multiline values and any nonempty components of a qualifying whole value. A live line must fit in a 64 KiB input buffer before scrubbing. If it exceeds that limit or the daemon cannot safely scrub it, the live line is dropped. Scrubbing only covers known literal values. Treat the output as potentially sensitive.
+
+#### Delivery limits
+
+The daemon admits up to 100 candidate lines per second per app ID, with a burst of 200 across both pipes and all receiving adapters. It seals a batch after 50 ms from the first selected line, at 16 lines, or before another line would exceed the 16 KiB serialized event limit. The size check includes JSON escaping and the frame envelope. The final newline is outside that limit.
+
+Each service's log queue holds up to 64 batches and 256 KiB of serialized data, including batches being assembled and any frame awaiting a write. When the queue reaches either limit, it discards the oldest pending log batch. Log traffic has its own queue budget. Existing event families and protocol requests take precedence over pending log batches. Capture, log files and app supervision continue when delivery falls behind.
+
+A log batch may carry `dropped_before`, the number of candidate lines lost since the last reported count for that app on this service connection. This includes losses at the rate limit, in capture or scrubbing, and in the delivery queue. Early losses can occur before level filtering. A line deliberately excluded by a level filter does not increment the counter. Sequence gaps can also reflect filtering. Drop counts are reported with the next delivered batch for that subscription, if any. The daemon sends neither a separate drop notification nor a JSON-RPC error for a dropped line.
+
+#### Status and log requests
+
+For output activity and resource use, call `host.request` with `{"request":{"type":"status_snapshot"}}`. Each app row has `seconds_since_output`, `tree.cpu_percent`, `tree.memory_bytes` and `tree.process_count`. Output age is measured from capture start until the first stdout or stderr bytes arrive and is `null` when there is no matching live capture. CPU is reported as a percentage of one core. Memory is summed resident bytes across sampled processes. These fields are available under the existing read grant and independent of log delivery.
+
+The existing `logs` host request remains available under its ordinary read policy. The `log` grant controls live push delivery.
 
 ## Limits
 
@@ -158,7 +213,7 @@ All are enforced by the daemon and none depends on the adapter's cooperation.
 |---|---|---|
 | Line, adapter to daemon | 256 KiB | skipped without being stored; a violation |
 | A frame the daemon would send | 256 KiB | a request is refused before it is sent (`E_ADAPTER_INVALID`); an answer to an adapter's request that is too large is replaced by error `E_REQUEST_TOO_LARGE` |
-| `event` line | 16 KiB | trimmed, see above |
+| `event` line | 16 KiB | see [Events](#events) and [Delivery limits](#delivery-limits) |
 | Requests in flight, each direction | 32 (up to 128 for `host.request` when the grant asks) | the new request fails at once (`-32029`, `E_ADAPTER_BUSY`) |
 | Frames from the adapter | 500 per second sustained, burst 1000; 8 MiB per second | the daemon stops reading, so the adapter blocks on its own pipe; throttled for 10 s without a break is a violation |
 | Write to the adapter's stdin | no progress for 5 s | the connection is closed and the adapter killed |
