@@ -296,7 +296,8 @@ impl Rt {
             let pool = sqlx::SqlitePool::connect(&url)
                 .await
                 .expect("open the database");
-            sqlx::query(sql)
+            // Test-only: `sql` comes from fixed fixture statements in this file.
+            sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
                 .execute(&pool)
                 .await
                 .expect("run the statement");
