@@ -1,0 +1,4 @@
+[output]
+quiet = false
+# Report informational advisories as warnings.
+deny = []

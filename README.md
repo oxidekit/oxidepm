@@ -882,6 +882,8 @@ All data stored in `~/.oxidepm/` (the `OXIDEPM_HOME` environment variable names 
 
 Contributions welcome! Please open an issue or PR.
 
+CI checks dependencies for known security advisories.
+
 Run `cargo test --workspace` to execute the test suite; the daemon tests copy `oxidepmd` and `oxidepm-sandbox` into a private `0700` temporary directory so they pass even when the Cargo target directory is group-writable.
 
 ## License
