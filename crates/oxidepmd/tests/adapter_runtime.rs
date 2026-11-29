@@ -230,9 +230,13 @@ impl Rt {
 
     fn start_hung(&self, name: &str) -> Value {
         // The client should wait for the daemon's call timeout and its cleanup.
+        self.start_with_timeout(name, Duration::from_secs(30))
+    }
+
+    fn start_with_timeout(&self, name: &str, timeout: Duration) -> Value {
         self.daemon().rpc_with_timeout(
             json!({ "type": "start", "spec": self.spec(name, json!({})) }),
-            Duration::from_secs(30),
+            timeout,
         )
     }
 
@@ -284,7 +288,12 @@ impl Rt {
     fn shutdown_daemon(&mut self) {
         let mut old = self.daemon_slot.take().expect("the daemon is up");
         old.signal(common::daemon::Signal::SIGTERM);
-        old.wait_exit();
+        let status = old.wait_exit_for(Duration::from_secs(30));
+        assert!(
+            status.success(),
+            "daemon shutdown failed ({status}): {}",
+            old.stderr()
+        );
     }
 
     fn boot_daemon(&mut self) {
@@ -341,6 +350,14 @@ impl Rt {
             }
         }
         text
+    }
+
+    fn wait_for_stored_plan_audit(&self) {
+        assert!(
+            wait_for(10, || self.audit_text().contains("stored_plan_used")),
+            "the audit log did not record reuse: {}",
+            self.audit_text()
+        );
     }
 
     /// Give the fixture a new script (a tool process that is already running keeps its own).
@@ -409,6 +426,15 @@ fn cmdline_of(pid: u32) -> String {
     std::fs::read(format!("/proc/{pid}/cmdline"))
         .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
         .unwrap_or_default()
+}
+
+fn assert_sleep_command(pid: u32, marker: &str) {
+    let command = format!("sleep {marker}");
+    assert!(
+        wait_for(10, || cmdline_of(pid).trim_end().ends_with(&command)),
+        "process {pid} did not run {command}: {}",
+        cmdline_of(pid)
+    );
 }
 
 #[test]
@@ -908,6 +934,7 @@ fn hang_after_first(work: &Path, m: &str) -> Value {
 /// Runtime calls end after 1.5 s in these tests (the real deadline is 10 s).
 const FAST: (&str, &str) = ("OXIDEPM_TEST_RUNTIME_CALL_MS", "1500");
 const HUNG_CALL: (&str, &str) = ("OXIDEPM_TEST_RUNTIME_CALL_MS", "8000");
+const STORED_PLAN_CALL: (&str, &str) = ("OXIDEPM_TEST_RUNTIME_CALL_MS", "5000");
 
 #[test]
 fn hung_runtime_call_does_not_block_the_actor() {
@@ -1617,28 +1644,40 @@ fn a_stored_built_program_must_match_its_saved_digest() {
         },
         &["sh"],
         &[],
-        &[FAST],
+        &[STORED_PLAN_CALL],
     );
     let name = "pinned-app";
-    assert_eq!(rig.start(name, json!({}))["type"], "started");
-    let pid = rig.pid_of(name).expect("a pid");
-    assert!(wait_for(10, || cmdline_of(pid).contains(&m)));
+    let reply = rig.start_with_timeout(name, Duration::from_secs(60));
+    assert_eq!(reply["type"], "started", "{reply}");
+    assert_sleep_command(rig.pid_of(name).expect("a pid"), &m);
+    rig.shutdown_daemon();
     rig.set_script(hanging());
-    rig.reboot();
+    rig.boot_daemon();
 
     assert!(wait_running(&rig, name), "{}", last_error(&rig, name));
-    let pid = rig.pid_of(name).expect("a pid after reboot");
-    assert!(wait_for(10, || cmdline_of(pid).contains(&m)));
-    let uses = || rig.audit_text().matches("stored_plan_used").count();
-    let before = uses();
-    assert!(before > 0);
-
+    assert_sleep_command(rig.pid_of(name).expect("a pid after reboot"), &m);
+    rig.wait_for_stored_plan_audit();
+    rig.daemon().wait_for_boot();
+    // Count both audit files after shutdown's drain.
     rig.shutdown_daemon();
+    let before = rig.audit_text().matches("stored_plan_used").count();
+    assert!(before > 0, "the audit record survived shutdown");
     let artifact = rig.work.join("app");
     let script = std::fs::read_to_string(&artifact).unwrap();
     std::fs::write(artifact, format!("{script}# changed build\n")).unwrap();
     rig.boot_daemon();
-    assert!(wait_for(30, || rig.status_of(name).as_deref() == Some("errored")));
+    assert!(
+        wait_for(30, || rig.status_of(name).as_deref() == Some("errored")),
+        "the changed program was not rejected: {:?}\n{}",
+        rig.app(name),
+        rig.daemon().stderr()
+    );
+    assert!(
+        wait_for(10, || rig.calls("runtime.prepare").len() == 3),
+        "the adapter was asked on both reboots"
+    );
+    rig.daemon().wait_for_boot();
+    rig.shutdown_daemon();
     assert_eq!(rig.audit_text().matches("stored_plan_used").count(), before);
 }
 
@@ -2015,20 +2054,26 @@ fn reboot_after_the_build_steps_ran_and_the_plan_cannot_be_asked_uses_the_stored
         |work| building_script(work, &m),
         &["sleep", "sh"],
         &[],
-        &[FAST],
+        &[STORED_PLAN_CALL, ("RUST_LOG", "oxidepmd=warn")],
     );
-    assert_eq!(rig.start("bp-app", json!({}))["type"], "started");
+    let reply = rig.start_with_timeout("bp-app", Duration::from_secs(60));
+    assert_eq!(reply["type"], "started", "{reply}");
     assert_eq!(builds(&rig), 1);
     // the plan of the first launch had a build step, so the boot asks the adapter; the adapter
     // answers `runtime.prepare`, the step runs again, and `runtime.plan` hangs
+    rig.shutdown_daemon();
     rig.set_script(plan_hangs_after_building(&rig.work));
-    rig.reboot();
+    rig.boot_daemon();
     assert!(
         wait_running(&rig, "bp-app"),
         "the app runs on the plan stored by the first launch: {}",
         last_error(&rig, "bp-app")
     );
     assert_eq!(builds(&rig), 2, "the build steps of this boot did run");
+    assert!(
+        wait_for(10, || rig.calls("runtime.plan").len() >= 2),
+        "the boot plan request reached the adapter"
+    );
     assert_eq!(
         (
             rig.calls("runtime.prepare").len(),
@@ -2037,24 +2082,10 @@ fn reboot_after_the_build_steps_ran_and_the_plan_cannot_be_asked_uses_the_stored
         (2, 2),
         "the adapter was asked for both"
     );
-    let pid = rig.pid_of("bp-app").expect("a pid");
-    assert!(
-        wait_for(10, || cmdline_of(pid)
-            .trim_end()
-            .ends_with(&format!("sleep {m}"))),
-        "{}",
-        cmdline_of(pid)
-    );
-    assert!(
-        rig.audit_text().contains("stored_plan_used"),
-        "the audit log says so"
-    );
-    assert!(
-        rig.daemon()
-            .stderr()
-            .contains("started from the launch plan it made earlier"),
-        "the warning is logged"
-    );
+    assert_sleep_command(rig.pid_of("bp-app").expect("a pid"), &m);
+    rig.wait_for_stored_plan_audit();
+    rig.daemon()
+        .wait_stderr_line(&["bp-app", "started from the launch plan it made earlier"]);
     rig.stop("bp-app");
 }
 
