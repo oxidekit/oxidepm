@@ -325,7 +325,7 @@ impl Targets {
         for process in &self.processes {
             if let Err(error) = process.signal(signal) {
                 warn!(
-                    "Cannot send {signal} to leftover PID {}: {error}",
+                    "Cannot send {signal} to surviving PID {}: {error}",
                     process.pid
                 );
             }
