@@ -129,7 +129,8 @@ Dry-run tool execution drops admission along with other host write access.
 
 Use one registered app name or ID. Use the parent for a cluster. An adapter can set
 a hold on an app without an active hold and can replace or clear a hold it set.
-Use an RFC 3339 expiry within 24 hours. The daemon normalizes it to UTC.
+Use an RFC 3339 expiry within the next 24 hours in place of the example timestamp.
+The daemon normalizes it to UTC.
 The reason must be one nonempty line of up to 256 UTF-8 bytes without control characters.
 All status readers can see the reason. `gate_crash_restarts` defaults to true.
 
