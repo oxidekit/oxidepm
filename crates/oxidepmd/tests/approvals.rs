@@ -23,6 +23,20 @@ fn agent(daemon: &DaemonProc, claim: Option<&str>, request: Value) -> Value {
     daemon.rpc_on(&daemon.agent_socket(), "approval", claim, request)["response"].clone()
 }
 
+fn claim(id: &Value, subject: &str) -> Value {
+    json!({"type":"approval.consume","id":id,"kind":"repo.publish","subject":subject})
+}
+
+fn spawn_with_noninteractive_decisions(home: &std::path::Path) -> DaemonProc {
+    std::fs::create_dir_all(home).unwrap();
+    std::fs::write(
+        home.join("daemon.toml"),
+        "approval_allow_noninteractive = true\n",
+    )
+    .unwrap();
+    DaemonProc::spawn(home)
+}
+
 /// Send a decision from a fresh session, varying stdin and the controlling terminal independently.
 fn decide_from_session(
     daemon: &DaemonProc,
@@ -104,14 +118,7 @@ fn decisions_require_terminal_stdin_and_a_controlling_terminal() {
 #[test]
 fn noninteractive_decisions_require_an_explicit_daemon_setting() {
     let tmp = TempDir::new().unwrap();
-    let home = tmp.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    std::fs::write(
-        home.join("daemon.toml"),
-        "approval_allow_noninteractive = true\n",
-    )
-    .unwrap();
-    let daemon = DaemonProc::spawn(&home);
+    let daemon = spawn_with_noninteractive_decisions(&tmp.path().join("home"));
     let row = daemon.rpc(request("release-notes"));
     let id = &row["approval"]["id"];
     assert_eq!(
@@ -198,6 +205,98 @@ fn creation_rate_is_shared_by_agent_socket_labels() {
     assert_eq!(
         agent(&daemon, Some("ai:other"), request("release-notes"))["code"],
         "E_RATE_LIMITED"
+    );
+}
+
+#[test]
+fn malformed_approval_frames_leave_the_inbox_unchanged() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = spawn_with_noninteractive_decisions(&tmp.path().join("home"));
+    let row = daemon.rpc(request("release-notes"))["approval"].clone();
+    let id = &row["id"];
+    let mut oversized = request("notes");
+    oversized["purpose"] = json!("文".repeat(513));
+    let mut multi_use = request("notes");
+    multi_use["uses"] = json!(2);
+    let mut wrong_kind = claim(id, "release-notes");
+    wrong_kind["kind"] = json!("repo/PUBLISH");
+
+    for (body, code) in [
+        (oversized, "E_BAD_REQUEST"),
+        (multi_use, "E_BAD_REQUEST"),
+        (wrong_kind, "E_BAD_REQUEST"),
+        (request(" \u{202e}*\u{2069} "), "E_INVALID_SPEC"),
+        (
+            json!({"type":"approval.list","offset":u64::MAX}),
+            "E_BAD_REQUEST",
+        ),
+        (json!({"type":"approval.show","id":57}), "E_BAD_REQUEST"),
+        (
+            json!({"type":"approval.show","id":"apr_🦀"}),
+            "E_APPROVAL_NOT_FOUND",
+        ),
+        (
+            json!({"type":"approval.cancel","id":"x".repeat(2048)}),
+            "E_APPROVAL_NOT_FOUND",
+        ),
+        (
+            json!({"type":"approval.decide","id":id,"decision":"later"}),
+            "E_BAD_REQUEST",
+        ),
+        (
+            json!({"type":"approval.decide","id":id,"decision":"approve",
+            "decision_note":"é".repeat(257)}),
+            "E_INVALID_SPEC",
+        ),
+    ] {
+        let reply =
+            daemon.rpc_envelope(json!({"protocol":2,"request_id":"invalid","request":body}));
+        assert_eq!(reply["response"]["code"], code, "{reply}");
+    }
+    assert_eq!(
+        daemon.rpc(json!({"type":"approval.list"}))["approvals"],
+        json!([row])
+    );
+}
+
+#[test]
+fn approval_claims_are_bound_and_single_use_over_the_socket() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = spawn_with_noninteractive_decisions(&tmp.path().join("home"));
+    let owner = Some("ai:publisher");
+    let other = Some("ai:other");
+    let mut create = request("release-notes");
+    let digest = "a".repeat(64);
+    create["subject_sha256"] = json!(digest);
+    let pending = agent(&daemon, owner, create);
+    let id = &pending["approval"]["id"];
+    let approved = daemon.rpc(decide(id));
+    assert_eq!(approved["approval"]["state"], "approved", "{approved}");
+    assert_eq!(daemon.rpc(decide(id))["code"], "E_APPROVAL_CONFLICT");
+
+    let mut matching = claim(id, "release-notes");
+    matching["subject_sha256"] = json!(digest);
+    assert_eq!(
+        agent(&daemon, other, matching.clone())["code"],
+        "E_APPROVAL_NOT_FOUND"
+    );
+
+    for (field, different) in [
+        ("kind", json!("repo.preview")),
+        ("subject", json!("other-notes")),
+        ("subject_sha256", json!("b".repeat(64))),
+        ("subject_sha256", Value::Null),
+    ] {
+        let mut mismatch = matching.clone();
+        mismatch[field] = different;
+        let reply = agent(&daemon, owner, mismatch);
+        assert_eq!(reply["code"], "E_APPROVAL_CONFLICT", "{field}: {reply}");
+    }
+    let reply = agent(&daemon, owner, matching.clone());
+    assert_eq!(reply["approval"]["state"], "consumed", "{reply}");
+    assert_eq!(
+        agent(&daemon, owner, matching)["code"],
+        "E_APPROVAL_CONFLICT"
     );
 }
 

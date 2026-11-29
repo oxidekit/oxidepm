@@ -80,6 +80,7 @@ fn digest<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
 mod tests {
     use serde_json::{json, Value};
 
+    use super::{PURPOSE_MAX_CHARS, SUBJECT_MAX_CHARS};
     use crate::server::{classify_line, Incoming};
     use crate::Request;
 
@@ -133,6 +134,88 @@ mod tests {
                 changed[n] = b'~';
                 let changed = String::from_utf8(changed).unwrap();
                 let _ = classify_line(&changed);
+            }
+        }
+    }
+
+    #[test]
+    fn approval_frames_decode_with_seeded_unicode_and_field_mutations() {
+        let fields = [
+            (create(), "subject"),
+            (create(), "purpose"),
+            (create(), "kind"),
+            (create(), "subject_sha256"),
+            (create(), "ttl_secs"),
+            (json!({"type":"approval.list"}), "offset"),
+            (json!({"type":"approval.list"}), "state"),
+            (json!({"type":"approval.show"}), "id"),
+            (json!({"type":"approval.decide","decision":"approve"}), "id"),
+            (json!({"type":"approval.decide","id":"some-id"}), "decision"),
+            (
+                json!({"type":"approval.decide","id":"some-id","decision":"deny"}),
+                "decision_note",
+            ),
+            (json!({"type":"approval.cancel"}), "id"),
+            (
+                json!({"type":"approval.consume","id":"some-id","kind":"repo.publish","subject":"notes"}),
+                "kind",
+            ),
+        ];
+        let alphabet = [
+            'a', '9', '.', '_', '*', 'é', '文', '\0', '\u{9d}', '\u{202e}', '\u{2069}',
+        ];
+        let mut seed = 0x7b02_98aa_u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize
+        };
+        for (base, field) in fields {
+            for len in [
+                0, 1, 31, 32, 33, 63, 64, 65, 255, 256, 257, 511, 512, 513, 2048,
+            ] {
+                let input: String = (0..len)
+                    .map(|_| alphabet[next() % alphabet.len()])
+                    .collect();
+                for value in [
+                    json!(input),
+                    json!(next()),
+                    json!([input, "*"]),
+                    Value::Null,
+                ] {
+                    let expected = match (field, &value) {
+                        ("subject" | "purpose", Value::String(_)) => {
+                            len <= if field == "subject" {
+                                SUBJECT_MAX_CHARS
+                            } else {
+                                PURPOSE_MAX_CHARS
+                            }
+                        }
+                        ("id" | "decision_note", Value::String(_)) => true,
+                        ("kind", Value::String(s)) => {
+                            (1..=32).contains(&len) && s.bytes().all(|b| b"a9._".contains(&b))
+                        }
+                        ("subject_sha256", Value::String(s)) => {
+                            len == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                        }
+                        ("offset", Value::Number(n)) => n.as_u64().unwrap() <= u32::MAX.into(),
+                        ("ttl_secs", Value::Number(_)) => true,
+                        (
+                            "subject_sha256" | "ttl_secs" | "state" | "decision_note",
+                            Value::Null,
+                        ) => true,
+                        _ => false,
+                    };
+                    let mut request = base.clone();
+                    request[field] = value;
+                    let frame = json!({"protocol":2,"request_id":"test","request":request});
+                    assert_eq!(
+                        matches!(classify_line(&frame.to_string()), Incoming::Request(_)),
+                        expected,
+                        "{field} at length {len}"
+                    );
+                }
             }
         }
     }
