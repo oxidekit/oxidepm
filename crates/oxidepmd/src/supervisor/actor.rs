@@ -137,6 +137,7 @@ pub enum Initial {
 /// What it takes to create an actor.
 pub struct ActorInit {
     pub spec: Arc<AppSpec>,
+    pub log_subscriptions: oxidepm_db::AppLogSubscriptions,
     pub desired: Desired,
     pub parent_id: Option<AppId>,
     /// The row was inserted by the start that is about to be sent (stopped); a failed first
@@ -268,6 +269,7 @@ enum Flow {
 pub struct ProcessActor {
     id: AppId,
     spec: Arc<AppSpec>,
+    log_subscriptions: Arc<oxidepm_db::AppLogSubscriptions>,
     state: State,
     desired: Desired,
     parent_id: Option<AppId>,
@@ -330,13 +332,19 @@ pub struct ProcessActor {
 pub fn spawn_process_actor(ctx: &Arc<ActorCtx>, init: ActorInit) -> ProcessHandle {
     let ActorInit {
         spec,
+        log_subscriptions,
         desired,
         parent_id,
         created_pending,
         initial,
     } = init;
     let id = spec.id;
-    let snapshot = Snapshot::new(Arc::clone(&spec), desired, parent_id);
+    let mut snapshot = Snapshot::new(Arc::clone(&spec), desired, parent_id);
+    if parent_id.is_none() {
+        snapshot.log_subscriptions =
+            Arc::new(super::log_subscriptions::matching(&spec, log_subscriptions));
+    }
+    let log_subscriptions = Arc::clone(&snapshot.log_subscriptions);
     let (mut handle, parts) = ProcessHandle::channel(id, HandleKind::Process, snapshot);
     let HandleParts {
         rx,
@@ -351,6 +359,7 @@ pub fn spawn_process_actor(ctx: &Arc<ActorCtx>, init: ActorInit) -> ProcessHandl
     let mut actor = ProcessActor {
         id,
         spec,
+        log_subscriptions,
         state: State::Stopped,
         desired,
         parent_id,
@@ -430,6 +439,7 @@ fn respawn_after_panic(ctx: &Arc<ActorCtx>, dead: &ProcessHandle) {
     let snap = dead.snapshot();
     let init = ActorInit {
         spec: Arc::clone(&snap.spec),
+        log_subscriptions: (*snap.log_subscriptions).clone(),
         desired: snap.desired,
         parent_id: snap.parent_id,
         created_pending: false,
@@ -588,6 +598,7 @@ impl ProcessActor {
     fn publish(&mut self) {
         let snapshot = Snapshot {
             spec: Arc::clone(&self.spec),
+            log_subscriptions: Arc::clone(&self.log_subscriptions),
             state: self.run_state(),
             desired: self.desired,
             parent_id: self.parent_id,
@@ -773,16 +784,28 @@ impl ProcessActor {
         if !created {
             // a start does not change when the app was created
             spec.created_at = self.spec.created_at;
-            if let Err(e) = self.ctx.store.update_spec(self.id, &spec).await {
+        }
+        let approved = if self.parent_id.is_none() {
+            super::log_subscriptions::for_start(&spec, origin, &ctx, &self.log_subscriptions)
+        } else {
+            oxidepm_db::AppLogSubscriptions::new()
+        };
+        if !created || !approved.is_empty() {
+            if let Err(e) = self
+                .ctx
+                .store
+                .apply_start(self.id, &spec, &approved, created)
+                .await
+            {
+                self.discard_pending_start().await;
                 let _ = reply.send(Err(e));
                 return;
             }
-            if let Err(e) = self.ctx.store.set_desired(self.id, Desired::Running).await {
-                let _ = reply.send(Err(e));
-                return;
-            }
+        }
+        if !created {
             self.desired = Desired::Running;
         }
+        self.log_subscriptions = Arc::new(approved);
         self.spec = Arc::new(spec);
         self.created_pending = created;
         self.reset_for_operator_launch();

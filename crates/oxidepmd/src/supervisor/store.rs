@@ -1,7 +1,7 @@
 //! The actors' handle to the database: the single owner of `desired_state` and of the order
 //! in which intent is persisted (4.3).
 //!
-//! - `Start`: `update_spec` and `set_desired(running)` before the pipeline starts (a new row is
+//! - `Start`: the spec, approvals and desired state commit before the pipeline starts (a new row is
 //!   inserted `stopped` and flipped on the first successful launch);
 //! - `Stop`: `set_desired(stopped)` before the child is terminated;
 //! - `Delete`: the row goes first, and the actor exits only if that worked.
@@ -9,7 +9,7 @@
 use super::handle::AppId;
 use super::holds::Holds;
 use oxidepm_core::{AppSpec, Desired, Result};
-use oxidepm_db::{AppHold, AppRecord, Database, NewHold};
+use oxidepm_db::{AppHold, AppLogSubscriptions, AppRecord, Database, NewHold};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -47,8 +47,22 @@ impl AppStore {
             .await
     }
 
-    pub async fn update_spec(&self, id: AppId, spec: &AppSpec) -> Result<()> {
-        self.db.apps().update_spec(id, spec).await
+    pub async fn apply_start(
+        &self,
+        id: AppId,
+        spec: &AppSpec,
+        log_subscriptions: &AppLogSubscriptions,
+        created: bool,
+    ) -> Result<()> {
+        self.db
+            .apps()
+            .apply_start(
+                id,
+                spec,
+                log_subscriptions,
+                (!created).then_some(Desired::Running),
+            )
+            .await
     }
 
     /// Set the policy markers of `ids` in one transaction (`None` leaves a marker as it is).

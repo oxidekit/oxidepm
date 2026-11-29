@@ -4,6 +4,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_core::{AppSpec, Desired, Error, Result};
 use sqlx::sqlite::{SqlitePool, SqliteRow};
 use sqlx::{AssertSqlSafe, Row};
+use std::collections::BTreeMap;
+
+/// The approved level mask for each service, separate from the spec the client supplied.
+pub type AppLogSubscriptions = BTreeMap<String, u8>;
 
 /// One stored app.
 ///
@@ -18,6 +22,7 @@ pub enum AppRecord {
         spec: AppSpec,
         parent_id: Option<u32>,
         desired: Desired,
+        log_subscriptions: AppLogSubscriptions,
     },
     Broken {
         id: u32,
@@ -49,7 +54,7 @@ impl AppRecord {
 
 // Query formatting uses this fixed column list. Row values are bound separately.
 const COLUMNS: &str =
-    "id, name, mode, parent_id, desired_state, spec_json, created_at, protected, ai_control";
+    "id, name, mode, parent_id, desired_state, spec_json, created_at, protected, ai_control, log_subscriptions";
 
 /// Repository for app operations
 pub struct AppsRepository {
@@ -131,12 +136,27 @@ impl AppsRepository {
 
     /// Replace the stored spec. `created_at`, the parent and the desired state are kept.
     pub async fn update_spec(&self, id: u32, spec: &AppSpec) -> Result<()> {
+        self.apply_start(id, spec, &AppLogSubscriptions::new(), None)
+            .await
+    }
+
+    /// Commit a configuration and its operator-approved log subscriptions together.
+    pub async fn apply_start(
+        &self,
+        id: u32,
+        spec: &AppSpec,
+        log_subscriptions: &AppLogSubscriptions,
+        desired: Option<Desired>,
+    ) -> Result<()> {
         let result = sqlx::query(
-            "UPDATE apps SET name = ?, mode = ?, spec_json = ?, updated_at = ? WHERE id = ?",
+            "UPDATE apps SET name = ?, mode = ?, spec_json = ?, log_subscriptions = ?, \
+             desired_state = COALESCE(?, desired_state), updated_at = ? WHERE id = ?",
         )
         .bind(&spec.name)
         .bind(spec.mode.as_str())
         .bind(spec_json(spec)?)
+        .bind(serde_json::to_string(log_subscriptions)?)
+        .bind(desired.map(|state| state.as_str()))
         .bind(rfc3339(Utc::now()))
         .bind(id as i64)
         .execute(&self.pool)
@@ -315,6 +335,10 @@ fn read_row(row: &SqliteRow) -> Result<AppRecord> {
             spec,
             parent_id,
             desired,
+            log_subscriptions: required_column::<String>(row, "log_subscriptions")
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
         }),
         Err(error) => Ok(AppRecord::Broken {
             id,

@@ -88,7 +88,7 @@ async fn wal_and_busy_timeout_pragmas_set() {
     assert_eq!(pragma_text(&db, "PRAGMA busy_timeout").await, "5000");
     assert_eq!(pragma_text(&db, "PRAGMA foreign_keys").await, "1");
     assert_eq!(pragma_text(&db, "PRAGMA synchronous").await, "1", "NORMAL");
-    assert_eq!(pragma_text(&db, "PRAGMA user_version").await, "4");
+    assert_eq!(pragma_text(&db, "PRAGMA user_version").await, "5");
     db.close().await;
 }
 
@@ -468,6 +468,7 @@ async fn update_spec_and_set_desired_keep_created_at_and_report_missing_rows() {
             spec,
             desired,
             parent_id,
+            ..
         } => {
             assert_eq!(spec.command, "other");
             assert_eq!(spec.tags, vec!["t"]);
@@ -515,7 +516,7 @@ async fn migration2_adds_marker_columns_and_keeps_rows() {
     db.close().await;
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 4);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 5);
     assert!(
         backup_path(&path, 2).exists(),
         "the v1 file is copied before it is migrated"
@@ -556,12 +557,13 @@ async fn migrates_state_file_written_by_older_sqlite() {
     std::fs::write(&path, include_bytes!("fixtures/state-v1.db")).unwrap();
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 4);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 5);
     let app = db.apps().record_by_name("web").await.unwrap().unwrap();
     let AppRecord::Ok {
         spec,
         desired,
         parent_id,
+        log_subscriptions,
     } = app
     else {
         panic!("the stored app could not be read: {app:?}");
@@ -572,6 +574,7 @@ async fn migrates_state_file_written_by_older_sqlite() {
     assert_eq!(spec.cwd, Path::new("/srv/web"));
     assert_eq!(desired, Desired::Stopped);
     assert_eq!(parent_id, None);
+    assert!(log_subscriptions.is_empty());
     assert!(!spec.protected && !spec.ai_control);
     db.close().await;
 
@@ -591,17 +594,17 @@ async fn opens_and_migrates_released_state_file() {
     std::fs::write(&path, include_bytes!("fixtures/state-v2.db")).unwrap();
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 4);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 5);
     assert_eq!(names(&db).await, ["web"]);
     db.close().await;
 
     let mut migrations = oxidepm_db::schema::MIGRATIONS.to_vec();
     migrations.push(Migration {
-        version: 5,
+        version: 6,
         up: "ALTER TABLE apps ADD COLUMN extra TEXT NOT NULL DEFAULT 'preserved';",
     });
     let db = Database::open(&path, &migrations).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 5);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 6);
     assert_eq!(names(&db).await, ["web"]);
     let row = sqlx::query("SELECT protected, extra FROM apps WHERE name = 'web'")
         .fetch_one(db.pool())
@@ -611,8 +614,8 @@ async fn opens_and_migrates_released_state_file() {
     assert_eq!(row.get::<String, _>("extra"), "preserved");
     db.close().await;
 
-    let backup = Database::new(&backup_path(&path, 5)).await.unwrap();
-    assert_eq!(user_version(backup.pool()).await.unwrap(), 4);
+    let backup = Database::new(&backup_path(&path, 6)).await.unwrap();
+    assert_eq!(user_version(backup.pool()).await.unwrap(), 5);
     assert_eq!(names(&backup).await, ["web"]);
     backup.close().await;
 }
@@ -814,7 +817,7 @@ async fn approvals_migration_preserves_existing_apps_and_holds() {
             .fetch_one(db.pool())
             .await
             .unwrap(),
-        4
+        5
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM approvals")

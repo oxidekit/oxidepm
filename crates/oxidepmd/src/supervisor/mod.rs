@@ -13,6 +13,7 @@ mod handle;
 mod health_task;
 mod holds;
 mod hooks;
+pub(crate) mod log_subscriptions;
 pub(crate) use holds::HoldChange;
 mod persist;
 mod pids;
@@ -52,7 +53,7 @@ use nix::sys::signal::Signal;
 use oxidepm_core::graph::{topo_layers, Node};
 use oxidepm_core::redact::{env_value_lines, scrub_ranges, REDACTED};
 use oxidepm_core::{AppInfo, AppSpec, AppStatus, Desired, Error, Paths, Result, Runtime, Selector};
-use oxidepm_db::{AppRecord, Database};
+use oxidepm_db::{AppLogSubscriptions, AppRecord, Database};
 use oxidepm_logs::LogReader;
 use oxidepm_runtime::kill_group;
 #[cfg(feature = "test-hooks")]
@@ -427,7 +428,7 @@ impl Supervisor {
 
         // Everything that is not a cluster parent first (instances included), so that a group
         // finds its children registered.
-        let mut groups: Vec<(AppSpec, Desired)> = Vec::new();
+        let mut groups: Vec<(AppSpec, Desired, AppLogSubscriptions)> = Vec::new();
         for record in records {
             if self.registry.get(record.id()).is_some() {
                 continue;
@@ -437,19 +438,22 @@ impl Supervisor {
                     spec,
                     parent_id: None,
                     desired,
+                    log_subscriptions,
                 } if spec.instances > 1 && spec.instance_id.is_none() => {
-                    groups.push((spec, desired))
+                    groups.push((spec, desired, log_subscriptions))
                 }
                 AppRecord::Ok {
                     spec,
                     parent_id,
                     desired,
+                    log_subscriptions,
                 } => {
                     let name = spec.name.clone();
                     let handle = spawn_process_actor(
                         &self.ctx,
                         ActorInit {
                             spec: Arc::new(spec),
+                            log_subscriptions,
                             desired,
                             parent_id,
                             created_pending: false,
@@ -481,6 +485,7 @@ impl Supervisor {
                         &self.ctx,
                         ActorInit {
                             spec: Arc::new(placeholder_spec(id, &name, &mode, protected)),
+                            log_subscriptions: AppLogSubscriptions::new(),
                             desired,
                             parent_id,
                             created_pending: false,
@@ -494,7 +499,7 @@ impl Supervisor {
             }
         }
 
-        for (spec, desired) in groups {
+        for (spec, desired, log_subscriptions) in groups {
             let name = spec.name.clone();
             let mut children: Vec<(Option<u32>, AppId)> = self
                 .registry
@@ -508,6 +513,7 @@ impl Supervisor {
                 &self.ctx,
                 GroupInit {
                     spec: Arc::new(spec),
+                    log_subscriptions,
                     desired,
                     children: children.into_iter().map(|(_, id)| id).collect(),
                 },
@@ -825,6 +831,7 @@ impl Supervisor {
                 spec: row,
                 parent_id,
                 desired,
+                log_subscriptions,
             }) => {
                 spec.id = row.id;
                 keep_stored_markers(&mut spec, row.protected, row.ai_control);
@@ -837,7 +844,12 @@ impl Supervisor {
                         )));
                     }
                     return self
-                        .register_cluster(spec, Some((row.id, desired)), guard, Desired::Stopped)
+                        .register_cluster(
+                            spec,
+                            Some((row, desired, log_subscriptions)),
+                            guard,
+                            Desired::Stopped,
+                        )
                         .await;
                 }
                 if row.instances > 1 {
@@ -850,6 +862,7 @@ impl Supervisor {
                     &self.ctx,
                     ActorInit {
                         spec: Arc::new(row),
+                        log_subscriptions,
                         desired,
                         parent_id,
                         created_pending: false,
@@ -873,6 +886,7 @@ impl Supervisor {
                     &self.ctx,
                     ActorInit {
                         spec: Arc::new(spec.clone()),
+                        log_subscriptions: AppLogSubscriptions::new(),
                         desired: Desired::Stopped,
                         parent_id: None,
                         created_pending: true,
@@ -936,7 +950,7 @@ impl Supervisor {
     async fn register_cluster(
         &self,
         mut spec: AppSpec,
-        existing: Option<(AppId, Desired)>,
+        existing: Option<(AppSpec, Desired, AppLogSubscriptions)>,
         guard: NameGuard,
         new_desired: Desired,
     ) -> Result<Registered> {
@@ -949,13 +963,13 @@ impl Supervisor {
             .map(|index| spec.for_instance(index, instance_port(&spec, index)))
             .collect();
 
-        let (parent_id, children, created, desired) = match existing {
-            Some((parent_id, desired)) => {
+        let (group_spec, log_subscriptions, children, created, desired) = match existing {
+            Some((stored, desired, log_subscriptions)) => {
                 let mut children = Vec::with_capacity(child_specs.len());
                 for child_spec in child_specs {
-                    children.push(self.cluster_child(parent_id, child_spec).await?);
+                    children.push(self.cluster_child(stored.id, child_spec).await?);
                 }
-                (parent_id, children, false, desired)
+                (stored, log_subscriptions, children, false, desired)
             }
             None => {
                 // all N + 1 names free, before anything is written
@@ -977,6 +991,7 @@ impl Supervisor {
                         &self.ctx,
                         ActorInit {
                             spec: Arc::new(child_spec),
+                            log_subscriptions: AppLogSubscriptions::new(),
                             desired: Desired::Stopped,
                             parent_id: Some(parent_id),
                             created_pending: new_desired == Desired::Stopped,
@@ -989,15 +1004,24 @@ impl Supervisor {
                     }
                     children.push(id);
                 }
-                (parent_id, children, true, new_desired)
+                spec.id = parent_id;
+                (
+                    spec.clone(),
+                    AppLogSubscriptions::new(),
+                    children,
+                    true,
+                    new_desired,
+                )
             }
         };
+        let parent_id = group_spec.id;
         spec.id = parent_id;
 
         let group = spawn_group_actor(
             &self.ctx,
             GroupInit {
-                spec: Arc::new(spec.clone()),
+                spec: Arc::new(group_spec),
+                log_subscriptions,
                 desired,
                 children,
             },
@@ -1032,6 +1056,7 @@ impl Supervisor {
                 spec,
                 desired,
                 parent_id: parent,
+                ..
             }) if parent == Some(parent_id) => (spec, desired, false),
             Some(AppRecord::Ok { .. }) => return Err(Error::AppAlreadyExists(name)),
             Some(AppRecord::Broken { name, error, .. }) => {
@@ -1054,6 +1079,7 @@ impl Supervisor {
             &self.ctx,
             ActorInit {
                 spec: Arc::new(spec),
+                log_subscriptions: AppLogSubscriptions::new(),
                 desired,
                 parent_id: Some(parent_id),
                 created_pending: created,
@@ -1547,6 +1573,7 @@ impl Supervisor {
             &self.ctx,
             ActorInit {
                 spec: Arc::new(spec),
+                log_subscriptions: AppLogSubscriptions::new(),
                 desired: Desired::Running,
                 parent_id: None,
                 created_pending: false,
@@ -1582,6 +1609,7 @@ impl Supervisor {
                     spec,
                     parent_id: None,
                     desired: Desired::Running,
+                    ..
                 } => specs.push(spec),
                 AppRecord::Broken {
                     id,

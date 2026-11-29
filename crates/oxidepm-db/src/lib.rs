@@ -19,7 +19,7 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 pub use adapters::{AdapterRepository, AdapterRow, PlanRow};
-pub use apps::{AppRecord, AppsRepository};
+pub use apps::{AppLogSubscriptions, AppRecord, AppsRepository};
 pub use holds::{AppHold, HoldsRepository, NewHold};
 pub use migrate::{Migration, Migrator};
 pub use oxidepm_core::Desired;

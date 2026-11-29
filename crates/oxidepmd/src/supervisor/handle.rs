@@ -231,6 +231,7 @@ pub enum Command {
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub spec: Arc<AppSpec>,
+    pub(super) log_subscriptions: Arc<oxidepm_db::AppLogSubscriptions>,
     /// Status and the data fields that go with it. `uptime_secs`, `cpu_percent` and
     /// `memory_bytes` are filled in when it is read ([`ProcessHandle::run_state`]).
     pub state: RunState,
@@ -250,6 +251,7 @@ impl Snapshot {
         let state = RunState::new(spec.id);
         Self {
             spec,
+            log_subscriptions: Arc::default(),
             state,
             desired,
             parent_id,

@@ -539,6 +539,7 @@ impl Supervisor {
                     spec,
                     parent_id: None,
                     desired: Desired::Running,
+                    ..
                 } => names.push(spec.name),
                 AppRecord::Broken {
                     id,

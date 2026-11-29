@@ -29,6 +29,7 @@ use tracing::{info, warn};
 /// What a group is made of.
 pub struct GroupInit {
     pub spec: Arc<AppSpec>,
+    pub log_subscriptions: oxidepm_db::AppLogSubscriptions,
     pub desired: Desired,
     pub children: Vec<AppId>,
 }
@@ -88,6 +89,7 @@ pub fn derive_status(children: &[AppStatus]) -> AppStatus {
 pub struct GroupActor {
     id: AppId,
     spec: Arc<AppSpec>,
+    log_subscriptions: Arc<oxidepm_db::AppLogSubscriptions>,
     desired: Desired,
     children: Vec<AppId>,
     rx: mpsc::Receiver<Command>,
@@ -105,12 +107,16 @@ pub struct GroupActor {
 pub fn spawn_group_actor(ctx: &Arc<ActorCtx>, init: GroupInit) -> ProcessHandle {
     let GroupInit {
         spec,
+        log_subscriptions,
         desired,
         children,
     } = init;
     let id = spec.id;
     let mut initial = Snapshot::new(Arc::clone(&spec), desired, None);
     initial.children = children.clone();
+    initial.log_subscriptions =
+        Arc::new(super::log_subscriptions::matching(&spec, log_subscriptions));
+    let log_subscriptions = Arc::clone(&initial.log_subscriptions);
     let (mut handle, parts) = ProcessHandle::channel(id, HandleKind::Group, initial);
     let HandleParts {
         rx,
@@ -160,6 +166,7 @@ pub fn spawn_group_actor(ctx: &Arc<ActorCtx>, init: GroupInit) -> ProcessHandle 
     let mut actor = GroupActor {
         id,
         spec,
+        log_subscriptions,
         desired,
         children,
         rx,
@@ -262,6 +269,7 @@ impl GroupActor {
         let (state, _) = self.derived();
         let snapshot = Snapshot {
             spec: Arc::clone(&self.spec),
+            log_subscriptions: Arc::clone(&self.log_subscriptions),
             hold_parked: state.status == AppStatus::Waiting,
             wait_reason: None,
             state,
@@ -380,15 +388,24 @@ impl GroupActor {
         spec.id = self.id;
         if !created {
             spec.created_at = self.spec.created_at;
-            if let Err(e) = self.ctx.store.update_spec(self.id, &spec).await {
-                return (Err(e), false);
+        }
+        let approved =
+            super::log_subscriptions::for_start(&spec, origin, &ctx, &self.log_subscriptions);
+        if !created || !approved.is_empty() {
+            if let Err(e) = self
+                .ctx
+                .store
+                .apply_start(self.id, &spec, &approved, created)
+                .await
+            {
+                let exit = created && self.rollback(&ctx).await;
+                return (Err(e), exit);
             }
-            // a new cluster's row is `stopped` until every instance has launched
-            if let Err(e) = self.ctx.store.set_desired(self.id, Desired::Running).await {
-                return (Err(e), false);
-            }
+        }
+        if !created {
             self.desired = Desired::Running;
         }
+        self.log_subscriptions = Arc::new(approved);
         let spec = Arc::new(spec);
         self.spec = Arc::clone(&spec);
 

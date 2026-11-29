@@ -1375,6 +1375,32 @@ async fn as_actor<F: std::future::Future>(wire: &str, f: F) -> F::Output {
     CURRENT_ACTOR.scope(Arc::from(wire), f).await
 }
 
+#[tokio::test]
+async fn operator_log_opt_in_is_saved_with_the_app_configuration() {
+    let fx = fixture().await;
+    let (mut spec, _) = fx.sleeper("subscriber");
+    spec.adapters.insert(
+        "observer".into(),
+        serde_json::json!({"log_stream": true, "log_levels": ["warn"]}),
+    );
+    let id = as_actor("human:cli", fx.sup.start(spec.clone()))
+        .await
+        .unwrap();
+    let db = Database::new(&fx.paths.db()).await.unwrap();
+    let read = || async {
+        sqlx::query_scalar::<_, String>("SELECT log_subscriptions FROM apps WHERE id = ?")
+            .bind(id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+    };
+    assert_ne!(read().await, "{}");
+    assert!(fx.sup.stop(id).await.unwrap());
+    spec.adapters.clear();
+    assert_eq!(as_actor("human:cli", fx.sup.start(spec)).await.unwrap(), id);
+    assert_eq!(read().await, "{}");
+}
+
 /// A stop made under the actor `ai:test` yields a `Stopped` event whose actor is `ai:test`; a
 /// start under `human:cli` yields a `Started` event with that actor; a call with no actor in
 /// scope (a test calling the supervisor directly) yields none.

@@ -700,6 +700,14 @@ impl RequestHandler {
                 spec.name
             )));
         }
+        if specs
+            .iter()
+            .any(|spec| !crate::supervisor::log_subscriptions::configured(spec).is_empty())
+        {
+            return Err(Error::PolicyDenied(
+                "only an operator can opt an app in to live log delivery".into(),
+            ));
+        }
         Ok((auth, Vec::new()))
     }
 
