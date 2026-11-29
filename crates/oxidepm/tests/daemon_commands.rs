@@ -675,3 +675,80 @@ fn policy_set_needs_a_marker_and_reports_a_refusal() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn status_reports_hold_and_dependency_fields_additively() {
+    let home = TestHome::new();
+    let mut prior: Value = serde_json::from_str(include_str!("status-json.json")).unwrap();
+    let rows = prior["apps"].as_array_mut().unwrap();
+    for row in rows.iter_mut() {
+        let fields = row.as_object_mut().unwrap();
+        fields.remove("hold_until");
+        fields.remove("wait_reason");
+    }
+    let mut apps: Vec<oxidepm_ipc::protocol::AppStatusSnapshot> =
+        serde_json::from_value(prior["apps"].clone()).unwrap();
+    assert!(apps
+        .iter()
+        .all(|row| row.hold_until.is_none() && row.wait_reason.is_none()));
+    apps[0].hold_reason = Some("Maintenance".into());
+    apps[0].hold_until = Some("2030-01-01T12:00:00Z".parse().unwrap());
+    apps[1].wait_reason = Some("Waiting for dependency 'web'".into());
+    let _daemon = MockDaemon::start(&home, move |request| match request {
+        Request::StatusSnapshot => Some(Response::StatusSnapshot { apps: apps.clone() }),
+        _ => None,
+    });
+    let output = home.cmd().args(["status", "--json"]).assert().success();
+    let actual: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(actual["schema"], 1);
+    assert_eq!(actual["apps"][0]["hold_reason"], "Maintenance");
+    assert_eq!(actual["apps"][0]["hold_until"], "2030-01-01T12:00:00Z");
+    assert!(actual["apps"][0]["wait_reason"].is_null());
+    assert!(actual["apps"][1]["hold_reason"].is_null());
+    assert_eq!(
+        actual["apps"][1]["wait_reason"],
+        "Waiting for dependency 'web'"
+    );
+}
+
+#[test]
+fn hold_and_release_send_one_named_request_each() {
+    use oxidepm_core::Selector;
+    let home = TestHome::new();
+    let daemon = MockDaemon::start(&home, |request| match request {
+        Request::SetHold { .. } | Request::ClearHold { .. } => Some(Response::ok("Done")),
+        _ => None,
+    });
+    let before = chrono::Utc::now();
+    home.cmd()
+        .args([
+            "hold",
+            "web",
+            "--reason",
+            "Maintenance",
+            "--for",
+            "30m",
+            "--allow-crash-restarts",
+        ])
+        .assert()
+        .success();
+    home.cmd().args(["release", "42"]).assert().success();
+    let requested = daemon.requests.lock().unwrap();
+    let [Request::SetHold {
+        app,
+        reason,
+        expires,
+        gate_crash_restarts,
+    }, Request::ClearHold { app: released }] = requested.as_slice()
+    else {
+        panic!("unexpected requests: {requested:?}");
+    };
+    assert_eq!(app, &Selector::ByName("web".into()));
+    assert_eq!(reason, "Maintenance");
+    assert!(!gate_crash_restarts);
+    let at: chrono::DateTime<chrono::Utc> = expires.as_deref().unwrap().parse().unwrap();
+    assert!((before + chrono::TimeDelta::minutes(30)
+        ..=chrono::Utc::now() + chrono::TimeDelta::minutes(30))
+        .contains(&at));
+    assert_eq!(released, &Selector::ById(42));
+}

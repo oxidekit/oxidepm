@@ -15,6 +15,8 @@
       "seconds_since_output": 6,
       "restarts": 4,
       "hold_reason": null,
+      "hold_until": null,
+      "wait_reason": null,
       "health": {
         "healthy": true,
         "last_check_at": "2026-01-01T00:00:00Z",
@@ -36,6 +38,8 @@
       "seconds_since_output": null,
       "restarts": 1,
       "hold_reason": null,
+      "hold_until": null,
+      "wait_reason": null,
       "health": {
         "healthy": false,
         "last_check_at": null,

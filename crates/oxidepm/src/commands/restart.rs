@@ -1,8 +1,8 @@
 //! Restart command implementation
 
 use anyhow::{bail, Result};
-use oxidepm_core::Selector;
-use oxidepm_ipc::{Request, Response};
+use oxidepm_core::{ErrorCode, Selector};
+use oxidepm_ipc::{ItemOutcome, Request, Response};
 
 use crate::output::{print_error, print_success};
 
@@ -17,7 +17,16 @@ pub async fn execute(selector: &str) -> Result<()> {
     }
 
     match response {
-        Response::Restarted { count, .. } => {
+        Response::Restarted { count, items } => {
+            for item in items {
+                if let ItemOutcome::Err {
+                    code: ErrorCode::Busy,
+                    message,
+                } = item.result
+                {
+                    bail!("{}: {message}", ErrorCode::Busy.as_str());
+                }
+            }
             if count > 0 {
                 print_success(&format!("Restarted {} process(es)", count));
             } else {

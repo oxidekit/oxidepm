@@ -264,6 +264,8 @@ oxidepm stop my-app
 | `stop <selector>` | Stop process(es) |
 | `restart <selector>` | Hard restart process(es) |
 | `reload <selector>` | The same as `restart` (there is no zero-downtime reload) |
+| `hold <app> --reason <text> [--for <duration>] [--allow-crash-restarts]` | Park future launches of one app or cluster |
+| `release <app>` | Clear a launch hold |
 | `delete <selector>` | Remove from registry |
 | `status [--more\|--daemon]` | Show status table (`--more` adds cwd, port and the policy markers; `--daemon` shows the daemon itself: audit log state, agent socket, warnings) |
 | `policy set <selector> [--protected[=bool]] [--ai-control[=bool]]` | Change the policy markers of running apps without a restart, a cluster with its instances (see [AI-SAFETY](docs/AI-SAFETY.md)) |
@@ -295,7 +297,7 @@ oxidepm stop my-app
 
 **Global flags:** `--json` for machine-readable output, `-v` for verbose logging, `--dry-run` to see what a command would do and change nothing.
 
-**Dry run:** `--dry-run` works on `start`, `stop`, `restart`, `reload`, `delete`, `flush`, `save`,
+**Dry run:** `--dry-run` works on `start`, `stop`, `restart`, `reload`, `hold`, `release`, `delete`, `flush`, `save`,
 `resurrect`, `kill` and `policy set`. The daemon returns a plan with targets, order and refusals.
 `startup`, `update`, `backup` and `restore` also support it. An update preview verifies and unpacks
 the download in a temporary directory, then removes it. `start --check` cannot be combined with
@@ -371,11 +373,29 @@ A cluster is a parent (`web`, no process) and one app per instance (`web-0`, `we
 
 ### Process states
 
-`status` shows one of: `waiting` (a start is accepted and waits for `depends_on` or `startup_delay_ms`), `building`, `starting` (spawned, health check not yet passed), `online` (`running`), `unhealthy` (alive, health check failing), `backoff` (crashed, an automatic restart is scheduled), `stopping`, `stopped` and `errored` (crash loop, launch failure or an exit that is not restarted). A stop acts on every state except `stopped` and `errored`: it also cancels a pending start, a build and a pending restart. `reload` is a restart; there is no zero-downtime reload. `start` of an app that is not at rest (anything but `stopped` and `errored`, `backoff` and `waiting` included) is refused with `E_APP_EXISTS` and changes nothing.
+`status` shows one of: `waiting` (a start is accepted and waits for a hold, `depends_on` or `startup_delay_ms`), `building`, `starting` (spawned, health check not yet passed), `online` (`running`), `unhealthy` (alive, health check failing), `backoff` (crashed, an automatic restart is scheduled), `stopping`, `stopped` and `errored` (crash loop, launch failure or an exit that is not restarted). A stop acts on every state except `stopped` and `errored`: it also cancels a pending start, a build and a pending restart. `reload` is a restart; there is no zero-downtime reload. `start` of an app that is not at rest (anything but `stopped` and `errored`, `backoff` and `waiting` included) is refused with `E_APP_EXISTS` and changes nothing.
 
 Use [`oxidepm status --json`](docs/STATUS-JSON.md) for versioned process status, tree metrics and output age in one request. `--lanes` adds a lane object to each app.
 
 The daemon also samples each live app's process tree for total CPU, resident memory and process count. It follows parent links, the app's process group and any app-owned session, and uses a separate cgroup v2 subtree when identifiable. Sampling considers up to 32,768 processes from `/proc` per pass, includes each app's leader separately, and walks at most 64 parent links from each known member and includes up to 4,096 processes per app. Summed resident memory counts shared pages once per process. The daemon records when bytes last arrived on stdout or stderr. Output age counts from capture start until the first bytes arrive and from the latest bytes after that.
+
+### Hold and release
+
+```bash
+oxidepm hold worker --reason "Waiting for maintenance" --for 30m
+oxidepm status --json
+oxidepm release worker
+```
+
+Use one app name or ID. Use the cluster name to hold all its instances.
+A hold leaves any running child in place. A restart or reload of a held live app returns
+`E_BUSY`, and cron skips held ticks. An accepted start waits until release or expiry.
+`stop` cancels that start and keeps the hold. Deleting the app removes its hold.
+
+Without `--for`, the hold lasts until release. Holds survive daemon restarts.
+Use `--allow-crash-restarts` to allow automatic replacements allowed by the restart policy
+after an ordinary exit. Replacements after health or resource enforcement still wait.
+The reason appears in status for every reader. Use a short operational reason without secrets.
 
 ### Crash restarts
 

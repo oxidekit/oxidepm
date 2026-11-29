@@ -109,6 +109,33 @@ A process in an adapter's process tree that opens the daemon's main socket itsel
 
 An app started on behalf of an `admin` adapter runs as a child of `oxidepmd`, outside the adapter's process tree and sandbox, with the user's rights. It can connect to `daemon.sock` without an actor claim and act as `human:cli`. An `admin` grant is therefore equivalent to full control of the user account, and enabling it requires an interactive terminal.
 
+### App admission
+
+| Manifest field | Access |
+| --- | --- |
+| `host.admission: true` | Set or clear app holds through `host.request`. Requires explicit consent. |
+
+The capability is independent of the host level and follows its target scope.
+A read grant with admission can change holds. Changing holds grants no lifecycle access.
+Protected apps and clusters with protected instances refuse adapter hold changes.
+Dry-run tool execution drops admission along with other host write access.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"host.request","params":{"request":{"type":"set_hold","app":{"by":"name","value":"worker"},"reason":"Waiting for maintenance","expires":"2030-01-01T12:00:00Z","gate_crash_restarts":true}}}
+{"jsonrpc":"2.0","id":3,"result":{"response":{"type":"ok","message":"Hold set for worker"}}}
+{"jsonrpc":"2.0","id":4,"method":"host.request","params":{"request":{"type":"clear_hold","app":{"by":"name","value":"worker"}}}}
+{"jsonrpc":"2.0","id":4,"result":{"response":{"type":"ok","message":"Hold cleared for worker"}}}
+```
+
+Use one registered app name or ID. Use the parent for a cluster. An adapter can set
+a hold on an app without an active hold and can replace or clear a hold it set.
+Use an RFC 3339 expiry within 24 hours. The daemon normalizes it to UTC.
+The reason must be one nonempty line of up to 256 UTF-8 bytes without control characters.
+All status readers can see the reason. `gate_crash_restarts` defaults to true.
+
+The IPC `hello` reply advertises the `hold` feature. A committed hold stays in effect
+through adapter restarts or downtime until it is cleared or expires.
+
 ## Events
 
 Events go to a running `service` that listed the family in its manifest and was granted it. There are two families.

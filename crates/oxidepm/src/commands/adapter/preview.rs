@@ -83,6 +83,7 @@ pub struct Preview<'a> {
 
 fn level_text(p: &Permissions) -> String {
     let level = match p.host.level {
+        HostLevel::Read if p.host.admission => "read (status)",
         HostLevel::Read => "read only (status)",
         HostLevel::Lifecycle => "may stop, restart and reload apps",
         HostLevel::Admin => "ADMIN: may start arbitrary commands, delete apps and flush logs",

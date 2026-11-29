@@ -88,6 +88,13 @@ async fn main() -> Result<()> {
         } => import::execute(args),
         Commands::Stop { selector } => stop::execute(&selector).await,
         Commands::Restart { selector } => restart::execute(&selector).await,
+        Commands::Hold {
+            app,
+            reason,
+            duration,
+            allow_crash_restarts,
+        } => hold::set(&app, reason, duration, allow_crash_restarts).await,
+        Commands::Release { app } => hold::release(&app).await,
         Commands::Delete { selector } => delete::execute(&selector).await,
         Commands::Status {
             more,

@@ -48,6 +48,8 @@ impl Commands {
             | Commands::Stop { .. }
             | Commands::Restart { .. }
             | Commands::Reload { .. }
+            | Commands::Hold { .. }
+            | Commands::Release { .. }
             | Commands::Delete { .. }
             | Commands::Flush { .. }
             | Commands::Save { .. }
@@ -94,6 +96,8 @@ impl Commands {
             Commands::Import { .. } => "import procfile",
             Commands::Stop { .. } => "stop",
             Commands::Restart { .. } => "restart",
+            Commands::Hold { .. } => "hold",
+            Commands::Release { .. } => "release",
             Commands::Delete { .. } => "delete",
             Commands::Status { .. } => "status",
             Commands::Policy { .. } => "policy",
@@ -171,6 +175,27 @@ pub enum Commands {
     Restart {
         /// Process name, id, or "all"
         selector: String,
+    },
+
+    /// Park future launches of an app
+    Hold {
+        /// App name or ID
+        app: String,
+        /// Short operational reason shown in status
+        #[arg(long)]
+        reason: String,
+        /// Time until the hold expires, for example 30m or 2h
+        #[arg(long = "for", value_parser = parse_duration)]
+        duration: Option<u64>,
+        /// Allow automatic replacements after ordinary exits
+        #[arg(long)]
+        allow_crash_restarts: bool,
+    },
+
+    /// Release an app's launch hold
+    Release {
+        /// App name or ID
+        app: String,
     },
 
     /// Remove process(es) from list

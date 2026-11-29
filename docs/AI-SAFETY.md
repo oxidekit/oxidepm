@@ -176,13 +176,18 @@ Every request has a tier. A person (`human`, any label) may make every request. 
 |---|---|---|
 | safe | `status`, `show`, `describe`, `logs`, `ping`, `hello` | yes, on every app, protected ones too |
 | caution | `stop`, `restart`, `reload` | only on an app marked `ai_control` and not `protected` |
+| caution | `hold`, `release` | denied |
 | dangerous | `start` (and a config file: a spec is arbitrary code), `delete`, `flush`, `kill`, `save`, `resurrect`, `show --reveal` | never |
 
 Two markers belong to an app and are off by default: `ai_control` (`oxidepm start --ai-control`, or `ai_control = true` in the config file) lets AI actors stop, restart and reload it; `protected` (`--protected`, `protected = true`) makes it read-only for every non-human actor, whatever `ai_control` says. An `ai` actor must name its apps (a name or an id, at most 10): `all` and `@tag` selectors are refused for stop, restart and reload. The check is all or nothing: if one app of the request (an instance of a cluster counts) is not open to the actor, nothing runs and the error names the apps that are not. Whichever apps passed the check are the ones acted on; an app that gains a tag or is created while the request is being checked is not touched.
 
 An `ai` actor can restart or reload the same app once every 10 seconds and five times in ten minutes (`E_RATE_LIMITED`), so a looping agent cannot keep an app down. `restart` also starts an app that is at rest, which is how an AI brings back what it may control.
 
-Verbs that adapters provide follow the same rule. An `ai` actor may run a **safe** verb of an adapter that holds no more than the `read` level, in the working directory of an app it may control. A verb that needs the terminal (a session verb, such as an MCP server over stdio) is opened differently: a person may open any of them, an `ai:*` claim only a verb of an adapter whose manifest says `ai_driven`, and only while that adapter holds no more than `read`; the session such a claim opens may write only to the adapter's own state directory. Set `OXIDEPM_ACTOR=ai:<label>` for the program that launches the verb, as for any other command.
+AI actors cannot set or clear holds. This also applies to apps with `ai_control` enabled.
+A person can set or clear any hold. Read hold reasons with `oxidepm status --json`.
+
+Verbs that adapters provide follow the same rule. An `ai` actor may run a **safe** verb of an adapter with read-only host access, in the working directory of an app it may control. A verb that needs the terminal (a session verb, such as an MCP server over stdio) is opened differently: a person may open any of them, an `ai:*` claim only a verb of an adapter whose manifest says `ai_driven`, and only while that adapter has read-only host access; the session such a claim opens may write only to the adapter's own state directory. Set `OXIDEPM_ACTOR=ai:<label>` for the program that launches the verb, as for any other command.
+The `admission` capability is host write access and disqualifies both invocations and sessions.
 
 A person changes the markers of an app that is running, without a restart, with `oxidepm policy set <selector> --protected[=false] --ai-control[=false]` (`oxidepm status --more` shows them). For a cluster the cluster and every instance change in one transaction, and an instance created later takes the markers of its cluster; an instance can be set on its own, but it counts as protected when its cluster is, and as open to AI control only when both are. The markers are kept in the database (`state.db`, two columns) and in `saved.json`, so they survive a restart of the daemon, and `delete all` followed by `resurrect` brings an app back with the markers it had. Rolling the binary back to a release before the markers means moving `state.db` aside or putting back `state.db.pre-v2`, the copy the daemon made before it migrated the file (changes made since are lost).
 
