@@ -21,6 +21,10 @@ use oxidepm_core::{Error, Result, Tier};
 use oxidepm_ipc::{Envelope, Request};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::{self, Write};
+use std::fs::{self, OpenOptions};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tracing::{debug, info};
 
@@ -351,18 +355,29 @@ pub fn stage1(
     )))
 }
 
-/// Decisions require a daemon-attributed person on the main socket with a verified terminal.
-pub(crate) fn require_approval_terminal(ctx: &ReqCtx) -> Result<()> {
+/// Decisions require a daemon-attributed person on the main socket and, by default, a terminal.
+pub(crate) async fn require_approval_terminal(
+    ctx: &ReqCtx,
+    allow_noninteractive: bool,
+) -> Result<()> {
     if ctx.actor.class != ActorClass::Human
         || ctx.actor.via != Via::Main
         || ctx.peer.uid != Some(nix::unistd::geteuid().as_raw())
-        || ctx.peer.pid.is_none_or(|pid| pid <= 0)
     {
         return Err(Error::PolicyDenied(
             "only a person on the main socket may decide an approval".into(),
         ));
     }
-    if !approval_peer_has_terminal(ctx.peer) {
+    let Some(pid) = ctx.peer.pid.filter(|&pid| pid > 0) else {
+        return Err(Error::PolicyDenied(
+            "approval decisions require a verified peer process".into(),
+        ));
+    };
+    if !allow_noninteractive
+        && !tokio::task::spawn_blocking(move || approval_peer_terminal(pid) == Some(true))
+            .await
+            .unwrap_or(false)
+    {
         return Err(Error::PolicyDenied(
             "approval decisions require a verified interactive terminal".into(),
         ));
@@ -370,9 +385,54 @@ pub(crate) fn require_approval_terminal(ctx: &ReqCtx) -> Result<()> {
     Ok(())
 }
 
-fn approval_peer_has_terminal(_peer: PeerCred) -> bool {
-    // Decisions stay closed until the daemon can verify the peer's terminal.
-    false
+fn approval_peer_terminal(pid: i32) -> Option<bool> {
+    use nix::libc;
+
+    // Pin the process directory and the stdin target so subsequent lookups use those objects.
+    let proc_dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(format!("/proc/{pid}"))
+        .ok()?;
+    let proc_path = format!("/proc/self/fd/{}", proc_dir.as_raw_fd());
+    let stat = fs::read(format!("{proc_path}/stat")).ok()?;
+    let tty_nr = crate::adapters::peer::stat_fields(&stat)?
+        .nth(4)?
+        .parse::<i32>()
+        .ok()?;
+    if tty_nr == 0 {
+        return Some(false);
+    }
+    let stdin = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(format!("{proc_path}/fd/0"))
+        .ok()?;
+    let meta = stdin.metadata().ok()?;
+    if !meta.file_type().is_char_device() {
+        return Some(false);
+    }
+    let stdin_path = format!("/proc/self/fd/{}", stdin.as_raw_fd());
+    let target = fs::read_link(&stdin_path).ok()?;
+    let name = target.file_name()?.as_encoded_bytes();
+    let allowed_path = match target.parent()?.to_str()? {
+        "/dev/pts" => name.iter().all(u8::is_ascii_digit),
+        "/dev" => name.starts_with(b"tty"),
+        _ => false,
+    };
+    if !allowed_path {
+        return Some(false);
+    }
+    // Opening the controlling-terminal alias would resolve it for the daemon, not the peer.
+    if target == Path::new("/dev/tty") && meta.rdev() == nix::sys::stat::makedev(5, 0) {
+        return Some(true);
+    }
+    let terminal = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(stdin_path)
+        .ok()?;
+    nix::unistd::isatty(terminal.as_raw_fd()).ok()
 }
 
 /// Reads are logged at debug (a monitor polls them every second); everything else at info.

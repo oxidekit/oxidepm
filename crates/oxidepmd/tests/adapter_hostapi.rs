@@ -1269,6 +1269,33 @@ async fn a_child_of_the_adapter_dialing_the_main_socket_is_relabelled() {
 }
 
 #[tokio::test]
+async fn an_adapter_child_cannot_decide_an_approval_on_the_main_socket() {
+    let d = dialing(
+        |socket| {
+            json!([{ "dial_from_child": { "path": socket, "send": claiming_human(json!({
+            "type": "approval.decide", "id": "apr_0123456789abcdef0123456789abcdef",
+            "decision": "approve"
+        })) } }])
+        },
+        "admin",
+        &[],
+    )
+    .await;
+    start_victim(&d);
+    let exchange = d.fx.wait_report("socket").await.expect("the child dialed");
+    assert_eq!(exchange["from"], "child", "{exchange}");
+    assert_eq!(exchange["ok"], true, "{exchange}");
+    let answer: Value = serde_json::from_str(exchange["answer"].as_str().unwrap()).unwrap();
+    assert_eq!(answer["response"]["code"], "E_POLICY_DENIED", "{answer}");
+    let line = security_line(&d, |l| {
+        l["decision"] == "deny" && l["op"] == "approval.decide"
+    })
+    .await;
+    assert_eq!(line["actor"]["class"], "adapter", "{line}");
+    assert_eq!(line["actor"]["label"], "dialer", "{line}");
+}
+
+#[tokio::test]
 async fn a_relabelled_adapter_gets_its_grant_and_no_more() {
     // the same dial, with a lifecycle grant: the stop is its right, and it happens
     let d = dialing(

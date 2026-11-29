@@ -23,6 +23,105 @@ fn agent(daemon: &DaemonProc, claim: Option<&str>, request: Value) -> Value {
     daemon.rpc_on(&daemon.agent_socket(), "approval", claim, request)["response"].clone()
 }
 
+/// Send a decision from a fresh session, varying stdin and the controlling terminal independently.
+fn decide_from_session(
+    daemon: &DaemonProc,
+    id: &Value,
+    stdin_is_terminal: bool,
+    controlling_terminal: bool,
+) -> Value {
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let master = File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open("/dev/ptmx")
+        .unwrap();
+    // SAFETY: the ioctl unlocks the slave of this PTY master and returns a new slave fd.
+    let slave = unsafe {
+        assert_eq!(libc::ioctl(master.as_raw_fd(), libc::TIOCSPTLCK, &0), 0);
+        let fd = libc::ioctl(
+            master.as_raw_fd(),
+            libc::TIOCGPTPEER,
+            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+        );
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        File::from_raw_fd(fd)
+    };
+    let report = tempfile::NamedTempFile::new().unwrap();
+    let envelope = json!({"protocol": 2, "request_id": "terminal", "request": decide(id)});
+    let mut client = Command::new(common::fixture::fixture_bin());
+    client
+        .args(["--child", "dial"])
+        .arg(daemon.socket())
+        .arg(envelope.to_string())
+        .env("FIXTURE_REPORT", report.path())
+        .stdout(Stdio::null())
+        .stderr(slave.try_clone().unwrap())
+        .stdin(if stdin_is_terminal {
+            Stdio::from(slave)
+        } else {
+            Stdio::piped()
+        });
+    // SAFETY: the child only calls async-signal-safe syscalls before exec.
+    unsafe {
+        client.pre_exec(move || {
+            if libc::setsid() == -1
+                || (controlling_terminal
+                    && libc::ioctl(libc::STDERR_FILENO, libc::TIOCSCTTY, 0) == -1)
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    assert!(client.output().unwrap().status.success());
+    let records = oxidepm_adapter_fixture::report::read_report(report.path());
+    let exchange = &records[0];
+    assert_eq!(exchange["ok"], true, "{exchange}");
+    serde_json::from_str::<Value>(exchange["answer"].as_str().unwrap()).unwrap()["response"].clone()
+}
+
+#[test]
+fn decisions_require_terminal_stdin_and_a_controlling_terminal() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    let row = daemon.rpc(request("release-notes"));
+    let id = &row["approval"]["id"];
+    let refused = decide_from_session(&daemon, id, false, true);
+    assert_eq!(refused["code"], "E_POLICY_DENIED", "{refused}");
+    let refused = decide_from_session(&daemon, id, true, false);
+    assert_eq!(refused["code"], "E_POLICY_DENIED", "{refused}");
+    let accepted = decide_from_session(&daemon, id, true, true);
+    assert_eq!(accepted["approval"]["state"], "approved", "{accepted}");
+}
+
+#[test]
+fn noninteractive_decisions_require_an_explicit_daemon_setting() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        home.join("daemon.toml"),
+        "approval_allow_noninteractive = true\n",
+    )
+    .unwrap();
+    let daemon = DaemonProc::spawn(&home);
+    let row = daemon.rpc(request("release-notes"));
+    let id = &row["approval"]["id"];
+    assert_eq!(
+        agent(&daemon, Some("human:operator"), decide(id))["code"],
+        "E_POLICY_DENIED"
+    );
+    let accepted = decide_from_session(&daemon, id, false, false);
+    assert_eq!(accepted["approval"]["state"], "approved", "{accepted}");
+}
+
 #[test]
 fn only_the_requester_can_read_an_agent_request() {
     let tmp = TempDir::new().unwrap();
@@ -71,7 +170,11 @@ fn decision_requires_an_interactive_main_socket_peer() {
     for claim in [None, Some("human:operator")] {
         assert_eq!(agent(&daemon, claim, decide(id))["code"], "E_POLICY_DENIED");
     }
-    for claim in [None, Some("ai:publisher"), Some("unknown:publisher")] {
+    assert_eq!(
+        decide_from_session(&daemon, id, false, true)["code"],
+        "E_POLICY_DENIED"
+    );
+    for claim in [Some("ai:publisher"), Some("unknown:publisher")] {
         assert_eq!(
             daemon.rpc_on(&daemon.socket(), "approval", claim, decide(id))["response"]["code"],
             "E_POLICY_DENIED"
@@ -243,7 +346,10 @@ async fn enabled_adapter_can_request_and_receive_its_own_approval_event() {
     assert_eq!(row["requester"], "adapter:publisher", "{answer}");
     assert_eq!(row["requester_via"], "adapter");
     let id = &row["id"];
-    assert_eq!(daemon.rpc(decide(id))["code"], "E_POLICY_DENIED");
+    assert_eq!(
+        decide_from_session(&daemon, id, false, true)["code"],
+        "E_POLICY_DENIED"
+    );
     assert_eq!(
         daemon.rpc(json!({"type":"approval.cancel","id":id}))["approval"]["state"],
         "cancelled"

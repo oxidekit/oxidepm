@@ -70,6 +70,7 @@ pub struct Ticket {
 /// `dispatch` turns into one (the only place a failure becomes a response).
 pub struct RequestHandler {
     approvals: Arc<crate::approvals::ApprovalInbox>,
+    approval_allow_noninteractive: bool,
     supervisor: Arc<Supervisor>,
     /// Restarts and reloads by non-human actors (the per-app cooldown).
     limiter: Mutex<RestartLimiter>,
@@ -97,6 +98,7 @@ impl RequestHandler {
         supervisor.bind_reap_audit(Arc::clone(&audit));
         Self {
             approvals: Arc::new(crate::approvals::ApprovalInbox::new(supervisor.approvals())),
+            approval_allow_noninteractive: false,
             supervisor,
             limiter: Mutex::new(RestartLimiter::default()),
             audit,
@@ -119,11 +121,15 @@ impl RequestHandler {
         self.adapters = Some(host);
     }
 
-    pub(crate) async fn load_approvals(&mut self, max_ttl_secs: u64) -> Result<()> {
+    pub(crate) async fn load_approvals(
+        &mut self,
+        config: &oxidepm_core::DaemonConfig,
+    ) -> Result<()> {
+        self.approval_allow_noninteractive = config.approval_allow_noninteractive;
         let events = self.adapters.as_ref().map(|host| host.events().as_ref());
         Arc::get_mut(&mut self.approvals)
             .ok_or_else(|| Error::Internal("the approval inbox is already shared".into()))?
-            .load(max_ttl_secs, &self.audit, events)
+            .load(config.approval_max_ttl_secs, &self.audit, events)
             .await
     }
 
@@ -484,7 +490,9 @@ impl RequestHandler {
         });
         policy::stage1(&ctx.actor, grant, classified).map_err(denied)?;
         if matches!(request, Request::ApprovalDecide { .. }) {
-            policy::require_approval_terminal(ctx).map_err(denied)?;
+            policy::require_approval_terminal(ctx, self.approval_allow_noninteractive)
+                .await
+                .map_err(denied)?;
         }
         if request.is_approval() && classified.mutates && ctx.actor.class == ActorClass::Adapter {
             if ctx.host_read_only {

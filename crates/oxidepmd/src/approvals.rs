@@ -434,8 +434,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_attributed_adapter_cannot_decide_on_the_main_socket() {
+    #[tokio::test]
+    async fn an_attributed_adapter_cannot_decide_on_the_main_socket() {
         use oxidepm_adapter_proto::{HostLevel, HostScope};
 
         let mut envelope = Envelope::new("test", Request::Ping);
@@ -459,7 +459,8 @@ mod tests {
         );
         assert_eq!(ctx.actor.class, ActorClass::Adapter);
         assert_eq!(
-            crate::policy::require_approval_terminal(&ctx)
+            crate::policy::require_approval_terminal(&ctx, false)
+                .await
                 .unwrap_err()
                 .code(),
             ErrorCode::PolicyDenied

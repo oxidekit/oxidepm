@@ -32,6 +32,7 @@ struct RawDaemonConfig {
     agent_socket: Option<bool>,
     reuse_plan: Option<bool>,
     approval_max_ttl_secs: Option<u64>,
+    approval_allow_noninteractive: Option<bool>,
 }
 
 /// Daemon settings with defaults applied.
@@ -51,6 +52,8 @@ pub struct DaemonConfig {
     pub reuse_plan: bool,
     /// Longest approval lifetime, in seconds. Range 1..=3600.
     pub approval_max_ttl_secs: u64,
+    /// Allow otherwise authorized main-socket callers to decide without a terminal. Default false.
+    pub approval_allow_noninteractive: bool,
 }
 
 impl Default for DaemonConfig {
@@ -61,6 +64,7 @@ impl Default for DaemonConfig {
             agent_socket: true,
             reuse_plan: true,
             approval_max_ttl_secs: crate::approval::HARD_MAX_TTL_SECS,
+            approval_allow_noninteractive: false,
         }
     }
 }
@@ -117,6 +121,7 @@ impl DaemonConfig {
             agent_socket: raw.agent_socket.unwrap_or(true),
             reuse_plan: raw.reuse_plan.unwrap_or(true),
             approval_max_ttl_secs,
+            approval_allow_noninteractive: raw.approval_allow_noninteractive.unwrap_or(false),
         })
     }
 }
@@ -129,6 +134,7 @@ mod tests {
     fn empty_file_is_all_defaults() {
         assert_eq!(DaemonConfig::parse("").unwrap(), DaemonConfig::default());
         assert_eq!(DaemonConfig::default().shutdown_budget_secs, 120);
+        assert!(!DaemonConfig::default().approval_allow_noninteractive);
     }
 
     #[test]

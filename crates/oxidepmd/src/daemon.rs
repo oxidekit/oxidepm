@@ -530,7 +530,7 @@ impl Daemon {
         )
         .await;
         handler.set_adapter_host(Arc::clone(&adapters));
-        handler.load_approvals(config.approval_max_ttl_secs).await?;
+        handler.load_approvals(&config).await?;
         adapter_sink.bind(Arc::clone(adapters.events()));
         runtimes.bind(Arc::clone(&adapters));
         let core = Arc::new(Core {
