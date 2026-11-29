@@ -15,6 +15,7 @@ use std::io;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
@@ -36,6 +37,36 @@ pub fn group_command<S: AsRef<OsStr>>(program: S) -> Command {
         .stderr(Stdio::piped())
         .kill_on_drop(false);
     cmd
+}
+
+/// An app or build job starts in a private session as well as a private process group.
+pub fn job_command(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(false);
+    // SAFETY: setsid is async-signal-safe and does not touch shared memory.
+    unsafe {
+        cmd.pre_exec(|| {
+            nix::unistd::setsid()?;
+            Ok(())
+        });
+    }
+    cmd
+}
+
+/// A job observation lives as long as its child handle.
+pub trait JobWatch: Send + Sync {
+    /// The leader is still available in /proc when this is called.
+    fn checkpoint(&self);
+}
+
+type JobObserver = Arc<dyn Fn(u32) -> Option<Box<dyn JobWatch>> + Send + Sync>;
+
+tokio::task_local! {
+    /// Supplies job ownership to app and build spawns made in this scope.
+    pub static JOB_OBSERVER: JobObserver;
 }
 
 /// The environment an app process gets: the daemon's own, or a clean one, plus `vars`.
@@ -74,13 +105,13 @@ impl ChildEnv {
 /// process is created. stdin is closed, stdout and stderr are piped (the caller hands them to
 /// the log capture).
 pub fn spawn_group(plan: &LaunchPlan, env: &ChildEnv) -> Result<GroupChild> {
-    let mut cmd = group_command(&plan.program);
+    let mut cmd = job_command(&plan.program);
     cmd.args(&plan.args).current_dir(&plan.cwd);
     if env.clear {
         cmd.env_clear();
     }
     cmd.envs(env.vars.iter().map(|(k, v)| (k, v)));
-    GroupChild::spawn(&mut cmd).map_err(|e| {
+    GroupChild::spawn_job(&mut cmd).map_err(|e| {
         Error::ProcessStartFailed(format!(
             "Failed to start '{}': {}",
             plan.program.display(),
@@ -350,6 +381,8 @@ pub struct GroupChild {
     child: Child,
     pgid: i32,
     armed: bool,
+    watch: Option<Box<dyn JobWatch>>,
+    checkpointed: bool,
 }
 
 impl GroupChild {
@@ -361,12 +394,24 @@ impl GroupChild {
             child,
             pgid,
             armed: true,
+            watch: None,
+            checkpointed: false,
         })
     }
 
     /// Spawn `cmd` (built by [`group_command`]) and wrap the child.
     pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
         Self::spawn_closing_from(cmd, 3)
+    }
+
+    /// Spawn a session leader and record the job before anyone can wait for it.
+    pub fn spawn_job(cmd: &mut Command) -> io::Result<Self> {
+        let mut child = Self::spawn(cmd)?;
+        child.watch = JOB_OBSERVER
+            .try_with(|observe| observe(child.pid()))
+            .ok()
+            .flatten();
+        Ok(child)
     }
 
     fn spawn_closing_from(cmd: &mut Command, first_extra_fd: libc::c_int) -> io::Result<Self> {
@@ -401,14 +446,10 @@ impl GroupChild {
         self.armed = false;
     }
 
-    /// Wait for the leader to exit, then kill remaining group members before reaping.
-    pub(crate) async fn finish_group(&mut self) -> io::Result<ExitStatus> {
-        use tokio::signal::unix::{signal, SignalKind};
-
-        let mut exited = signal(SignalKind::child())?;
+    fn has_exited(&self) -> io::Result<bool> {
         loop {
-            // SAFETY: waitid writes to the initialized siginfo. WNOWAIT leaves the leader
-            // unreaped, keeping its PID reserved until the group has been signalled.
+            // SAFETY: waitid writes to the initialized siginfo. WNOWAIT keeps the leader's
+            // PID reserved until the job has been observed and the normal wait runs.
             let ready = unsafe {
                 let mut info: libc::siginfo_t = std::mem::zeroed();
                 let result = libc::waitid(
@@ -424,14 +465,52 @@ impl GroupChild {
                 }
             };
             match ready {
-                Ok(true) => break,
-                Ok(false) => {
-                    exited.recv().await;
-                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
+                ready => return ready,
             }
         }
+    }
+
+    async fn wait_for_exit(&self) -> io::Result<()> {
+        use tokio::signal::unix::{signal, SignalKind};
+
+        let mut exited = signal(SignalKind::child())?;
+        while !self.has_exited()? {
+            exited.recv().await;
+        }
+        Ok(())
+    }
+
+    fn checkpoint(&mut self) {
+        if let Some(watch) = self.watch.as_ref().filter(|_| !self.checkpointed) {
+            watch.checkpoint();
+            self.checkpointed = true;
+        }
+    }
+
+    /// Wait for the leader, allowing the observer to scan its session before it is reaped.
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        if self.watch.is_some() && self.child.id().is_some() {
+            self.wait_for_exit().await?;
+            self.checkpoint();
+        }
+        self.child.wait().await
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if self.watch.is_some() && self.child.id().is_some() {
+            if !self.has_exited()? {
+                return Ok(None);
+            }
+            self.checkpoint();
+        }
+        self.child.try_wait()
+    }
+
+    /// Wait for the leader to exit, then kill remaining group members before reaping.
+    pub(crate) async fn finish_group(&mut self) -> io::Result<ExitStatus> {
+        self.wait_for_exit().await?;
+        self.checkpoint();
         kill_group(self.pgid, Signal::SIGKILL)?;
         self.disarm();
         self.child.wait().await
@@ -443,7 +522,7 @@ impl GroupChild {
             return;
         }
         let _ = kill_group(self.pgid, Signal::SIGKILL);
-        let _ = tokio::time::timeout(REAP_WAIT, self.child.wait()).await;
+        let _ = tokio::time::timeout(REAP_WAIT, self.wait()).await;
         self.armed = false;
     }
 }
@@ -464,6 +543,7 @@ impl DerefMut for GroupChild {
 impl Drop for GroupChild {
     fn drop(&mut self) {
         if self.armed {
+            self.checkpoint();
             let _ = kill_group(self.pgid, Signal::SIGKILL);
         }
     }

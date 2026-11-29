@@ -857,7 +857,7 @@ fn push_capped(buf: &mut Vec<u8>, data: &[u8], max: usize) {
 /// killed when the step ends (anything it left behind goes too), when the timeout is up, and
 /// when this future is dropped (a Stop during the build).
 pub async fn run_step(step: &CheckedStep, log: &mut BuildLog) -> Result<StepOutcome> {
-    let mut cmd = crate::spawn::group_command(&step.program);
+    let mut cmd = crate::spawn::job_command(&step.program);
     if let Some(invocation) = &step.invocation {
         cmd.arg0(invocation);
     }
@@ -868,7 +868,7 @@ pub async fn run_step(step: &CheckedStep, log: &mut BuildLog) -> Result<StepOutc
         cmd.env_clear();
     }
     cmd.envs(step.env.vars.iter().map(|(k, v)| (k, v)));
-    let mut child = GroupChild::spawn(&mut cmd).map_err(|e| {
+    let mut child = GroupChild::spawn_job(&mut cmd).map_err(|e| {
         Error::ProcessStartFailed(format!(
             "step '{}': cannot start '{}': {e}",
             step.id,

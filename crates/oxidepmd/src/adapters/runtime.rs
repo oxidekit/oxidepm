@@ -33,8 +33,7 @@ use oxidepm_runtime::step::{
     CheckedPlan, CheckedStep, STEP_TAIL_BYTES,
 };
 use oxidepm_runtime::{
-    build_env, get_runner, group_command, GroupChild, LaunchPlan, Origin, PrepareResult, Runner,
-    RuntimeSource,
+    build_env, get_runner, GroupChild, LaunchPlan, Origin, PrepareResult, Runner, RuntimeSource,
 };
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
@@ -439,7 +438,7 @@ pub(crate) fn spawn_runtime(
     let cwd = open_runtime_cwd(&app_dir, &plan.cwd)?;
     let mut env = build_env(spec, &plan.extra_env);
     anchor_runtime_path(&mut env, &app_dir)?;
-    let mut cmd = group_command(&plan.program);
+    let mut cmd = oxidepm_runtime::spawn::job_command(&plan.program);
     if let Some(invocation) = invocation {
         cmd.arg0(invocation);
     }
@@ -489,7 +488,7 @@ pub(crate) fn spawn_runtime(
     } else {
         None
     };
-    GroupChild::spawn(&mut cmd).map_err(failed)
+    GroupChild::spawn_job(&mut cmd).map_err(failed)
 }
 
 /// The errors that mean the adapter could not be asked (not that it said no, and not that it is
