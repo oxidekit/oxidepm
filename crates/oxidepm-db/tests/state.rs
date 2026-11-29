@@ -88,7 +88,7 @@ async fn wal_and_busy_timeout_pragmas_set() {
     assert_eq!(pragma_text(&db, "PRAGMA busy_timeout").await, "5000");
     assert_eq!(pragma_text(&db, "PRAGMA foreign_keys").await, "1");
     assert_eq!(pragma_text(&db, "PRAGMA synchronous").await, "1", "NORMAL");
-    assert_eq!(pragma_text(&db, "PRAGMA user_version").await, "2");
+    assert_eq!(pragma_text(&db, "PRAGMA user_version").await, "3");
     db.close().await;
 }
 
@@ -515,7 +515,7 @@ async fn migration2_adds_marker_columns_and_keeps_rows() {
     db.close().await;
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 2);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 3);
     assert!(
         backup_path(&path, 2).exists(),
         "the v1 file is copied before it is migrated"
@@ -556,7 +556,7 @@ async fn migrates_state_file_written_by_older_sqlite() {
     std::fs::write(&path, include_bytes!("fixtures/state-v1.db")).unwrap();
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 2);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 3);
     let app = db.apps().record_by_name("web").await.unwrap().unwrap();
     let AppRecord::Ok {
         spec,
@@ -591,17 +591,17 @@ async fn opens_and_migrates_released_state_file() {
     std::fs::write(&path, include_bytes!("fixtures/state-v2.db")).unwrap();
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 2);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 3);
     assert_eq!(names(&db).await, ["web"]);
     db.close().await;
 
     let mut migrations = oxidepm_db::schema::MIGRATIONS.to_vec();
     migrations.push(Migration {
-        version: 3,
+        version: 4,
         up: "ALTER TABLE apps ADD COLUMN extra TEXT NOT NULL DEFAULT 'preserved';",
     });
     let db = Database::open(&path, &migrations).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 3);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 4);
     assert_eq!(names(&db).await, ["web"]);
     let row = sqlx::query("SELECT protected, extra FROM apps WHERE name = 'web'")
         .fetch_one(db.pool())
@@ -611,8 +611,8 @@ async fn opens_and_migrates_released_state_file() {
     assert_eq!(row.get::<String, _>("extra"), "preserved");
     db.close().await;
 
-    let backup = Database::new(&backup_path(&path, 3)).await.unwrap();
-    assert_eq!(user_version(backup.pool()).await.unwrap(), 2);
+    let backup = Database::new(&backup_path(&path, 4)).await.unwrap();
+    assert_eq!(user_version(backup.pool()).await.unwrap(), 3);
     assert_eq!(names(&backup).await, ["web"]);
     backup.close().await;
 }
@@ -721,5 +721,63 @@ async fn set_markers_of_a_cluster_is_one_transaction() {
             other => panic!("{other:?}"),
         }
     }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn existing_database_migrates_without_holds() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("state.db");
+    let db = Database::open(&path, &oxidepm_db::schema::MIGRATIONS[..2])
+        .await
+        .unwrap();
+    let running = insert(&db.apps(), &spec("running")).await.unwrap();
+    let stopped = db
+        .apps()
+        .insert_with(&spec("stopped"), None, Desired::Stopped)
+        .await
+        .unwrap();
+    db.close().await;
+
+    let db = Database::new(&path).await.unwrap();
+    assert_eq!(names(&db).await, ["running", "stopped"]);
+    assert!(matches!(
+        db.apps().record_by_id(running).await.unwrap(),
+        Some(AppRecord::Ok {
+            desired: Desired::Running,
+            ..
+        })
+    ));
+    assert!(matches!(
+        db.apps().record_by_id(stopped).await.unwrap(),
+        Some(AppRecord::Ok {
+            desired: Desired::Stopped,
+            ..
+        })
+    ));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM app_holds")
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        0
+    );
+    let input = oxidepm_db::NewHold {
+        reason: "Maintenance".into(),
+        expires: Some("2030-01-01T12:00:00Z".parse().unwrap()),
+        setter: "human:operator".into(),
+        set_at: "2030-01-01T11:00:00Z".parse().unwrap(),
+        gate_crash_restarts: false,
+    };
+    let first = db.holds().set(stopped, input.clone()).await.unwrap();
+    let replacement = db.holds().set(stopped, input).await.unwrap();
+    assert_ne!(first.revision, replacement.revision);
+    assert!(!db.holds().clear(stopped, &first.revision).await.unwrap());
+    db.close().await;
+
+    let db = Database::new(&path).await.unwrap();
+    assert_eq!(db.holds().list().await.unwrap(), [replacement]);
+    assert!(db.apps().delete(stopped).await.unwrap());
+    assert!(db.holds().list().await.unwrap().is_empty());
     db.close().await;
 }

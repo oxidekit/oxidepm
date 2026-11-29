@@ -27,10 +27,24 @@ ALTER TABLE apps ADD COLUMN protected  INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE apps ADD COLUMN ai_control INTEGER NOT NULL DEFAULT 0;
 "#;
 
+/// Admission holds belong to the app row and disappear with it.
+const V3: &str = r#"
+CREATE TABLE app_holds (
+    app_id              INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+    reason              TEXT    NOT NULL,
+    expires             TEXT,
+    setter              TEXT    NOT NULL,
+    set_at              TEXT    NOT NULL,
+    gate_crash_restarts INTEGER NOT NULL CHECK (gate_crash_restarts IN (0, 1)),
+    revision            TEXT    NOT NULL DEFAULT (lower(hex(randomblob(16))))
+);
+"#;
+
 /// Every migration, oldest first. Versions are consecutive from 1.
 pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, up: V1 },
     Migration { version: 2, up: V2 },
+    Migration { version: 3, up: V3 },
 ];
 
 /// `adapters.db`, migration 1: the installed adapters (with one rollback step in the `prev_*`

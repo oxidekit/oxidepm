@@ -152,7 +152,7 @@ async fn state_db_is_untouched_by_adapters() {
     let state = Database::new(&paths.db()).await.unwrap();
     let before_tables = tables(&state).await;
     let before_version = user_version(state.pool()).await.unwrap();
-    assert_eq!(before_tables, vec!["apps"]);
+    assert_eq!(before_tables, vec!["app_holds", "apps"]);
     assert_eq!(before_version, MIGRATIONS.last().unwrap().version);
 
     // Use adapters.db in full while state.db is open.

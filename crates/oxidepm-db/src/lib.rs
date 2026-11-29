@@ -4,6 +4,7 @@
 
 pub mod adapters;
 pub mod apps;
+pub mod holds;
 pub mod migrate;
 pub mod schema;
 
@@ -18,6 +19,7 @@ use tracing::{info, warn};
 
 pub use adapters::{AdapterRepository, AdapterRow, PlanRow};
 pub use apps::{AppRecord, AppsRepository};
+pub use holds::{AppHold, HoldsRepository, NewHold};
 pub use migrate::{Migration, Migrator};
 pub use oxidepm_core::Desired;
 
@@ -98,6 +100,10 @@ impl Database {
     /// Get apps repository
     pub fn apps(&self) -> AppsRepository {
         AppsRepository::new(self.pool.clone())
+    }
+
+    pub fn holds(&self) -> HoldsRepository {
+        HoldsRepository::new(self.pool.clone())
     }
 
     /// Get the adapter repository (meaningful on a database opened with [`Database::open_adapters`])
