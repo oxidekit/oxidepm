@@ -417,7 +417,7 @@ fn status_shows_markers() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(stdout.contains("policy"), "a policy column: {stdout}");
+    assert!(stdout.contains("POLICY"), "a policy column: {stdout}");
     let row = |name: &str| {
         stdout
             .lines()

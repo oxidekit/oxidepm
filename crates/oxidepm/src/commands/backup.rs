@@ -1,8 +1,8 @@
 //! Backup and restore commands
 
 use crate::output::print_plan;
+use crate::style::{self, Role};
 use anyhow::{bail, Context, Result};
-use colored::Colorize;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -45,7 +45,10 @@ pub async fn execute_backup(output: Option<String>, dry_run: bool) -> Result<()>
     let output_file = PathBuf::from(output.unwrap_or_else(|| "oxidepm-backup.tar.gz".to_string()));
 
     if !dry_run {
-        println!("{}", "Creating OxidePM backup...".cyan().bold());
+        println!(
+            "{}",
+            style::out().paint(Role::Heading, "Creating OxidePM backup...")
+        );
     }
 
     // The database is copied as a plain file; while the daemon writes to it the
@@ -54,7 +57,7 @@ pub async fn execute_backup(output: Option<String>, dry_run: bool) -> Result<()>
         eprintln!(
             "{} The daemon is running; the database copy may be inconsistent. \
              For a reliable backup run `oxidepm kill` first.",
-            "[WARN]".yellow()
+            style::err().paint(Role::Warn, "[WARN]")
         );
     }
 
@@ -74,13 +77,13 @@ pub async fn execute_backup(output: Option<String>, dry_run: bool) -> Result<()>
         if home.join(name).exists() {
             files.push(name);
             if !dry_run {
-                println!("  {} {} ({})", "✓".green(), name, what);
+                println!("  {} {} ({})", style::out().mark_ok(), name, what);
             }
         }
     }
 
     if files.is_empty() {
-        println!("  {} Nothing to backup", "!".yellow());
+        println!("  {} Nothing to backup", style::out().mark_warn());
         return Ok(());
     }
 
@@ -101,8 +104,8 @@ pub async fn execute_backup(output: Option<String>, dry_run: bool) -> Result<()>
 
     println!(
         "\n{} Backup saved to {}",
-        "✓".green().bold(),
-        final_path.display().to_string().cyan()
+        style::out().mark_ok(),
+        style::out().paint(Role::Accent, &final_path.display().to_string())
     );
 
     Ok(())
@@ -255,7 +258,10 @@ pub async fn execute_restore(file: &str, yes: bool, dry_run: bool) -> Result<()>
         );
     }
 
-    println!("{}", "Restoring OxidePM backup...".cyan().bold());
+    println!(
+        "{}",
+        style::out().paint(Role::Heading, "Restoring OxidePM backup...")
+    );
 
     // 4. Move into place. Existing files are first moved aside so a failure
     //    part-way rolls back to the previous state instead of leaving a mix.
@@ -275,17 +281,17 @@ pub async fn execute_restore(file: &str, yes: bool, dry_run: bool) -> Result<()>
     // consent given on another day, and its files are not in the backup
     if members.iter().any(|m| m == "adapters.db") {
         if let Err(e) = reset_restored_adapters(&home, &aside_dir.join("adapters.db")).await {
-            eprintln!("{} Could not reset the restored adapters: {:#}. Disable them with `oxidepm adapter disable <name>` before starting the daemon", "[WARN]".yellow(), e);
+            eprintln!("{} Could not reset the restored adapters: {:#}. Disable them with `oxidepm adapter disable <name>` before starting the daemon", style::err().paint(Role::Warn, "[WARN]"), e);
         }
     }
     for name in &members {
-        println!("  {} {}", "✓".green(), name);
+        println!("  {} {}", style::out().mark_ok(), name);
     }
 
     println!(
         "\n{} Backup restored. Run {} to start saved processes.",
-        "✓".green().bold(),
-        "oxidepm resurrect".cyan()
+        style::out().mark_ok(),
+        style::out().paint(Role::Accent, "oxidepm resurrect")
     );
 
     Ok(())

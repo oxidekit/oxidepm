@@ -1,12 +1,12 @@
 //! Environment variable management for running processes
 
 use anyhow::{bail, Result};
-use colored::Colorize;
 use oxidepm_core::Selector;
 use oxidepm_ipc::{Request, Response};
 
 use crate::cli::{EnvArgs, EnvCommand};
 use crate::output::print_error;
+use crate::style::{self, Role};
 
 pub async fn execute(args: EnvArgs) -> Result<()> {
     match args.command {
@@ -25,12 +25,16 @@ async fn list_env(selector_str: &str) -> Result<()> {
             if app.spec.env.is_empty() {
                 println!("{}: no environment variables set", app.spec.name);
             } else {
-                println!("{} environment:", app.spec.name.cyan().bold());
+                let theme = style::out();
+                println!(
+                    "{} environment:",
+                    theme.paint(Role::Heading, &app.spec.name)
+                );
                 let mut keys: Vec<&String> = app.spec.env.keys().collect();
                 keys.sort();
                 for key in keys {
                     // The daemon already replaced every value with a marker.
-                    println!("  {}={}", key.bold(), app.spec.env[key]);
+                    println!("  {}={}", theme.paint(Role::Strong, key), app.spec.env[key]);
                 }
             }
             Ok(())

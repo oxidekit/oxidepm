@@ -1,15 +1,15 @@
-//! PM2-style output formatting
+//! Human output: tables, the detail view and message lines. JSON output is built here too and
+//! never touches the styling.
 
-use colored::Colorize;
 use oxidepm_core::{AppInfo, AppStatus};
 use oxidepm_ipc::protocol::AppStatusSnapshot;
 use oxidepm_ipc::{DryRunPlan, PolicyDecision};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tabled::{
-    settings::{object::Columns, Alignment, Modify, Style},
-    Table, Tabled,
-};
+use std::sync::Mutex;
+
+use crate::style::{self, Role, Theme};
+use crate::table::{self, Cell, Column};
 
 /// Global flag for JSON output mode
 static JSON_MODE: AtomicBool = AtomicBool::new(false);
@@ -32,29 +32,6 @@ pub fn sanitize_terminal(text: &str) -> String {
 /// Check if JSON output mode is enabled
 pub fn is_json_mode() -> bool {
     JSON_MODE.load(Ordering::SeqCst)
-}
-
-#[derive(Tabled, Serialize)]
-pub struct StatusRow {
-    #[tabled(rename = "id")]
-    pub id: u32,
-    #[tabled(rename = "name")]
-    pub name: String,
-    #[tabled(rename = "mode")]
-    pub mode: String,
-    #[tabled(rename = "pid")]
-    pub pid: String,
-    #[tabled(rename = "↺")]
-    #[serde(rename = "restarts")]
-    pub restarts: String,
-    #[tabled(rename = "status")]
-    pub status: String,
-    #[tabled(rename = "cpu")]
-    pub cpu: String,
-    #[tabled(rename = "mem")]
-    pub mem: String,
-    #[tabled(rename = "uptime")]
-    pub uptime: String,
 }
 
 #[derive(Serialize)]
@@ -89,100 +66,67 @@ pub fn print_status_snapshot(apps: &[AppStatusSnapshot], lanes: bool) -> anyhow:
     Ok(())
 }
 
-impl From<&AppInfo> for StatusRow {
-    fn from(info: &AppInfo) -> Self {
-        let status_colored = match info.state.status {
-            AppStatus::Running => "online".green().to_string(),
-            AppStatus::Stopped => "stopped".red().to_string(),
-            AppStatus::Errored => "errored".red().bold().to_string(),
-            AppStatus::Starting => "starting".yellow().to_string(),
-            AppStatus::Stopping => "stopping".yellow().to_string(),
-            AppStatus::Building => "building".cyan().to_string(),
-            AppStatus::Waiting => "waiting".cyan().to_string(),
-            AppStatus::Backoff => "backoff".yellow().to_string(),
-            AppStatus::Unhealthy => "unhealthy".red().to_string(),
-        };
+/// The word for a state, as people read it.
+pub fn status_word(status: AppStatus) -> &'static str {
+    match status {
+        AppStatus::Running => "online",
+        AppStatus::Stopped => "stopped",
+        AppStatus::Errored => "errored",
+        AppStatus::Starting => "starting",
+        AppStatus::Stopping => "stopping",
+        AppStatus::Building => "building",
+        AppStatus::Waiting => "waiting",
+        AppStatus::Backoff => "backoff",
+        AppStatus::Unhealthy => "unhealthy",
+    }
+}
 
-        StatusRow {
-            id: info.spec.id,
-            name: info.spec.name.clone(),
-            mode: info.spec.mode.to_string(),
-            pid: info
-                .state
-                .pid
-                .map(|p| p.to_string())
-                .unwrap_or_else(|| "-".to_string()),
-            restarts: info.state.restarts.to_string(),
-            status: status_colored,
-            cpu: format!("{:.1}%", info.state.cpu_percent),
-            mem: format_bytes(info.state.memory_bytes),
-            uptime: format_duration(info.state.uptime_secs),
-        }
+/// A state as a badge: its glyph (on terminals that draw glyphs), its word and its look. A
+/// stopped app is dim, not red: stopped is not a fault.
+pub fn status_badge(theme: &Theme, status: AppStatus) -> Cell {
+    let (glyph, role) = match status {
+        AppStatus::Running => ("●", Role::Ok),
+        AppStatus::Stopped => ("○", Role::Dim),
+        AppStatus::Errored => ("✗", Role::BadStrong),
+        AppStatus::Starting | AppStatus::Stopping => ("◌", Role::Warn),
+        AppStatus::Building | AppStatus::Waiting => ("◌", Role::Accent),
+        AppStatus::Backoff => ("↻", Role::Warn),
+        AppStatus::Unhealthy => ("▲", Role::Bad),
+    };
+    let word = status_word(status);
+    if theme.glyphs() {
+        Cell::styled(format!("{glyph} {word}"), role)
+    } else {
+        Cell::styled(word, role)
     }
 }
 
 /// One line per app that is held or waiting, for under the status table: the table itself has no
 /// room for the reason, and a held app otherwise just looks stopped.
-pub fn status_notes(apps: &[AppStatusSnapshot]) -> Vec<String> {
+pub fn status_notes(theme: &Theme, apps: &[AppStatusSnapshot]) -> Vec<String> {
     let mut notes = Vec::new();
     for app in apps {
-        let name = sanitize_terminal(&app.name);
+        let name = theme.paint(Role::Strong, &sanitize_terminal(&app.name));
         if let Some(reason) = &app.hold_reason {
             let until = app
                 .hold_until
                 .map(|t| format!(" (until {})", t.format("%Y-%m-%d %H:%M UTC")))
                 .unwrap_or_default();
             notes.push(format!(
-                "held     {name}: {}{until}",
-                sanitize_terminal(reason)
+                "{}     {name}: {}{}",
+                theme.paint(Role::Warn, "held"),
+                sanitize_terminal(reason),
+                theme.paint(Role::Dim, &until)
             ));
         } else if let Some(reason) = &app.wait_reason {
-            notes.push(format!("waiting  {name}: {}", sanitize_terminal(reason)));
+            notes.push(format!(
+                "{}  {name}: {}",
+                theme.paint(Role::Accent, "waiting"),
+                sanitize_terminal(reason)
+            ));
         }
     }
     notes
-}
-
-pub fn print_status_table(apps: &[AppInfo]) {
-    if apps.is_empty() {
-        println!("No processes running");
-        return;
-    }
-
-    let rows: Vec<StatusRow> = apps.iter().map(StatusRow::from).collect();
-
-    let table = Table::new(rows)
-        .with(Style::rounded())
-        .with(Modify::new(Columns::first()).with(Alignment::right()))
-        .to_string();
-
-    println!("{}", table);
-}
-
-/// Extended status row with cwd and port
-#[derive(Tabled, Serialize)]
-pub struct StatusRowExtended {
-    #[tabled(rename = "id")]
-    pub id: u32,
-    #[tabled(rename = "name")]
-    pub name: String,
-    #[tabled(rename = "mode")]
-    pub mode: String,
-    #[tabled(rename = "pid")]
-    pub pid: String,
-    #[tabled(rename = "↺")]
-    #[serde(rename = "restarts")]
-    pub restarts: String,
-    #[tabled(rename = "status")]
-    pub status: String,
-    #[tabled(rename = "port")]
-    pub port: String,
-    #[tabled(rename = "cwd")]
-    pub cwd: String,
-    #[tabled(rename = "uptime")]
-    pub uptime: String,
-    #[tabled(rename = "policy")]
-    pub policy: String,
 }
 
 /// The markers of an app as one word for a table: `-`, `protected`, `ai-control` or both.
@@ -195,61 +139,142 @@ pub fn policy_text(protected: bool, ai_control: bool) -> String {
     }
 }
 
-impl From<&AppInfo> for StatusRowExtended {
-    fn from(info: &AppInfo) -> Self {
-        let status_colored = match info.state.status {
-            AppStatus::Running => "online".green().to_string(),
-            AppStatus::Stopped => "stopped".red().to_string(),
-            AppStatus::Errored => "errored".red().bold().to_string(),
-            AppStatus::Starting => "starting".yellow().to_string(),
-            AppStatus::Stopping => "stopping".yellow().to_string(),
-            AppStatus::Building => "building".cyan().to_string(),
-            AppStatus::Waiting => "waiting".cyan().to_string(),
-            AppStatus::Backoff => "backoff".yellow().to_string(),
-            AppStatus::Unhealthy => "unhealthy".red().to_string(),
-        };
-
-        // Get port from state first (actual running port), fall back to spec
-        let port = info
-            .state
-            .port
-            .or(info.spec.port)
-            .map(|p| p.to_string())
-            .unwrap_or_else(|| "-".to_string());
-
-        // Shorten cwd for display (show last 2 path components)
-        let cwd = shorten_path(&info.spec.cwd.display().to_string(), 30);
-
-        StatusRowExtended {
-            id: info.spec.id,
-            name: info.spec.name.clone(),
-            mode: info.spec.mode.to_string(),
-            pid: info
-                .state
-                .pid
-                .map(|p| p.to_string())
-                .unwrap_or_else(|| "-".to_string()),
-            restarts: info.state.restarts.to_string(),
-            status: status_colored,
-            port,
-            cwd,
-            uptime: format_duration(info.state.uptime_secs),
-            policy: policy_text(info.spec.protected, info.spec.ai_control),
-        }
+/// A value that is only a placeholder (`-`) recedes.
+fn quiet_dash(text: String) -> Cell {
+    if text == "-" {
+        Cell::styled(text, Role::Dim)
+    } else {
+        Cell::plain(text)
     }
 }
 
-/// Truncate to at most `max` characters, ending in "…" when shortened.
-/// Works on characters, so multi-byte names never hit a byte boundary.
-pub fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
+/// The header of the restart count: the arrow it always had, or letters where glyphs are off.
+fn restarts_header(theme: &Theme) -> &'static str {
+    if theme.unicode() {
+        "↺"
+    } else {
+        "RST"
     }
-    if max == 0 {
-        return String::new();
+}
+
+/// The cells every status table starts with: id, name, state, restarts.
+fn leading_cells(theme: &Theme, info: &AppInfo) -> Vec<Cell> {
+    let restarts = info.state.restarts;
+    vec![
+        Cell::styled(info.spec.id.to_string(), Role::Dim),
+        Cell::styled(sanitize_terminal(&info.spec.name), Role::Strong),
+        status_badge(theme, info.state.status),
+        Cell::styled(
+            restarts.to_string(),
+            if restarts == 0 { Role::Dim } else { Role::Warn },
+        ),
+    ]
+}
+
+fn pid_text(info: &AppInfo) -> String {
+    info.state
+        .pid
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+/// The status table: who is there, how they are, what they use. The column a narrow terminal
+/// loses first has the highest number; name and state always stay.
+pub fn status_table(theme: &Theme, apps: &[AppInfo], max: Option<usize>) -> Vec<String> {
+    let columns = [
+        Column::right("ID", 1),
+        Column::left("NAME", 0).flexible(12),
+        Column::left("STATUS", 0),
+        Column::right(restarts_header(theme), 5),
+        Column::right("CPU", 2),
+        Column::right("MEM", 3),
+        Column::right("UPTIME", 4),
+        Column::right("PID", 9),
+        Column::left("MODE", 10),
+    ];
+    let rows: Vec<Vec<Cell>> = apps
+        .iter()
+        .map(|info| {
+            // the numbers of an app without a process are leftovers: they recede
+            let live = |text: String| {
+                if info.state.status.has_child() {
+                    Cell::plain(text)
+                } else {
+                    Cell::styled(text, Role::Dim)
+                }
+            };
+            let mut cells = leading_cells(theme, info);
+            cells.extend([
+                live(format!("{:.1}%", info.state.cpu_percent)),
+                live(format_bytes(info.state.memory_bytes)),
+                live(format_duration(info.state.uptime_secs)),
+                Cell::styled(pid_text(info), Role::Dim),
+                Cell::styled(sanitize_terminal(&info.spec.mode.to_string()), Role::Dim),
+            ]);
+            cells
+        })
+        .collect();
+    table::render(theme, &columns, &rows, max)
+}
+
+/// The status table of `--more`: where each app runs instead of what it uses.
+pub fn status_table_extended(theme: &Theme, apps: &[AppInfo], max: Option<usize>) -> Vec<String> {
+    let columns = [
+        Column::right("ID", 1),
+        Column::left("NAME", 0).flexible(12),
+        Column::left("STATUS", 0),
+        Column::right(restarts_header(theme), 5),
+        Column::right("UPTIME", 4),
+        Column::right("PID", 9),
+        Column::left("MODE", 10),
+        Column::right("PORT", 7),
+        Column::left("POLICY", 8),
+        Column::left("CWD", 6).flexible(12),
+    ];
+    let rows: Vec<Vec<Cell>> = apps
+        .iter()
+        .map(|info| {
+            // the port the app really listens on, else the one it was given
+            let port = info
+                .state
+                .port
+                .or(info.spec.port)
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            let policy = policy_text(info.spec.protected, info.spec.ai_control);
+            let cwd = sanitize_terminal(&shorten_path(&info.spec.cwd.display().to_string(), 30));
+            let mut cells = leading_cells(theme, info);
+            cells.extend([
+                Cell::plain(format_duration(info.state.uptime_secs)),
+                Cell::styled(pid_text(info), Role::Dim),
+                Cell::styled(sanitize_terminal(&info.spec.mode.to_string()), Role::Dim),
+                quiet_dash(port),
+                if policy == "-" {
+                    Cell::styled(policy, Role::Dim)
+                } else {
+                    Cell::styled(policy, Role::Accent)
+                },
+                Cell::styled(cwd, Role::Dim),
+            ]);
+            cells
+        })
+        .collect();
+    table::render(theme, &columns, &rows, max)
+}
+
+fn print_no_processes() {
+    println!("No processes running");
+    print_hint("Start one with: oxidepm start <target>");
+}
+
+pub fn print_status_table(apps: &[AppInfo]) {
+    if apps.is_empty() {
+        print_no_processes();
+        return;
     }
-    let kept: String = s.chars().take(max - 1).collect();
-    format!("{}…", kept)
+    for line in status_table(&style::out(), apps, style::stdout_width()) {
+        println!("{line}");
+    }
 }
 
 /// Shorten a path for display by keeping last components
@@ -285,18 +310,13 @@ pub fn print_status_table_extended(apps: &[AppInfo]) {
     }
 
     if apps.is_empty() {
-        println!("No processes running");
+        print_no_processes();
         return;
     }
 
-    let rows: Vec<StatusRowExtended> = apps.iter().map(StatusRowExtended::from).collect();
-
-    let table = Table::new(rows)
-        .with(Style::rounded())
-        .with(Modify::new(Columns::first()).with(Alignment::right()))
-        .to_string();
-
-    println!("{}", table);
+    for line in status_table_extended(&style::out(), apps, style::stdout_width()) {
+        println!("{line}");
+    }
 }
 
 /// JSON representation of detailed app info
@@ -393,89 +413,129 @@ pub fn print_app_detail(info: &AppInfo, reveal: bool) {
         return;
     }
 
-    println!("{}", "─".repeat(50));
-    println!("  {} │ {}", "Name".bold(), info.spec.name);
-    println!("  {} │ {}", "ID".bold(), info.spec.id);
-    println!("  {} │ {}", "Mode".bold(), info.spec.mode);
-    println!(
-        "  {} │ {}",
-        "Status".bold(),
-        format_status(info.state.status)
-    );
-    println!(
-        "  {} │ {}",
-        "PID".bold(),
-        info.state
-            .pid
-            .map(|p| p.to_string())
-            .unwrap_or_else(|| "-".to_string())
-    );
-    println!("  {} │ {}", "Restarts".bold(), info.state.restarts);
-    println!(
-        "  {} │ {}",
-        "Uptime".bold(),
-        format_duration(info.state.uptime_secs)
-    );
-    println!("  {} │ {:.1}%", "CPU".bold(), info.state.cpu_percent);
-    println!(
-        "  {} │ {}",
-        "Memory".bold(),
-        format_bytes(info.state.memory_bytes)
-    );
-    println!("{}", "─".repeat(50));
-    println!("  {} │ {}", "Command".bold(), info.spec.command);
-    println!("  {} │ {}", "CWD".bold(), info.spec.cwd.display());
+    for line in app_detail(&style::out(), info, reveal) {
+        println!("{line}");
+    }
+}
+
+/// A labelled value of a detail view.
+pub struct Field {
+    pub label: String,
+    pub value: String,
+    pub role: Option<Role>,
+}
+
+impl Field {
+    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Field {
+        Field {
+            label: label.into(),
+            value: value.into(),
+            role: None,
+        }
+    }
+
+    pub fn styled(label: impl Into<String>, value: impl Into<String>, role: Role) -> Field {
+        Field {
+            role: Some(role),
+            ..Field::new(label, value)
+        }
+    }
+}
+
+/// Groups of labelled values as lines: `Label:  value`, the values in one column, a blank line
+/// between groups. Labels are dim, so the values are what the eye lands on.
+pub fn field_lines(theme: &Theme, groups: &[Vec<Field>]) -> Vec<String> {
+    let width = groups
+        .iter()
+        .flatten()
+        .map(|f| f.label.chars().count() + 1)
+        .max()
+        .unwrap_or(0);
+    let mut lines = Vec::new();
+    for group in groups.iter().filter(|g| !g.is_empty()) {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        for field in group {
+            let label = format!("{}:", field.label);
+            let pad = " ".repeat(width.saturating_sub(label.chars().count()) + 2);
+            let value = match field.role {
+                Some(role) => theme.paint(role, &field.value),
+                None => field.value.clone(),
+            };
+            lines.push(format!("{}{pad}{value}", theme.paint(Role::Dim, &label)));
+        }
+    }
+    lines
+}
+
+/// The detail view of one app: how it is, what it runs, its limits, and (with `reveal`) its
+/// environment and hooks.
+pub fn app_detail(theme: &Theme, info: &AppInfo, reveal: bool) -> Vec<String> {
+    let badge = status_badge(theme, info.state.status);
+    let state = vec![
+        Field::styled("Name", info.spec.name.clone(), Role::Strong),
+        Field::new("ID", info.spec.id.to_string()),
+        Field::new("Mode", info.spec.mode.to_string()),
+        Field {
+            label: "Status".into(),
+            value: badge.text,
+            role: badge.role,
+        },
+        Field::new(
+            "PID",
+            info.state
+                .pid
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        Field::new("Restarts", info.state.restarts.to_string()),
+        Field::new("Uptime", format_duration(info.state.uptime_secs)),
+        Field::new("CPU", format!("{:.1}%", info.state.cpu_percent)),
+        Field::new("Memory", format_bytes(info.state.memory_bytes)),
+    ];
+
+    let mut command = vec![
+        Field::new("Command", info.spec.command.clone()),
+        Field::new("CWD", info.spec.cwd.display().to_string()),
+    ];
     if !info.spec.args.is_empty() {
-        println!("  {} │ {:?}", "Args".bold(), info.spec.args);
+        command.push(Field::new("Args", format!("{:?}", info.spec.args)));
     }
     if !info.spec.tags.is_empty() {
-        println!("  {} │ {:?}", "Tags".bold(), info.spec.tags);
+        command.push(Field::new("Tags", format!("{:?}", info.spec.tags)));
     }
+
+    let mut limits = Vec::new();
     if let Some(max_mem) = info.spec.max_memory_mb {
-        println!("  {} │ {}MB", "Max Memory".bold(), max_mem);
+        limits.push(Field::new("Max Memory", format!("{max_mem}MB")));
     }
     if let Some(max_uptime) = info.spec.max_uptime_secs {
-        println!(
-            "  {} │ {}",
-            "Max Uptime".bold(),
-            format_duration(max_uptime)
-        );
+        limits.push(Field::new("Max Uptime", format_duration(max_uptime)));
     }
     if let Some(code) = info.state.last_exit_code {
-        println!("  {} │ {}", "Last Exit".bold(), code);
+        limits.push(Field::new("Last Exit", code.to_string()));
     }
     if info.spec.protected || info.spec.ai_control {
-        println!(
-            "  {} │ {}",
-            "Policy".bold(),
-            policy_text(info.spec.protected, info.spec.ai_control)
-        );
+        limits.push(Field::styled(
+            "Policy",
+            policy_text(info.spec.protected, info.spec.ai_control),
+            Role::Accent,
+        ));
     }
+
+    let mut revealed = Vec::new();
     if reveal {
         let mut env: Vec<_> = info.spec.env.iter().collect();
         env.sort();
         for (key, value) in env {
-            println!("  {} │ {}={}", "Env".bold(), key, value);
+            revealed.push(Field::new("Env", format!("{key}={value}")));
         }
         for (name, script) in hook_pairs(info) {
-            println!("  {} │ {}", format!("Hook {}", name).bold(), script);
+            revealed.push(Field::new(format!("Hook {name}"), script.clone()));
         }
     }
-    println!("{}", "─".repeat(50));
-}
-
-fn format_status(status: AppStatus) -> String {
-    match status {
-        AppStatus::Running => "online".green().to_string(),
-        AppStatus::Stopped => "stopped".red().to_string(),
-        AppStatus::Errored => "errored".red().bold().to_string(),
-        AppStatus::Starting => "starting".yellow().to_string(),
-        AppStatus::Stopping => "stopping".yellow().to_string(),
-        AppStatus::Building => "building".cyan().to_string(),
-        AppStatus::Waiting => "waiting".cyan().to_string(),
-        AppStatus::Backoff => "backoff".yellow().to_string(),
-        AppStatus::Unhealthy => "unhealthy".red().to_string(),
-    }
+    field_lines(theme, &[state, command, limits, revealed])
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -511,15 +571,46 @@ pub fn format_duration(secs: u64) -> String {
 }
 
 pub fn print_success(message: &str) {
-    println!("{} {}", "✓".green(), message);
+    println!("{} {}", style::out().mark_ok(), message);
 }
 
+/// The last message `print_error` wrote, so the same words are not said twice on a terminal.
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
 pub fn print_error(message: &str) {
-    eprintln!("{} {}", "✗".red(), message);
+    eprintln!("{} {}", style::err().mark_error(), message);
+    if let Ok(mut last) = LAST_ERROR.lock() {
+        *last = Some(message.to_string());
+    }
+}
+
+/// The error a command ended with. Pipes and files get the `Error: ...` line they always got.
+/// A terminal gets it as an error line like any other, unless the command already printed
+/// these very words.
+pub fn print_failure(message: &str) {
+    let theme = style::err();
+    if !theme.styled() {
+        eprintln!("Error: {message}");
+        return;
+    }
+    let said = LAST_ERROR
+        .lock()
+        .is_ok_and(|last| last.as_deref() == Some(message));
+    if !said {
+        eprintln!("{} {}", theme.mark_error(), message);
+    }
 }
 
 pub fn print_info(message: &str) {
-    println!("{} {}", "ℹ".blue(), message);
+    println!("{} {}", style::out().mark_info(), message);
+}
+
+/// A next step, shown on a terminal only: scripts never see it.
+pub fn print_hint(message: &str) {
+    let theme = style::out();
+    if theme.styled() {
+        println!("  {}", theme.paint(Role::Dim, message));
+    }
 }
 
 /// Print logs in JSON format if enabled
@@ -543,15 +634,16 @@ pub fn print_plan(plan: &DryRunPlan) -> anyhow::Result<()> {
     if is_json_mode() {
         println!("{}", serde_json::to_string_pretty(plan)?);
     } else {
+        let theme = style::out();
         match &plan.decision {
             PolicyDecision::Allow => println!(
                 "{} Dry run of '{}': this is what would happen. Nothing was changed.",
-                "ℹ".blue(),
+                theme.mark_info(),
                 sanitize_terminal(&plan.op)
             ),
             PolicyDecision::Deny { code, message } => println!(
                 "{} Dry run of '{}': refused ({}): {}",
-                "✗".red(),
+                theme.mark_error(),
                 sanitize_terminal(&plan.op),
                 sanitize_terminal(code.as_str()),
                 sanitize_terminal(message)
@@ -576,17 +668,18 @@ pub fn print_plan(plan: &DryRunPlan) -> anyhow::Result<()> {
                 .as_deref()
                 .map(|d| format!("  {}", sanitize_terminal(d)))
                 .unwrap_or_default();
+            let action = sanitize_terminal(&item.action);
+            let pad = " ".repeat(width.saturating_sub(action.chars().count()));
             println!(
-                "  {:<width$}  {}{}{}",
-                sanitize_terminal(&item.action),
-                sanitize_terminal(&item.name),
-                order,
-                detail,
-                width = width
+                "  {}{pad}  {}{}{}",
+                theme.paint(Role::Accent, &action),
+                theme.paint(Role::Strong, &sanitize_terminal(&item.name)),
+                theme.paint(Role::Dim, &order),
+                theme.paint(Role::Dim, &detail),
             );
         }
         for warning in &plan.warnings {
-            println!("  {} {}", "!".yellow(), sanitize_terminal(warning));
+            println!("  {} {}", theme.mark_warn(), sanitize_terminal(warning));
         }
     }
     match &plan.decision {
@@ -600,18 +693,6 @@ mod tests {
     use super::*;
     use oxidepm_core::{AppSpec, RunState, Runtime};
     use std::path::PathBuf;
-
-    #[test]
-    fn truncate_chars_handles_multibyte_names() {
-        let name = "é".repeat(19);
-        let t = truncate_chars(&name, 16);
-        assert_eq!(t.chars().count(), 16);
-        assert!(t.ends_with('…'));
-        assert_eq!(truncate_chars("short", 16), "short");
-        assert_eq!(truncate_chars("exactly-sixteen!", 16), "exactly-sixteen!");
-        assert_eq!(truncate_chars("日本語のプロセス名前", 4), "日本語…");
-        assert_eq!(truncate_chars("abc", 0), "");
-    }
 
     #[test]
     fn shorten_path_handles_multibyte_paths() {
@@ -659,7 +740,8 @@ mod tests {
             serde_json::json!({"hold_reason": "disk\u{1b}[2Kfull"}),
         );
         let waiting = snapshot_json("api", serde_json::json!({"wait_reason": "waiting for db"}));
-        let notes = status_notes(&[plain, held, open_hold, waiting]);
+        let apps = [plain, held, open_hold, waiting];
+        let notes = status_notes(&Theme::PLAIN, &apps);
         assert_eq!(
             notes,
             vec![
@@ -667,6 +749,16 @@ mod tests {
                 "held     cron: disk\u{FFFD}[2Kfull".to_string(),
                 "waiting  api: waiting for db".to_string(),
             ]
+        );
+        // on a terminal the same words, with the label and the name set off
+        let styled = status_notes(&Theme::detect(&|_| None, true), &apps);
+        assert_eq!(
+            styled[0],
+            "\x1b[33mheld\x1b[0m     \x1b[1mworker\x1b[0m: maintenance\x1b[2m (until 2030-01-01 12:00 UTC)\x1b[0m"
+        );
+        assert_eq!(
+            styled[2],
+            "\x1b[34mwaiting\x1b[0m  \x1b[1mapi\x1b[0m: waiting for db"
         );
     }
 
@@ -708,18 +800,97 @@ mod tests {
     }
 
     #[test]
-    fn test_status_row_from_app_info() {
+    fn the_status_table_shows_the_app_in_plain_text() {
         let info = create_test_app_info();
-        let row = StatusRow::from(&info);
+        assert_eq!(
+            status_table(&Theme::PLAIN, std::slice::from_ref(&info), None),
+            [
+                "ID  NAME      STATUS  ↺    CPU     MEM  UPTIME   PID  MODE",
+                " 1  test-app  online  0  15.5%  128.0M   1h 0m  1234  node",
+            ]
+        );
+    }
 
-        assert_eq!(row.id, 1);
-        assert_eq!(row.name, "test-app");
-        assert_eq!(row.mode, "node");
-        assert_eq!(row.pid, "1234");
-        assert_eq!(row.uptime, "1h 0m");
-        assert_eq!(row.restarts, "0");
-        assert_eq!(row.cpu, "15.5%");
-        assert_eq!(row.mem, "128.0M");
+    #[test]
+    fn every_state_has_its_word_and_a_badge_on_a_terminal() {
+        let terminal = Theme::detect(&|_| None, true);
+        let ascii = Theme::detect(&|key| (key == "LANG").then(|| "C".to_string()), true);
+        for (status, word, badge) in [
+            (AppStatus::Running, "online", "\x1b[32m● online\x1b[0m"),
+            (AppStatus::Stopped, "stopped", "\x1b[2m○ stopped\x1b[0m"),
+            (AppStatus::Errored, "errored", "\x1b[1;31m✗ errored\x1b[0m"),
+            (AppStatus::Starting, "starting", "\x1b[33m◌ starting\x1b[0m"),
+            (AppStatus::Stopping, "stopping", "\x1b[33m◌ stopping\x1b[0m"),
+            (AppStatus::Building, "building", "\x1b[34m◌ building\x1b[0m"),
+            (AppStatus::Waiting, "waiting", "\x1b[34m◌ waiting\x1b[0m"),
+            (AppStatus::Backoff, "backoff", "\x1b[33m↻ backoff\x1b[0m"),
+            (
+                AppStatus::Unhealthy,
+                "unhealthy",
+                "\x1b[31m▲ unhealthy\x1b[0m",
+            ),
+        ] {
+            assert_eq!(status_word(status), word);
+            // pipes and NO_COLOR: the word and nothing else
+            assert_eq!(status_badge(&Theme::PLAIN, status).text, word);
+            let cell = status_badge(&terminal, status);
+            assert_eq!(terminal.paint(cell.role.unwrap(), &cell.text), badge);
+            // no glyph where the locale cannot draw one
+            assert_eq!(status_badge(&ascii, status).text, word);
+        }
+    }
+
+    #[test]
+    fn the_detail_view_lines_its_values_up() {
+        let info = create_test_app_info();
+        assert_eq!(
+            app_detail(&Theme::PLAIN, &info, false),
+            [
+                "Name:        test-app",
+                "ID:          1",
+                "Mode:        node",
+                "Status:      online",
+                "PID:         1234",
+                "Restarts:    0",
+                "Uptime:      1h 0m",
+                "CPU:         15.5%",
+                "Memory:      128.0M",
+                "",
+                "Command:     server.js",
+                "CWD:         /app",
+                "Tags:        [\"web\", \"production\"]",
+                "",
+                "Max Memory:  512MB",
+                "Max Uptime:  1d 0h",
+            ]
+        );
+        let styled = app_detail(&Theme::detect(&|_| None, true), &info, false);
+        assert_eq!(
+            styled[0],
+            "\x1b[2mName:\x1b[0m        \x1b[1mtest-app\x1b[0m"
+        );
+        assert_eq!(
+            styled[3],
+            "\x1b[2mStatus:\x1b[0m      \x1b[32m● online\x1b[0m"
+        );
+    }
+
+    #[test]
+    fn the_detail_view_shows_environment_and_hooks_only_when_revealed() {
+        let mut info = create_test_app_info();
+        info.spec.env.insert("FOO".into(), "bar".into());
+        info.spec.hooks.on_start = Some("echo up".into());
+        let hidden = app_detail(&Theme::PLAIN, &info, false).join("\n");
+        assert!(!hidden.contains("FOO") && !hidden.contains("echo up"));
+        let shown = app_detail(&Theme::PLAIN, &info, true);
+        assert!(
+            shown.contains(&"Env:            FOO=bar".to_string()),
+            "{shown:?}"
+        );
+        assert!(
+            shown.contains(&"Hook on_start:  echo up".to_string()),
+            "{shown:?}"
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ use crate::output::{
     is_json_mode, print_error, print_status_snapshot, print_status_table,
     print_status_table_extended, status_notes,
 };
+use crate::style::{self, Role};
 
 pub async fn execute(show_more: bool, lanes: bool) -> Result<()> {
     let client = super::get_client();
@@ -33,7 +34,7 @@ pub async fn execute(show_more: bool, lanes: bool) -> Result<()> {
                 if let Ok(Response::StatusSnapshot { apps }) =
                     super::send(&client, &Request::StatusSnapshot).await
                 {
-                    for note in status_notes(&apps) {
+                    for note in status_notes(&crate::style::out(), &apps) {
                         println!("{note}");
                     }
                 }
@@ -78,13 +79,29 @@ pub async fn execute_daemon() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&json)?);
                 return Ok(());
             }
-            println!("audit log:    {audit}");
+            // the same words for pipes and terminals; a terminal also gets them weighted
+            let theme = style::out();
+            let label = |text: &str| theme.paint(Role::Dim, text);
+            let fine = |good: bool| if good { Role::Ok } else { Role::Warn };
+            println!(
+                "{}    {}",
+                label("audit log:"),
+                theme.paint(fine(audit == "ok"), &audit)
+            );
             if audit_lost > 0 {
-                println!("audit lines lost: {audit_lost}");
+                println!(
+                    "{} {}",
+                    label("audit lines lost:"),
+                    theme.paint(Role::Warn, &audit_lost.to_string())
+                );
             }
             println!(
-                "agent socket: {}",
-                if agent_socket { "bound" } else { "not bound" }
+                "{} {}",
+                label("agent socket:"),
+                theme.paint(
+                    fine(agent_socket),
+                    if agent_socket { "bound" } else { "not bound" }
+                )
             );
             if let Some(sandbox) = &sandbox {
                 let launcher = if sandbox.launcher {
@@ -92,18 +109,30 @@ pub async fn execute_daemon() -> Result<()> {
                 } else {
                     "launcher NOT installed"
                 };
-                println!("sandbox:      {} ({launcher})", sandbox.summary);
+                println!(
+                    "{}      {} ({})",
+                    label("sandbox:"),
+                    sandbox.summary,
+                    theme.paint(fine(sandbox.launcher), launcher)
+                );
             }
             for adapter in &adapters {
                 match &adapter.note {
-                    Some(note) => {
-                        println!("adapter {}: {} ({})", adapter.name, adapter.state, note)
-                    }
-                    None => println!("adapter {}: {}", adapter.name, adapter.state),
+                    Some(note) => println!(
+                        "{} {} ({})",
+                        label(&format!("adapter {}:", adapter.name)),
+                        adapter.state,
+                        note
+                    ),
+                    None => println!(
+                        "{} {}",
+                        label(&format!("adapter {}:", adapter.name)),
+                        adapter.state
+                    ),
                 }
             }
             for warning in &warnings {
-                println!("warning: {warning}");
+                println!("{} {warning}", theme.paint(Role::Warn, "warning:"));
             }
             Ok(())
         }

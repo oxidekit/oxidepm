@@ -106,7 +106,7 @@ pub async fn fallback(error: clap::Error) -> ! {
     match result {
         Ok(code) => std::process::exit(code),
         Err(e) => {
-            eprintln!("Error: {e:#}");
+            crate::output::print_failure(&format!("{e:#}"));
             std::process::exit(1);
         }
     }

@@ -6,12 +6,14 @@ compile_error!("OxidePM supports Linux only");
 use std::io::{self, IsTerminal};
 
 use anyhow::Result;
-use clap::Parser;
+use clap::FromArgMatches;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 mod cli;
 mod commands;
 mod output;
+mod style;
+mod table;
 
 use cli::{Cli, Commands, DryRun, ImportCommand, PolicyCommands};
 use commands::*;
@@ -19,7 +21,11 @@ use commands::*;
 #[tokio::main]
 async fn main() -> Result<()> {
     // Initialize logging based on verbosity
-    let cli = match Cli::try_parse() {
+    let mut command = cli::command();
+    let parsed = command
+        .try_get_matches_from_mut(std::env::args_os())
+        .and_then(|matches| Cli::from_arg_matches(&matches).map_err(|e| e.format(&mut command)));
+    let cli = match parsed {
         Ok(cli) => cli,
         // a command clap does not know may be a verb of an adapter
         Err(e) if e.kind() == clap::error::ErrorKind::InvalidSubcommand => {
@@ -52,7 +58,7 @@ async fn main() -> Result<()> {
             )),
         };
         if let Some(message) = refusal {
-            eprintln!("Error: {message}");
+            output::print_failure(&message);
             std::process::exit(2);
         }
     }
@@ -146,10 +152,10 @@ async fn main() -> Result<()> {
     if let Err(e) = result {
         // a refusal that asks the user for something (a hash to pin, a fingerprint to pass)
         if let Some(refusal) = e.downcast_ref::<adapter::Refusal>() {
-            eprintln!("Error: {refusal}");
+            output::print_failure(&refusal.to_string());
             std::process::exit(2);
         }
-        eprintln!("Error: {:#}", e);
+        output::print_failure(&format!("{:#}", e));
         std::process::exit(1);
     }
 

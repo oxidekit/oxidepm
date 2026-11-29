@@ -1,0 +1,3 @@
+\x1b[2mNAME\x1b[0m    \x1b[2mKIND\x1b[0m     \x1b[2mVERSION\x1b[0m    \x1b[2mSTATE\x1b[0m            \x1b[2mTRUST\x1b[0m
+\x1b[1mui-tui\x1b[0m  \x1b[2mtool\x1b[0m     0.4.0      \x1b[2mdisabled\x1b[0m         signed test-key
+        \x1b[2mRestart to apply changes\x1b[0m

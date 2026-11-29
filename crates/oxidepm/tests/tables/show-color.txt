@@ -1,0 +1,14 @@
+\x1b[2mName:\x1b[0m      \x1b[1mweb\x1b[0m
+\x1b[2mID:\x1b[0m        2
+\x1b[2mMode:\x1b[0m      cmd
+\x1b[2mStatus:\x1b[0m    \x1b[32m● online\x1b[0m
+\x1b[2mPID:\x1b[0m       1234
+\x1b[2mRestarts:\x1b[0m  0
+\x1b[2mUptime:\x1b[0m    1h 1m
+\x1b[2mCPU:\x1b[0m       15.5%
+\x1b[2mMemory:\x1b[0m    128.0M
+
+\x1b[2mCommand:\x1b[0m   sleep
+\x1b[2mCWD:\x1b[0m       /srv/web
+
+\x1b[2mPolicy:\x1b[0m    \x1b[34mprotected\x1b[0m

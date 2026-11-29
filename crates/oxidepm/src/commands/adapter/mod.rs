@@ -10,7 +10,6 @@ mod preview;
 mod stage;
 
 use anyhow::{bail, Result};
-use colored::Colorize;
 use oxidepm_adapter_proto::{host_target, Kind, Manifest, SUPPORTED_PROTOCOLS};
 use oxidepm_core::{constants, Paths};
 use oxidepm_db::AdapterRepository;
@@ -19,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cli::{AdapterArgs, AdapterCommand, ImportArgs, UpdateArgs};
 use crate::output::is_json_mode;
+use crate::style::{self, Role};
 use preview::{sanitize, Machine, Preview};
 use stage::{Source, StageOpts, Staged};
 
@@ -150,9 +150,18 @@ fn print_rows(rows: &[Row], fetched: &index_src::Fetched) -> Result<()> {
         .max()
         .unwrap_or(4)
         .max(4);
+    // padded first, painted after: the columns are the same with and without colour
+    let theme = style::out();
+    let cell = |role: Role, text: &str, width: usize| {
+        let pad = " ".repeat(width.saturating_sub(text.chars().count()));
+        format!("{}{pad}", theme.paint(role, text))
+    };
     println!(
-        "{:<width$}  {:<7}  {:<8}  SUMMARY",
-        "NAME", "KIND", "VERSION"
+        "{}  {}  {}  {}",
+        cell(Role::Dim, "NAME", width),
+        cell(Role::Dim, "KIND", 7),
+        cell(Role::Dim, "VERSION", 8),
+        theme.paint(Role::Dim, "SUMMARY")
     );
     for r in rows {
         let kind = if r.kind == Kind::Service {
@@ -161,19 +170,20 @@ fn print_rows(rows: &[Row], fetched: &index_src::Fetched) -> Result<()> {
             "tool"
         };
         println!(
-            "{:<width$}  {:<7}  {:<8}  {}",
-            sanitize(&r.name, false),
-            kind,
+            "{}  {}  {:<8}  {}",
+            cell(Role::Strong, &sanitize(&r.name, false), width),
+            cell(Role::Dim, kind, 7),
             sanitize(&r.version, false),
             sanitize(&r.summary, false)
         );
     }
-    println!(
-        "\nIndex {} (sequence {}), signed by key {} (official)",
+    let footer = format!(
+        "Index {} (sequence {}), signed by key {} (official)",
         sanitize(&fetched.origin, false),
         fetched.verified.index.sequence,
         fetched.verified.signed_by.key_id
     );
+    println!("\n{}", theme.paint(Role::Dim, &footer));
     Ok(())
 }
 
@@ -261,7 +271,7 @@ async fn info(name: &str) -> Result<()> {
     };
     println!(
         "{} ({})  {}",
-        sanitize(&adapter.name, false).bold(),
+        style::out().paint(Role::Strong, &sanitize(&adapter.name, false)),
         kind,
         sanitize(&adapter.summary, false)
     );
@@ -418,7 +428,10 @@ async fn import(args: ImportArgs, dry_run: bool) -> Result<()> {
         if dry_run {
             // the staging directory is deleted when `staged` is dropped
             if !is_json_mode() {
-                println!("\n{} Dry run: verified, nothing was installed.", "ℹ".blue());
+                println!(
+                    "\n{} Dry run: verified, nothing was installed.",
+                    style::out().mark_info()
+                );
             }
             continue;
         }
@@ -497,7 +510,12 @@ async fn update(args: UpdateArgs, dry_run: bool) -> Result<()> {
         match update_one(name, &args, dry_run).await {
             Ok(()) => {}
             Err(e) if args.all => {
-                eprintln!("{} {}: {:#}", "✗".red(), sanitize(name, false), e);
+                eprintln!(
+                    "{} {}: {:#}",
+                    style::err().mark_error(),
+                    sanitize(name, false),
+                    e
+                );
                 failed.push(name.clone());
             }
             Err(e) => return Err(e),
@@ -554,7 +572,11 @@ async fn update_one(name: &str, args: &UpdateArgs, dry_run: bool) -> Result<()> 
         Err(e) => {
             if let Some(up) = e.downcast_ref::<stage::UpToDate>() {
                 if !is_json_mode() {
-                    println!("{} {}", "✓".green(), sanitize(&up.to_string(), false));
+                    println!(
+                        "{} {}",
+                        style::out().mark_ok(),
+                        sanitize(&up.to_string(), false)
+                    );
                 }
                 return Ok(());
             }
@@ -576,7 +598,10 @@ async fn update_one(name: &str, args: &UpdateArgs, dry_run: bool) -> Result<()> 
     show_preview(&staged, next, Some(&installed));
     if dry_run {
         if !is_json_mode() {
-            println!("\n{} Dry run: verified, nothing was installed.", "ℹ".blue());
+            println!(
+                "\n{} Dry run: verified, nothing was installed.",
+                style::out().mark_info()
+            );
         }
         return Ok(());
     }
