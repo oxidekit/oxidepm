@@ -24,7 +24,7 @@ tokio = { workspace = true, optional = true }
 minisign-verify = "0.3"
 base64 = "0.22"
 # test-support only: a throwaway signing key for tests (never in a normal build)
-ed25519-dalek = { version = "2", optional = true }
+ed25519-dalek = { version = "3", optional = true }
 blake2 = { version = "0.10", optional = true }
 
 [dev-dependencies]
