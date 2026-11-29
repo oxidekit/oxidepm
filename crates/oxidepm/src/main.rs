@@ -87,6 +87,7 @@ async fn main() -> Result<()> {
             command: ImportCommand::Procfile(args),
         } => import::execute(args),
         Commands::Stop { selector } => stop::execute(&selector).await,
+        Commands::Reap { app, list, .. } => reap::execute(app, list).await,
         Commands::Restart { selector } => restart::execute(&selector).await,
         Commands::Hold {
             app,

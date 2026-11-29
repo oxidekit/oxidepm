@@ -44,8 +44,10 @@ impl Commands {
         match self {
             // The preflight verb runs before the start request.
             Commands::Start(args) if args.check => DryRun::None,
+            Commands::Reap { list: true, .. } => DryRun::ReadOnly,
             Commands::Start(_)
             | Commands::Stop { .. }
+            | Commands::Reap { .. }
             | Commands::Restart { .. }
             | Commands::Reload { .. }
             | Commands::Hold { .. }
@@ -95,6 +97,7 @@ impl Commands {
             Commands::Start(_) => "start",
             Commands::Import { .. } => "import procfile",
             Commands::Stop { .. } => "stop",
+            Commands::Reap { .. } => "reap",
             Commands::Restart { .. } => "restart",
             Commands::Hold { .. } => "hold",
             Commands::Release { .. } => "release",
@@ -169,6 +172,19 @@ pub enum Commands {
     Stop {
         /// Process name, id, or "all"
         selector: String,
+    },
+
+    /// List or end survivors of completed jobs
+    Reap {
+        /// App name or ID
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        app: Option<String>,
+        /// Include all apps
+        #[arg(long)]
+        all: bool,
+        /// List survivors without signalling them
+        #[arg(long)]
+        list: bool,
     },
 
     /// Restart process(es)

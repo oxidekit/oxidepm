@@ -170,6 +170,9 @@ pub struct AppConfig {
     /// `max_restarts` inside this many seconds are a crash loop (default 600).
     pub crash_window: Option<u64>,
     pub kill_timeout: Option<u64>,
+    /// Clean up recorded survivors automatically when a job ends.
+    #[serde(default)]
+    pub reap_on_exit: bool,
     #[serde(default)]
     pub no_autorestart: bool,
     // New fields for clustering and port management
@@ -598,6 +601,7 @@ impl AppConfig {
             env,
             restart_policy,
             kill_timeout_ms: self.kill_timeout.unwrap_or(DEFAULT_KILL_TIMEOUT_MS),
+            reap_on_exit: self.reap_on_exit,
             created_at: chrono::Utc::now(),
             instances: self.instances,
             instance_id: None,
@@ -1132,6 +1136,13 @@ mod strict_tests {
         )
         .unwrap();
         assert!(y.into_specs(Path::new("/")).unwrap()[0].ai_control);
+    }
+
+    #[test]
+    fn reaping_on_exit_is_opt_in() {
+        let config = "[[apps]]\nname = \"x\"\nbinary = \"/bin/true\"\n";
+        assert!(!one(config).reap_on_exit);
+        assert!(one(&format!("{config}reap_on_exit = true\n")).reap_on_exit);
     }
 
     #[test]

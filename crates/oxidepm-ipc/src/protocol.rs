@@ -26,6 +26,7 @@ pub const FEATURES: &[&str] = &[
     "dry-run",
     "streaming",
     "hold",
+    "reap",
 ];
 
 /// One request line on the wire: the request plus who sent it and with what rights.
@@ -266,6 +267,13 @@ pub enum Request {
     /// Stop process(es)
     Stop { selector: Selector },
 
+    /// Inspect or end recorded survivors of completed jobs.
+    Reap {
+        selector: Selector,
+        #[serde(default)]
+        list: bool,
+    },
+
     /// Restart process(es)
     Restart { selector: Selector },
 
@@ -357,6 +365,7 @@ impl Request {
             Request::Start { .. } => "start",
             Request::StartBatch { .. } => "start_batch",
             Request::Stop { .. } => "stop",
+            Request::Reap { .. } => "reap",
             Request::Restart { .. } => "restart",
             Request::SetHold { .. } => "set_hold",
             Request::ClearHold { .. } => "clear_hold",
@@ -413,6 +422,17 @@ pub struct PlannedItem {
     /// (stop, kill, a batch start). Absent when there is no order.
     #[serde(default)]
     pub order: Option<u32>,
+}
+
+/// A completed job with recorded survivors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReapJob {
+    pub id: u32,
+    pub name: String,
+    pub pgid: i32,
+    pub session: i32,
+    pub pids: Vec<u32>,
+    pub remaining: Vec<u32>,
 }
 
 impl PlannedItem {
@@ -532,6 +552,12 @@ pub enum Response {
         count: usize,
         #[serde(default)]
         items: Vec<ItemResult>,
+    },
+
+    Reaped {
+        method: String,
+        list: bool,
+        jobs: Vec<ReapJob>,
     },
 
     /// Restart response

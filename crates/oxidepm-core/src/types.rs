@@ -240,6 +240,9 @@ pub struct AppSpec {
     pub restart_policy: RestartPolicy,
     #[serde(default = "default_kill_timeout")]
     pub kill_timeout_ms: u64,
+    /// Clean up recorded survivors after an app or build job ends.
+    #[serde(default)]
+    pub reap_on_exit: bool,
     pub created_at: DateTime<Utc>,
     // Clustering
     #[serde(default = "default_instances")]
@@ -325,6 +328,7 @@ impl std::fmt::Debug for AppSpec {
             env,
             restart_policy,
             kill_timeout_ms,
+            reap_on_exit,
             created_at,
             instances,
             instance_id,
@@ -362,6 +366,7 @@ impl std::fmt::Debug for AppSpec {
             .field("env_keys", &env_keys)
             .field("restart_policy", restart_policy)
             .field("kill_timeout_ms", kill_timeout_ms)
+            .field("reap_on_exit", reap_on_exit)
             .field("created_at", created_at)
             .field("instances", instances)
             .field("instance_id", instance_id)
@@ -420,6 +425,7 @@ impl AppSpec {
             env: HashMap::new(),
             restart_policy: RestartPolicy::default(),
             kill_timeout_ms: DEFAULT_KILL_TIMEOUT_MS,
+            reap_on_exit: false,
             created_at: Utc::now(),
             instances: 1,
             instance_id: None,

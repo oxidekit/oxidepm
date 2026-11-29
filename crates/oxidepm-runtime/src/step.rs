@@ -890,6 +890,7 @@ pub async fn run_step(step: &CheckedStep, log: &mut BuildLog) -> Result<StepOutc
     let mut cap_err: Vec<u8> = Vec::new();
     let mut total: u64 = 0;
 
+    let mut cleanup = None;
     let result = {
         let pump = async {
             let mut b1 = vec![0u8; 16 * 1024];
@@ -923,15 +924,24 @@ pub async fn run_step(step: &CheckedStep, log: &mut BuildLog) -> Result<StepOutc
             }
         };
         tokio::time::timeout(step.timeout, async {
-            tokio::join!(child.finish_group(), pump).0
+            let finish = async {
+                let status = child.finish_group().await?;
+                cleanup = child.complete_job();
+                std::io::Result::Ok(status)
+            };
+            tokio::join!(finish, pump).0
         })
         .await
     };
+    if let Some(cleanup) = cleanup {
+        let _ = cleanup.await;
+    }
 
     let (exit_code, timed_out) = match result {
         Ok(Ok(status)) => (status.code(), false),
         Ok(Err(e)) => {
             child.kill_and_wait().await;
+            child.finish_job().await;
             return Err(Error::ProcessStartFailed(format!(
                 "step '{}': waiting failed: {e}",
                 step.id
@@ -939,6 +949,7 @@ pub async fn run_step(step: &CheckedStep, log: &mut BuildLog) -> Result<StepOutc
         }
         Err(_) => {
             child.kill_and_wait().await;
+            child.finish_job().await;
             (None, true)
         }
     };

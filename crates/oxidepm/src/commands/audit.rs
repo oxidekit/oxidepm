@@ -213,6 +213,19 @@ pub fn format_line(line: &Value) -> String {
             text(&line["first"]),
             text(&line["last"])
         ),
+        "note" if line["reap"].is_object() => {
+            let list = if line["reap"]["list"].as_bool() == Some(true) {
+                " --list"
+            } else {
+                ""
+            };
+            format!(
+                "{head} {actor} {}{list} {target} ({}) PIDs {}",
+                text(&line["op"]),
+                text(&line["reap"]["method"]),
+                line["reap"]["pids"]
+            )
+        }
         "note" => {
             let name = text(&line["adapter"]["name"]);
             let dropped = line["dropped"]

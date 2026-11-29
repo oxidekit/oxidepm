@@ -18,6 +18,7 @@ use super::handle::{
 use super::health_task::{self, HealthTask};
 use super::holds::{admission, held_restart, HoldView};
 use super::pids::{self, PidGuard, PidRecord, PidTable};
+use super::reaper::Reaper;
 use super::registry::Registry;
 use super::stats::{Counted, Kind, Stats};
 use super::store::AppStore;
@@ -29,6 +30,7 @@ use oxidepm_core::validate::{MAX_APP_TIMER_MS, MAX_APP_TIMER_SECS};
 use oxidepm_core::{AppSpec, AppStatus, Desired, Error, HealthAction, Paths, Result, RunState};
 use oxidepm_health::ScriptContext;
 use oxidepm_logs::{LogCapture, LogControl, RotationConfig};
+use oxidepm_runtime::spawn::JOB_OBSERVER;
 use oxidepm_runtime::{
     build_env, group_exists, kill_group, script_env, spawn_group, terminate_group, BuiltinRuntimes,
     GroupChild, LaunchPlan, Origin, Runner, RuntimeSource, Terminated,
@@ -67,6 +69,7 @@ pub struct ActorCtx {
     pub stats: Arc<Stats>,
     /// The live processes, mirrored to `pids.json` for the orphan sweep.
     pub pids: Arc<PidTable>,
+    pub(super) reaper: Arc<Reaper>,
     pub runtimes: RuntimeSourceRef,
     /// Bounds the apps that are in their build-and-spawn phase at once. A permit is taken only
     /// after the dependency gate has passed and given back when the launch is over, so an app
@@ -1249,6 +1252,7 @@ impl ProcessActor {
             Arc::clone(&progress),
             run_pipeline(
                 Arc::clone(&self.ctx),
+                self.id,
                 Arc::clone(&self.spec),
                 mode,
                 origin,
@@ -1533,11 +1537,14 @@ impl ProcessActor {
             if admission(hold.as_deref(), self.launch_kind.cause(), Utc::now()).is_some() {
                 return Ok(LaunchCommit::Deferred);
             }
-            if launch.adapter {
-                spawn_runtime(plan, launch.invocation.as_deref(), &self.spec)?
-            } else {
-                spawn_group(plan, &build_env(&self.spec, &plan.extra_env))?
-            }
+            let observe = Arc::new(self.ctx.reaper.observer(self.id, &self.spec));
+            JOB_OBSERVER.sync_scope(observe, || {
+                if launch.adapter {
+                    spawn_runtime(plan, launch.invocation.as_deref(), &self.spec)
+                } else {
+                    spawn_group(plan, &build_env(&self.spec, &plan.extra_env))
+                }
+            })?
         };
         let pid = child.pid();
         let pgid = child.pgid();
@@ -1719,6 +1726,7 @@ impl ProcessActor {
             )
             .await;
             child.disarm();
+            child.finish_job().await;
         }
         self.child = None;
         self.running_pin = None;
@@ -1862,6 +1870,7 @@ impl ProcessActor {
             };
             self.last_exit_code = code;
             self.last_exit_signal = signal;
+            child.finish_job().await;
         }
         self.live.set_proc(None);
         self.uptime_deadline = None;
@@ -2139,6 +2148,7 @@ fn dependency_wait(name: &str) -> String {
 
 async fn run_pipeline(
     ctx: Arc<ActorCtx>,
+    id: AppId,
     spec: Arc<AppSpec>,
     mode: PipelineMode,
     origin: Origin,
@@ -2199,7 +2209,8 @@ async fn run_pipeline(
     admission.report_wait(None);
 
     info!("Preparing {} ({})...", spec.name, spec.mode);
-    let result = runner.prepare(&spec).await;
+    let observe = Arc::new(ctx.reaper.observer(id, &spec));
+    let result = JOB_OBSERVER.scope(observe, runner.prepare(&spec)).await;
     // A preparation that already began can finish. Free its slot before waiting.
     if admission.current().is_some() {
         slot = None;

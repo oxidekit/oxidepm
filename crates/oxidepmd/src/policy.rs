@@ -188,6 +188,8 @@ pub fn classify(request: &Request, reveal: bool) -> Classified {
         Request::Logs { .. } => (Tier::Safe, "logs", false, false),
         Request::DaemonStatus => (Tier::Safe, "daemon_status", false, false),
         Request::Stop { .. } => (Tier::Caution, "stop", true, false),
+        Request::Reap { list: true, .. } => (Tier::Safe, "reap --list", false, false),
+        Request::Reap { .. } => (Tier::Caution, "reap", true, false),
         Request::Restart { .. } => (Tier::Caution, "restart", true, false),
         Request::SetHold { .. } | Request::ClearHold { .. } => {
             (Tier::Caution, request.name(), true, false)
@@ -341,6 +343,7 @@ fn is_read(request: &Request) -> bool {
             | Request::DaemonStatus
             | Request::Show { .. }
             | Request::Logs { .. }
+            | Request::Reap { list: true, .. }
             | Request::Describe { .. }
     ) || matches!(request, Request::Adapter(a) if a.is_read())
 }
@@ -418,6 +421,7 @@ pub struct TargetView {
 #[derive(Debug)]
 pub struct Authorized {
     ids: Vec<u32>,
+    pub(crate) reap_ids: Vec<u32>,
     pub(crate) saved_resurrect: Option<SavedResurrect>,
     reveal: bool,
     /// The asker is not a person (this is how the audit log and the limiter count it): what it
@@ -488,6 +492,7 @@ pub fn authorize(
     let human = matches!(actor.class, ActorClass::Human | ActorClass::System);
     let allowed = |ids| Authorized {
         ids,
+        reap_ids: Vec::new(),
         saved_resurrect: None,
         reveal: classified.reveal && human,
         limited_reader: (!human).then(|| crate::audit::actor_key(actor)),
@@ -660,6 +665,7 @@ mod tests {
                 | Request::Start { .. }
                 | Request::StartBatch { .. }
                 | Request::Stop { .. }
+                | Request::Reap { .. }
                 | Request::Restart { .. }
                 | Request::SetHold { .. }
                 | Request::ClearHold { .. }
@@ -713,6 +719,22 @@ mod tests {
                 false,
             ),
             (Request::Stop { selector: sel() }, Tier::Caution, true),
+            (
+                Request::Reap {
+                    selector: sel(),
+                    list: false,
+                },
+                Tier::Caution,
+                true,
+            ),
+            (
+                Request::Reap {
+                    selector: sel(),
+                    list: true,
+                },
+                Tier::Safe,
+                false,
+            ),
             (Request::Restart { selector: sel() }, Tier::Caution, true),
             (
                 Request::SetHold {

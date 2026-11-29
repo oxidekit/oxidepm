@@ -60,6 +60,8 @@ pub fn job_command(program: impl AsRef<OsStr>) -> Command {
 pub trait JobWatch: Send + Sync {
     /// The leader is still available in /proc when this is called.
     fn checkpoint(&self);
+    /// Publish the ended job and, if configured, start its cleanup.
+    fn finish(&self) -> Option<tokio::task::JoinHandle<()>>;
 }
 
 type JobObserver = Arc<dyn Fn(u32) -> Option<Box<dyn JobWatch>> + Send + Sync>;
@@ -486,6 +488,17 @@ impl GroupChild {
             watch.checkpoint();
             self.checkpointed = true;
         }
+    }
+
+    /// Publish job completion and wait for opted-in cleanup before launching another job.
+    pub async fn finish_job(&mut self) {
+        if let Some(cleanup) = self.complete_job() {
+            let _ = cleanup.await;
+        }
+    }
+
+    pub(crate) fn complete_job(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        self.watch.take()?.finish()
     }
 
     /// Wait for the leader, allowing the observer to scan its session before it is reaped.

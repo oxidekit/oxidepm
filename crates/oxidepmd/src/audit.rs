@@ -172,6 +172,13 @@ pub struct HoldAudit {
     pub outcome: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReapAudit {
+    pub method: String,
+    pub pids: Vec<u32>,
+    pub list: bool,
+}
+
 impl HoldAudit {
     pub fn stored(hold: &oxidepm_db::AppHold, outcome: &str) -> Self {
         use sha2::{Digest, Sha256};
@@ -265,6 +272,8 @@ pub struct Record {
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<HoldAudit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reap: Option<ReapAudit>,
 }
 
 /// The names of every key a record may have, nested ones included.
@@ -317,6 +326,10 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "revision",
     "setter",
     "outcome",
+    "reap",
+    "method",
+    "pids",
+    "list",
 ];
 
 /// `s` cut to `max` characters.
@@ -367,6 +380,7 @@ impl Record {
             end_user: None,
             text: None,
             hold: None,
+            reap: None,
         }
     }
 
@@ -1379,6 +1393,54 @@ impl Audit {
         if lanes.security {
             self.security.enqueue(record);
         }
+    }
+
+    /// Record the exact list a reap is about to use. A failed write prevents signalling.
+    pub(crate) async fn reap_targets(
+        &self,
+        caller: &crate::supervisor::ReapCaller,
+        entries: &[oxidepm_ipc::protocol::ReapJob],
+        method: &str,
+    ) -> Result<(), Error> {
+        let tier = if caller.list {
+            Tier::Safe
+        } else {
+            Tier::Caution
+        };
+        let lanes = lanes_for(caller.class, tier, false).unwrap_or(Lanes {
+            main: true,
+            security: false,
+        });
+        for entry in entries
+            .iter()
+            .map(Some)
+            .chain(entries.is_empty().then_some(None))
+        {
+            let mut record = Record::new(Phase::Note);
+            record.req.clone_from(&caller.req);
+            record.actor = Some(caller.actor.clone());
+            record.op = Some(
+                if caller.automatic {
+                    "reap_on_exit"
+                } else {
+                    "reap"
+                }
+                .into(),
+            );
+            record.targets = entry.map(|job| {
+                vec![Target {
+                    id: Some(job.id),
+                    name: job.name.clone(),
+                }]
+            });
+            record.reap = Some(ReapAudit {
+                method: method.to_string(),
+                pids: entry.map_or_else(Vec::new, |job| job.pids.clone()),
+                list: caller.list,
+            });
+            self.decision(record, lanes, !caller.list).await?;
+        }
+        Ok(())
     }
 
     /// Keep each refusal in the main file. Non-human refusals share one budget for

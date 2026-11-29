@@ -31,7 +31,7 @@ use crate::adapters::invoke::{InvokeRun, ResolvedVerb};
 use crate::adapters::session::SessionRun;
 use crate::audit::{self, ActorView, Audit, Lanes, Phase, Record, Target};
 use crate::policy::{self, log_field, Authorized, ReqCtx, RestartLimiter};
-use crate::supervisor::Supervisor;
+use crate::supervisor::{ReapCaller, Supervisor, REAP_METHOD};
 
 /// Test hook: holds the next request between its authorization and its execution.
 #[cfg(feature = "test-hooks")]
@@ -93,6 +93,7 @@ impl RequestHandler {
 
     /// A handler that records into `audit` (a test sets one up with its own limits).
     pub fn with_audit(supervisor: Arc<Supervisor>, audit: Arc<Audit>) -> Self {
+        supervisor.bind_reap_audit(Arc::clone(&audit));
         Self {
             supervisor,
             limiter: Mutex::new(RestartLimiter::default()),
@@ -195,6 +196,33 @@ impl RequestHandler {
             })
             .await
             .map_err(|error| Error::Internal(format!("hold update failed: {error}")))?;
+        }
+        if let Request::Reap { list, .. } = request {
+            if !dry {
+                let supervisor = Arc::clone(&self.supervisor);
+                let audit = Arc::clone(&self.audit);
+                let caller = ReapCaller {
+                    actor: view_of(ctx),
+                    class: ctx.actor.class,
+                    req: ticket.as_ref().map(|ticket| ticket.req.clone()),
+                    list,
+                    automatic: false,
+                };
+                // Once signals begin, finish the grace period even if the client disconnects.
+                return tokio::spawn(async move {
+                    let result = supervisor.reap(&auth.reap_ids, caller).await.map(|jobs| {
+                        Response::Reaped {
+                            method: REAP_METHOD.into(),
+                            list,
+                            jobs,
+                        }
+                    });
+                    Self::finish_with_hold(&audit, ticket, &result, None);
+                    result
+                })
+                .await
+                .map_err(|error| Error::Internal(format!("reap failed: {error}")))?;
+            }
         }
         let result = if dry {
             self.plan(auth, request).await
@@ -417,6 +445,12 @@ impl RequestHandler {
             HoldChange::from_request(request, &ctx.actor, Utc::now())?;
             return Ok((auth, Vec::new()));
         }
+        if let Request::Reap { selector, list } = request {
+            return self
+                .gate_reap(ctx, selector, *list, classified)
+                .await
+                .map_err(denied);
+        }
         let is_adapter = ctx.actor.class == ActorClass::Adapter;
 
         let selector = match request {
@@ -497,6 +531,50 @@ impl RequestHandler {
         Ok((auth, named))
     }
 
+    async fn gate_reap(
+        &self,
+        ctx: &ReqCtx,
+        selector: &Selector,
+        list: bool,
+        classified: &policy::Classified,
+    ) -> Result<(Authorized, Vec<Target>)> {
+        if matches!(selector, Selector::ByTag(_)) {
+            return Err(Error::InvalidSpec(
+                "reap needs an app name, app id or --all".into(),
+            ));
+        }
+        if !list && ctx.actor.class == ActorClass::Ai && !policy::selector_is_named(selector) {
+            return Err(policy::name_the_apps(&ctx.actor, classified));
+        }
+        let (ids, missing) = match self.supervisor.resolve_selector(selector).await {
+            Ok(ids) => (ids, None),
+            Err(error @ Error::AppNotFound(_)) => (Vec::new(), Some(error)),
+            Err(error) => return Err(error),
+        };
+        let views = self.supervisor.target_views(&ids);
+        let mut named: Vec<_> = views
+            .iter()
+            .map(|view| Target {
+                id: Some(view.id),
+                name: view.name.clone(),
+            })
+            .collect();
+        let human = matches!(ctx.actor.class, ActorClass::Human | ActorClass::System);
+        if (list || human) && (ids.is_empty() || matches!(selector, Selector::All)) {
+            for (id, name) in self.supervisor.recorded_reap_apps(selector) {
+                if !named.iter().any(|target| target.id == Some(id)) {
+                    named.push(Target { id: Some(id), name });
+                }
+            }
+        }
+        if let Some(error) = missing.filter(|_| named.is_empty()) {
+            return Err(error);
+        }
+        let mut auth = policy::authorize(&ctx.actor, ctx.grant.as_ref(), classified, ids, &views)?;
+        auth.reap_ids = named.iter().filter_map(|target| target.id).collect();
+        Ok((auth, named))
+    }
+
     /// The gate for an adapter that starts apps (a `start` of a spec is dangerous: `admin`). An
     /// app that exists is held to its markers and, for the scope `opted-in`, to listing the
     /// adapter; a spec that names no app yet is held to the scope by what the spec lists.
@@ -554,6 +632,7 @@ impl RequestHandler {
             Request::Ping
             | Request::Hello { .. }
             | Request::Kill
+            | Request::Reap { .. }
             | Request::SetHold { .. }
             | Request::ClearHold { .. } => Err(Error::Internal(format!(
                 "'{}' is not carried out by the handler",
@@ -665,6 +744,17 @@ impl RequestHandler {
             Request::Start { spec } => self.supervisor.plan_start(spec)?,
             Request::StartBatch { specs } => self.supervisor.plan_start_batch(specs)?,
             Request::Stop { .. } => (self.supervisor.plan_stop(ids), Vec::new()),
+            Request::Reap { .. } => (
+                self.supervisor
+                    .list_reap(&auth.reap_ids)
+                    .into_iter()
+                    .map(|job| {
+                        oxidepm_ipc::protocol::PlannedItem::new(Some(job.id), job.name, "reap")
+                            .detail(format!("{REAP_METHOD}, PIDs {:?}", job.pids))
+                    })
+                    .collect(),
+                Vec::new(),
+            ),
             Request::Restart { .. } => (self.supervisor.plan_restart(ids, false)?, Vec::new()),
             Request::Reload { .. } => (self.supervisor.plan_restart(ids, true)?, Vec::new()),
             Request::Delete { .. } => (self.supervisor.plan_delete(ids), Vec::new()),
@@ -1529,6 +1619,7 @@ fn decision_record(
     record.end_user = ctx.end_user.clone();
     match request {
         Request::Stop { selector }
+        | Request::Reap { selector, .. }
         | Request::Restart { selector }
         | Request::Reload { selector }
         | Request::Delete { selector }
@@ -1630,6 +1721,14 @@ fn summarize(result: &Result<Response>) -> (bool, Option<String>, u64, u64) {
                 | Response::PolicySet { items, .. }
                 | Response::StartedBatch { items } => counts(items),
                 Response::Started { .. } => (1, 0),
+                Response::Reaped {
+                    list: false, jobs, ..
+                } => (
+                    jobs.iter()
+                        .map(|job| (job.pids.len() - job.remaining.len()) as u64)
+                        .sum(),
+                    jobs.iter().map(|job| job.remaining.len() as u64).sum(),
+                ),
                 // a verb that exits with a failure code did not succeed
                 Response::InvokeDone { exit_code, .. } => (0, u64::from(*exit_code != 0)),
                 Response::Saved { count, .. } => (*count as u64, 0),

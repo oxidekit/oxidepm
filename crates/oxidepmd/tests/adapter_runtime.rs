@@ -412,6 +412,43 @@ fn cmdline_of(pid: u32) -> String {
 }
 
 #[test]
+fn reap_lists_survivors_of_a_finished_build() {
+    let marker = marker();
+    let rig = runtime_rig(
+        |work| {
+            let body = "set -m; sleep 15 </dev/null >/dev/null 2>&1 & echo $! > build.pid";
+            script(
+                json!([step("build", json!(["bash", "-c", body]), 5)]),
+                sleep_plan(work, &marker),
+            )
+        },
+        &["bash", "sleep"],
+        &[],
+        &[],
+    );
+    let started = rig.start("build-worker", json!({}));
+    assert_eq!(started["type"], "started", "{started}");
+    let app_pid = rig.pid_of("build-worker").unwrap();
+    let pid: u32 = std::fs::read_to_string(rig.work.join("build.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let reap = |list| {
+        rig.daemon().rpc(json!({
+            "type": "reap", "selector": {"by": "name", "value": "build-worker"}, "list": list,
+        }))
+    };
+    let listed = reap(true);
+    assert_eq!(listed["jobs"][0]["pids"], json!([pid]), "{listed}");
+    assert_ne!(listed["jobs"][0]["pgid"], pid);
+    assert_eq!(listed["jobs"][0]["session"], listed["jobs"][0]["pgid"]);
+    let ended = reap(false);
+    assert_eq!(ended["jobs"][0]["remaining"], json!([]), "{ended}");
+    assert_eq!(rig.pid_of("build-worker"), Some(app_pid));
+}
+
+#[test]
 fn node_app_runs_through_the_runtime_adapter() {
     let m = marker();
     let rig = runtime_rig(

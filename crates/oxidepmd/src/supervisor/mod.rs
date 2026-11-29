@@ -17,6 +17,8 @@ pub(crate) use holds::HoldChange;
 mod persist;
 mod pids;
 mod plan;
+mod reaper;
+pub(crate) use reaper::{ReapCaller, METHOD as REAP_METHOD};
 mod registry;
 mod sampler;
 pub use self::sampler::{group_usage, GroupUsage};
@@ -343,6 +345,7 @@ impl Supervisor {
             registry: Arc::downgrade(&registry),
             stats: Arc::new(Stats::default()),
             pids: PidTable::new(paths.pids()),
+            reaper: reaper::Reaper::new(),
             runtimes,
             launch_slots: Arc::new(tokio::sync::Semaphore::new(
                 config.launch_concurrency.max(1),
@@ -377,6 +380,31 @@ impl Supervisor {
 
     pub fn paths(&self) -> &Arc<Paths> {
         &self.paths
+    }
+
+    pub(crate) fn bind_reap_audit(&self, audit: Arc<crate::audit::Audit>) {
+        self.ctx.reaper.bind_audit(audit);
+    }
+
+    pub(crate) fn recorded_reap_apps(&self, selector: &Selector) -> Vec<(u32, String)> {
+        self.ctx.reaper.recorded_apps(selector)
+    }
+
+    pub(crate) fn list_reap(&self, ids: &[u32]) -> Vec<oxidepm_ipc::protocol::ReapJob> {
+        self.ctx.reaper.list(ids)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn scan_reap_jobs(&self) {
+        self.ctx.reaper.scan();
+    }
+
+    pub(crate) async fn reap(
+        &self,
+        ids: &[u32],
+        caller: ReapCaller,
+    ) -> Result<Vec<oxidepm_ipc::protocol::ReapJob>> {
+        self.ctx.reaper.run(ids, caller).await
     }
 
     // ---- registry at boot --------------------------------------------------------------

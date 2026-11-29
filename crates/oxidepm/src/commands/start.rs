@@ -384,6 +384,7 @@ fn build_app_spec(args: &StartArgs) -> Result<AppSpec> {
         kill_timeout_ms: args
             .kill_timeout
             .unwrap_or(constants::DEFAULT_KILL_TIMEOUT_MS),
+        reap_on_exit: false,
         created_at: chrono::Utc::now(),
         // Clustering
         instances: args.instances.unwrap_or(1),

@@ -14,6 +14,7 @@ pub mod kill;
 pub mod logs;
 pub mod ping;
 pub mod policy;
+pub mod reap;
 pub mod restart;
 pub mod resurrect;
 pub mod save;
