@@ -140,7 +140,7 @@ pub fn print_status_table(apps: &[AppInfo]) {
 
     let table = Table::new(rows)
         .with(Style::rounded())
-        .with(Modify::new(Columns::single(0)).with(Alignment::right()))
+        .with(Modify::new(Columns::first()).with(Alignment::right()))
         .to_string();
 
     println!("{}", table);
@@ -280,7 +280,7 @@ pub fn print_status_table_extended(apps: &[AppInfo]) {
 
     let table = Table::new(rows)
         .with(Style::rounded())
-        .with(Modify::new(Columns::single(0)).with(Alignment::right()))
+        .with(Modify::new(Columns::first()).with(Alignment::right()))
         .to_string();
 
     println!("{}", table);
