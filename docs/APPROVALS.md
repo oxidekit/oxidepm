@@ -47,6 +47,8 @@ The default is `false`. This setting skips the daemon's terminal check. The
 same-UID, main-socket human actor requirement still applies. The CLI still
 requires an interactive confirmation.
 
+For an agent request and a terminal approval, see [Check processes, hold a start and approve an agent request](recipes/core-status-hold-approve.md).
+
 ## Requests
 
 Use these request objects in the IPC envelope. Enabled adapters can send the same

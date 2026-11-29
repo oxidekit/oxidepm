@@ -43,3 +43,5 @@ continues running after you close the terminal. OxidePM needs no tmux session.
 With mise, prefix an entry with `mise exec --` or make mise shims available on
 the daemon's `PATH`. A custom Ruby script that buffers stdout can set
 `$stdout.sync = true` to make lines appear promptly in `oxidepm logs`.
+
+For day-to-day status and holds after starting your apps, see [Check processes, hold a start and approve an agent request](recipes/core-status-hold-approve.md).

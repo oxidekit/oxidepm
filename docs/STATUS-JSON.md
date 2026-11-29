@@ -24,3 +24,5 @@ An active hold is visible even when the app is running or stopped. Keep hold rea
 The daemon allows the `status_snapshot` request on the main and agent sockets under the read policy. The reply contains operational fields only. It omits app configuration, environment entries, scripts and log contents.
 
 Scripts that consumed the former unversioned `status --json` array should now read `apps` after checking `schema`. `status --more --json` and `status --daemon --json` retain their respective formats.
+
+For a bar widget example and a held start, see [Check processes, hold a start and approve an agent request](recipes/core-status-hold-approve.md).

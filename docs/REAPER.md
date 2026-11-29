@@ -30,3 +30,5 @@ same targets that are still alive. It checks the Linux start time and ownership
 before every signal. It skips PID 1, the daemon's PID, group and session, and
 processes owned by another UID. Process names play no role in targeting.
 Reaping requires Linux pidfd support.
+
+For a failed build example, see [Check processes, hold a start and approve an agent request](recipes/core-status-hold-approve.md).

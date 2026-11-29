@@ -27,7 +27,10 @@ OxidePM is a process manager written in Rust for any runtime. Adapters add langu
 - **Multi-channel notifications** — Telegram, Discord, Slack, and signed HTTP webhooks, from the `notifier` adapter
 - **Self-update** — `oxidepm update` verifies and installs signed releases
 - **JSON output** — `--json` flag for machine-readable output on most commands
+- **Process operations** — [Inspect status, reap job survivors, hold starts and approve agent requests](docs/recipes/core-status-hold-approve.md)
 - **Git clone & start** — The `git-start` adapter clones and launches projects, with optional dependency installation
+
+**Recipes** — [Check processes, hold a start and approve an agent request](docs/recipes/core-status-hold-approve.md)
 
 ## Installation
 

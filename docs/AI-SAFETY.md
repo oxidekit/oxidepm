@@ -185,6 +185,7 @@ An `ai` actor can restart or reload the same app once every 10 seconds and five 
 
 AI actors cannot set or clear holds. This also applies to apps with `ai_control` enabled.
 A person can set or clear any hold. `oxidepm status` lists held apps and their reasons under the table; `oxidepm status --json` has them per app.
+For a walkthrough of a hold and a terminal approval, see [Check processes, hold a start and approve an agent request](recipes/core-status-hold-approve.md).
 
 `reap` acts only on survivors of recorded job groups and sessions, including descendants whose
 parentage the daemon verified. An AI actor can list survivors across all apps and can end them only
