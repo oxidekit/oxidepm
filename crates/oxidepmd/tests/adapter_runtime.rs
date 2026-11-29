@@ -516,7 +516,16 @@ fn adapter_steps_run_in_the_core_in_their_own_group_and_stop_kills_them() {
                 && rig.status_of("fx-build").as_deref() == Some("building")),
             "the build runs again"
         );
-        std::thread::sleep(Duration::from_millis(300));
+        let child: u32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let command = format!("sleep {m}");
+        assert!(
+            wait_for(10, || cmdline_of(child).trim() == command),
+            "the build child started sleep"
+        );
         let sleeping = std::fs::read_dir("/proc")
             .unwrap()
             .flatten()
@@ -524,7 +533,7 @@ fn adapter_steps_run_in_the_core_in_their_own_group_and_stop_kills_them() {
                 e.file_name()
                     .to_str()
                     .and_then(|n| n.parse::<u32>().ok())
-                    .is_some_and(|pid| cmdline_of(pid).trim() == format!("sleep {m}"))
+                    .is_some_and(|pid| cmdline_of(pid).trim() == command)
             })
             .count();
         assert_eq!(sleeping, 1, "one build at a time");
@@ -814,6 +823,7 @@ fn hang_after_first(work: &Path, m: &str) -> Value {
 
 /// Runtime calls end after 1.5 s in these tests (the real deadline is 10 s).
 const FAST: (&str, &str) = ("OXIDEPM_TEST_RUNTIME_CALL_MS", "1500");
+const HUNG_CALL: (&str, &str) = ("OXIDEPM_TEST_RUNTIME_CALL_MS", "8000");
 
 #[test]
 fn hung_runtime_call_does_not_block_the_actor() {
@@ -850,11 +860,12 @@ fn hung_runtime_adapter_does_not_delay_cmd_launches() {
         |work| json!([{ "on": "runtime.prepare", "do": "hang" }, { "on": "runtime.plan", "do": { "reply": { "result": sleep_plan(work, "312.1") } } }]),
         &["sleep"],
         &[],
-        &[FAST],
+        &[HUNG_CALL],
         "launch_concurrency = 2\n",
         &[],
     );
     let codes = std::thread::scope(|scope| {
+        let began = Instant::now();
         let starters: Vec<_> = (0..20)
             .map(|i| {
                 scope.spawn({
@@ -863,8 +874,11 @@ fn hung_runtime_adapter_does_not_delay_cmd_launches() {
                 })
             })
             .collect();
-        std::thread::sleep(Duration::from_millis(300));
-        let began = Instant::now();
+        // Two pending adapter calls would occupy every launch slot if they took slots.
+        assert!(
+            wait_for(6, || rig.calls("runtime.prepare").len() >= 2),
+            "two runtime calls reached the hanging adapter"
+        );
         let spec = AppSpec::new(
             "plain-cmd".into(),
             Runtime::CMD,
@@ -874,10 +888,11 @@ fn hung_runtime_adapter_does_not_delay_cmd_launches() {
         .with_args(vec![marker()]);
         let reply = rig.daemon().rpc(json!({ "type": "start", "spec": spec }));
         assert_eq!(reply["type"], "started", "{reply}");
+        // The budget includes setup of the pending calls and ends before an 8 s call can expire.
+        let elapsed = began.elapsed();
         assert!(
-            began.elapsed() < Duration::from_secs(1),
-            "a cmd app waited {:?} behind hung runtime calls",
-            began.elapsed()
+            elapsed < Duration::from_secs(6),
+            "cmd launch took {elapsed:?} with runtime calls pending"
         );
         starters
             .into_iter()
@@ -890,15 +905,11 @@ fn hung_runtime_adapter_does_not_delay_cmd_launches() {
             "{codes:?}"
         );
     }
-    // the circuit is open now: the next app fails at once
-    let began = Instant::now();
+    // The open circuit rejects the next launch before it calls the adapter.
+    let calls = rig.calls("runtime.prepare").len();
     let reply = rig.start("fx-after", json!({}));
     assert_eq!(code_of(&reply), "E_ADAPTER_UNAVAILABLE", "{reply}");
-    assert!(
-        began.elapsed() < Duration::from_millis(500),
-        "{:?}",
-        began.elapsed()
-    );
+    assert_eq!(rig.calls("runtime.prepare").len(), calls);
     assert_eq!(rig.stop("plain-cmd")["type"], "stopped");
 }
 
@@ -908,11 +919,15 @@ fn cmd_apps_are_not_failed_by_a_runtime_outage() {
         |work| json!([{ "on": "runtime.prepare", "do": "hang" }, { "on": "runtime.plan", "do": { "reply": { "result": sleep_plan(work, "312.2") } } }]),
         &["sleep"],
         &[],
-        &[FAST],
+        &[HUNG_CALL],
     );
     std::thread::scope(|scope| {
+        let began = Instant::now();
         let hung = scope.spawn(|| rig.start("fx-down", json!({})));
-        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            wait_for(6, || !rig.calls("runtime.prepare").is_empty()),
+            "the runtime call reached the hanging adapter"
+        );
         let sleeper = |name: &str, depends: Vec<&str>| {
             let mut spec =
                 AppSpec::new(name.into(), Runtime::CMD, "sleep".into(), rig.work.clone())
@@ -931,7 +946,11 @@ fn cmd_apps_are_not_failed_by_a_runtime_outage() {
         assert!(wait_for(10, || rig.status_of("plain-web").as_deref()
             == Some("running")));
         assert_eq!(rig.status_of("plain-db").as_deref(), Some("running"));
-        let _ = hung.join();
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "both cmd apps ran before the runtime call could time out"
+        );
+        assert_eq!(code_of(&hung.join().unwrap()), "E_ADAPTER_TIMEOUT");
     });
     rig.stop("plain-web");
     rig.stop("plain-db");

@@ -539,7 +539,10 @@ async fn session_token_expires() {
         offer.expires_in_secs, 1,
         "the window rounds up to whole seconds"
     );
-    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        wait_for(20, || !Path::new(&offer.socket).exists()),
+        "the daemon removed the socket when the token expired"
+    );
     let pty = Pty::new();
     let fd = pty.slave.as_raw_fd();
     let late = SessionClient::attach(&offer, true, fd, fd, Duration::from_secs(2)).await;
@@ -602,7 +605,14 @@ async fn session_ends_when_the_connection_closes() {
     let (events, control) = attach(&offer, &pty).await;
     let pid = rig.wait_invoked();
     assert!(pid_alive(pid));
-    // the client goes away
+
+    // Fill the remaining slots so the next offer depends on this session ending.
+    for _ in 0..3 {
+        rig.open();
+    }
+    let busy = rig.open_as(None, "watch");
+    assert_eq!(code_of(&busy), "E_ADAPTER_BUSY", "{busy}");
+
     drop((events, control));
     assert!(
         wait_for(30, || !pid_alive(pid)),
@@ -612,11 +622,16 @@ async fn session_ends_when_the_connection_closes() {
         wait_for(20, || !Path::new(&offer.socket).exists()),
         "the socket is gone"
     );
-    // a place is free again: four more can be opened
-    let more: Vec<_> = (0..4).map(|_| rig.open_as(None, "watch")).collect();
     assert!(
-        more.iter().all(|o| o["response"]["kind"] == "session"),
-        "{more:?}"
+        wait_for(20, || {
+            let reply = rig.open_as(None, "watch");
+            if reply["response"]["kind"] == "session" {
+                return true;
+            }
+            assert_eq!(code_of(&reply), "E_ADAPTER_BUSY", "{reply}");
+            false
+        }),
+        "disconnect released the session slot"
     );
 }
 
@@ -645,16 +660,20 @@ async fn session_ends_when_the_daemon_stops() {
 async fn session_ends_at_its_time_limit() {
     let rig = Rig::new(
         Setup::new(json!([{ "on": "command.invoke", "do": "hang" }]))
-            .env("OXIDEPM_TEST_SESSION_MAX_MS", "1500"),
+            .env("OXIDEPM_TEST_SESSION_MAX_MS", "5000"),
     );
     let offer = rig.open();
     let pty = Pty::new();
     let (mut events, _control) = attach(&offer, &pty).await;
     let pid = rig.wait_invoked();
     match closing_line(&mut events, 30).await {
-        Some(ServerLine::Error { message, .. }) => assert!(message.contains("limit"), "{message}"),
+        Some(ServerLine::Error { code, message }) => {
+            assert_eq!(code, "E_CANCELLED", "{message}");
+            assert!(message.contains("reached its limit"), "{message}");
+        }
         other => panic!("expected the limit to end it, got {other:?}"),
     }
+    assert!(closing_line(&mut events, 20).await.is_none());
     assert!(wait_for(30, || !pid_alive(pid)));
 }
 
