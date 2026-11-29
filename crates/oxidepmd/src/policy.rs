@@ -90,6 +90,7 @@ pub struct ReqCtx {
     /// The label an adapter gave for its own end user: written to the audit log, never used in a
     /// decision.
     pub end_user: Option<String>,
+    pub(crate) host_read_only: bool,
 }
 
 impl ReqCtx {
@@ -125,6 +126,7 @@ impl ReqCtx {
             dry_run: envelope.dry_run,
             grant,
             end_user: None,
+            host_read_only: false,
         }
     }
 
@@ -147,6 +149,7 @@ impl ReqCtx {
             dry_run,
             grant: Some(grant),
             end_user,
+            host_read_only: false,
         }
     }
 }
@@ -194,6 +197,13 @@ pub fn classify(request: &Request, reveal: bool) -> Classified {
         Request::SetHold { .. } | Request::ClearHold { .. } => {
             (Tier::Caution, request.name(), true, false)
         }
+        Request::ApprovalRequest(_)
+        | Request::ApprovalCancel { .. }
+        | Request::ApprovalConsume(_) => (Tier::Caution, request.name(), true, false),
+        Request::ApprovalList { .. } | Request::ApprovalShow { .. } => {
+            (Tier::Safe, request.name(), false, false)
+        }
+        Request::ApprovalDecide { .. } => (Tier::Dangerous, request.name(), true, false),
         Request::Reload { .. } => (Tier::Caution, "reload", true, false),
         Request::Start { .. } => (Tier::Dangerous, "start", true, false),
         Request::StartBatch { .. } => (Tier::Dangerous, "start_batch", true, false),
@@ -218,7 +228,10 @@ pub fn classify(request: &Request, reveal: bool) -> Classified {
         reveal,
         admission: matches!(request, Request::SetHold { .. } | Request::ClearHold { .. }),
         human_only: reveal
-            || matches!(request, Request::Kill | Request::SetPolicy { .. })
+            || matches!(
+                request,
+                Request::Kill | Request::SetPolicy { .. } | Request::ApprovalDecide { .. }
+            )
             || matches!(request, Request::Adapter(a) if !a.is_read()),
     }
 }
@@ -252,7 +265,12 @@ fn adapter_stage1(
     if classified.human_only {
         return Err("only a person may make it".to_string());
     }
-    if classified.tier == Tier::Safe {
+    if classified.tier == Tier::Safe
+        || matches!(
+            classified.op,
+            "approval.request" | "approval.cancel" | "approval.consume"
+        )
+    {
         return Ok(());
     }
     if classified.admission {
@@ -333,6 +351,30 @@ pub fn stage1(
     )))
 }
 
+/// Decisions require a daemon-attributed person on the main socket with a verified terminal.
+pub(crate) fn require_approval_terminal(ctx: &ReqCtx) -> Result<()> {
+    if ctx.actor.class != ActorClass::Human
+        || ctx.actor.via != Via::Main
+        || ctx.peer.uid != Some(nix::unistd::geteuid().as_raw())
+        || ctx.peer.pid.is_none_or(|pid| pid <= 0)
+    {
+        return Err(Error::PolicyDenied(
+            "only a person on the main socket may decide an approval".into(),
+        ));
+    }
+    if !approval_peer_has_terminal(ctx.peer) {
+        return Err(Error::PolicyDenied(
+            "approval decisions require a verified interactive terminal".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn approval_peer_has_terminal(_peer: PeerCred) -> bool {
+    // Decisions stay closed until the daemon can verify the peer's terminal.
+    false
+}
+
 /// Reads are logged at debug (a monitor polls them every second); everything else at info.
 fn is_read(request: &Request) -> bool {
     matches!(
@@ -345,6 +387,8 @@ fn is_read(request: &Request) -> bool {
             | Request::Logs { .. }
             | Request::Reap { list: true, .. }
             | Request::Describe { .. }
+            | Request::ApprovalList { .. }
+            | Request::ApprovalShow { .. }
     ) || matches!(request, Request::Adapter(a) if a.is_read())
 }
 

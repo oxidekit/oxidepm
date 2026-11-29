@@ -1,6 +1,9 @@
 //! IPC Protocol - Request/Response types
 
 use chrono::{DateTime, Utc};
+use oxidepm_core::approval::{Approval, ApprovalState};
+
+use crate::approval::{ApprovalBinding, ApprovalDecision, ApprovalInput};
 use oxidepm_core::{AppInfo, AppSpec, AppStatus, Desired, ErrorCode, ProcessTreeStats, Selector};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +30,7 @@ pub const FEATURES: &[&str] = &[
     "streaming",
     "hold",
     "reap",
+    "approvals",
 ];
 
 /// One request line on the wire: the request plus who sent it and with what rights.
@@ -290,6 +294,29 @@ pub enum Request {
     /// Release a hold on one registered app.
     ClearHold { app: Selector },
 
+    #[serde(rename = "approval.request")]
+    ApprovalRequest(ApprovalInput),
+    #[serde(rename = "approval.list")]
+    ApprovalList {
+        #[serde(default)]
+        state: Option<ApprovalState>,
+        #[serde(default)]
+        offset: u32,
+    },
+    #[serde(rename = "approval.show")]
+    ApprovalShow { id: String },
+    #[serde(rename = "approval.decide")]
+    ApprovalDecide {
+        id: String,
+        decision: ApprovalDecision,
+        #[serde(default)]
+        decision_note: Option<String>,
+    },
+    #[serde(rename = "approval.cancel")]
+    ApprovalCancel { id: String },
+    #[serde(rename = "approval.consume")]
+    ApprovalConsume(ApprovalBinding),
+
     /// Delete process(es) from registry
     Delete { selector: Selector },
 
@@ -369,6 +396,12 @@ impl Request {
             Request::Restart { .. } => "restart",
             Request::SetHold { .. } => "set_hold",
             Request::ClearHold { .. } => "clear_hold",
+            Request::ApprovalRequest(_) => "approval.request",
+            Request::ApprovalList { .. } => "approval.list",
+            Request::ApprovalShow { .. } => "approval.show",
+            Request::ApprovalDecide { .. } => "approval.decide",
+            Request::ApprovalCancel { .. } => "approval.cancel",
+            Request::ApprovalConsume(_) => "approval.consume",
             Request::Delete { .. } => "delete",
             Request::Status => "status",
             Request::StatusSnapshot => "status_snapshot",
@@ -388,6 +421,18 @@ impl Request {
 }
 
 impl Request {
+    pub fn is_approval(&self) -> bool {
+        matches!(
+            self,
+            Self::ApprovalRequest(_)
+                | Self::ApprovalList { .. }
+                | Self::ApprovalShow { .. }
+                | Self::ApprovalDecide { .. }
+                | Self::ApprovalCancel { .. }
+                | Self::ApprovalConsume(_)
+        )
+    }
+
     /// Whether a daemon accepts this request from a client that speaks an older protocol than
     /// its own (down to [`PROTOCOL_CROSS_VERSION_MIN`]).
     pub fn crosses_versions(&self) -> bool {
@@ -512,7 +557,9 @@ pub enum Response {
     Pong,
 
     /// Success with message
-    Ok { message: String },
+    Ok {
+        message: String,
+    },
 
     /// Error with a code and a message
     Error {
@@ -522,17 +569,35 @@ pub enum Response {
         message: String,
     },
 
+    Approval {
+        approval: Approval,
+    },
+
+    Approvals {
+        approvals: Vec<Approval>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_offset: Option<u32>,
+    },
+
     /// Status response with all app info
-    Status { apps: Vec<AppInfo> },
+    Status {
+        apps: Vec<AppInfo>,
+    },
 
     /// Operational status and process tree metrics, in app ID order.
-    StatusSnapshot { apps: Vec<AppStatusSnapshot> },
+    StatusSnapshot {
+        apps: Vec<AppStatusSnapshot>,
+    },
 
     /// Show response with single app detail
-    Show { app: AppInfo },
+    Show {
+        app: AppInfo,
+    },
 
     /// Log lines response
-    LogLines { lines: Vec<String> },
+    LogLines {
+        lines: Vec<String>,
+    },
 
     /// Start response with app ID. `child_ids` lists a cluster's instances.
     Started {
@@ -545,7 +610,9 @@ pub enum Response {
 
     /// StartBatch response: one item per spec, in the order sent. An item that worked says in
     /// `detail` what status the app is in (`waiting` when it is held back by dependencies).
-    StartedBatch { items: Vec<ItemResult> },
+    StartedBatch {
+        items: Vec<ItemResult>,
+    },
 
     /// Stop response
     Stopped {
@@ -575,7 +642,10 @@ pub enum Response {
     },
 
     /// Save response
-    Saved { count: usize, path: String },
+    Saved {
+        count: usize,
+        path: String,
+    },
 
     /// Resurrect response: apps started, apps imported from the saved file that were not in the
     /// registry, and the apps that could not be started (each with its reason).
@@ -623,14 +693,19 @@ pub enum Response {
     },
 
     /// The answer to a request sent with `dry_run`: what it would do. Nothing was changed.
-    DryRun { plan: DryRunPlan },
+    DryRun {
+        plan: DryRunPlan,
+    },
 
     /// The answer to an `adapter` request.
     Adapter(Box<crate::adapter::AdapterReply>),
 
     /// A part of the output of a relayed adapter verb (`more` is set on its envelope). `stream` is
     /// `stdout`, `stderr` or `status`.
-    InvokeOutput { stream: String, text: String },
+    InvokeOutput {
+        stream: String,
+        text: String,
+    },
 
     /// The end of a relayed adapter verb: its exit code and the structured result it returned
     /// (shown by `--json`).

@@ -378,6 +378,10 @@ impl Supervisor {
             .unwrap_or_default()
     }
 
+    pub(crate) fn approvals(&self) -> oxidepm_db::approvals::ApprovalsRepository {
+        self.db.approvals()
+    }
+
     pub fn paths(&self) -> &Arc<Paths> {
         &self.paths
     }

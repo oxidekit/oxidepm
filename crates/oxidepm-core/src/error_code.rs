@@ -59,6 +59,9 @@ pub enum ErrorCode {
     /// A non-human actor's caution or dangerous request was refused because the audit log
     /// could not record it first.
     AuditUnavailable,
+    ApprovalNotFound,
+    ApprovalExpired,
+    ApprovalConflict,
     /// A verb or command has no dry run.
     DryRunUnsupported,
     /// The named adapter or runtime is not imported or not enabled.
@@ -118,6 +121,9 @@ impl ErrorCode {
             ErrorCode::Protected => "E_PROTECTED",
             ErrorCode::RateLimited => "E_RATE_LIMITED",
             ErrorCode::AuditUnavailable => "E_AUDIT_UNAVAILABLE",
+            ErrorCode::ApprovalNotFound => "E_APPROVAL_NOT_FOUND",
+            ErrorCode::ApprovalExpired => "E_APPROVAL_EXPIRED",
+            ErrorCode::ApprovalConflict => "E_APPROVAL_CONFLICT",
             ErrorCode::DryRunUnsupported => "E_DRY_RUN_UNSUPPORTED",
             ErrorCode::AdapterMissing => "E_ADAPTER_MISSING",
             ErrorCode::AdapterUnavailable => "E_ADAPTER_UNAVAILABLE",
@@ -165,6 +171,9 @@ impl ErrorCode {
             "E_PROTECTED" => ErrorCode::Protected,
             "E_RATE_LIMITED" => ErrorCode::RateLimited,
             "E_AUDIT_UNAVAILABLE" => ErrorCode::AuditUnavailable,
+            "E_APPROVAL_NOT_FOUND" => ErrorCode::ApprovalNotFound,
+            "E_APPROVAL_EXPIRED" => ErrorCode::ApprovalExpired,
+            "E_APPROVAL_CONFLICT" => ErrorCode::ApprovalConflict,
             "E_DRY_RUN_UNSUPPORTED" => ErrorCode::DryRunUnsupported,
             "E_ADAPTER_MISSING" => ErrorCode::AdapterMissing,
             "E_ADAPTER_UNAVAILABLE" => ErrorCode::AdapterUnavailable,
@@ -242,6 +251,9 @@ mod tests {
         ErrorCode::Protected,
         ErrorCode::RateLimited,
         ErrorCode::AuditUnavailable,
+        ErrorCode::ApprovalNotFound,
+        ErrorCode::ApprovalExpired,
+        ErrorCode::ApprovalConflict,
         ErrorCode::DryRunUnsupported,
         ErrorCode::AdapterMissing,
         ErrorCode::AdapterUnavailable,

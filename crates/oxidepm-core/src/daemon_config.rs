@@ -31,6 +31,7 @@ struct RawDaemonConfig {
     launch_concurrency: Option<usize>,
     agent_socket: Option<bool>,
     reuse_plan: Option<bool>,
+    approval_max_ttl_secs: Option<u64>,
 }
 
 /// Daemon settings with defaults applied.
@@ -48,6 +49,8 @@ pub struct DaemonConfig {
     /// After a reboot, an app of a runtime adapter that cannot be asked may start from the plan
     /// the adapter made for it earlier. Default true.
     pub reuse_plan: bool,
+    /// Longest approval lifetime, in seconds. Range 1..=3600.
+    pub approval_max_ttl_secs: u64,
 }
 
 impl Default for DaemonConfig {
@@ -57,6 +60,7 @@ impl Default for DaemonConfig {
             launch_concurrency: DEFAULT_LAUNCH_CONCURRENCY,
             agent_socket: true,
             reuse_plan: true,
+            approval_max_ttl_secs: crate::approval::HARD_MAX_TTL_SECS,
         }
     }
 }
@@ -100,11 +104,19 @@ impl DaemonConfig {
                 LAUNCH_CONCURRENCY_RANGE.end()
             )));
         }
+        let hard_max = crate::approval::HARD_MAX_TTL_SECS;
+        let approval_max_ttl_secs = raw.approval_max_ttl_secs.unwrap_or(hard_max);
+        if !(1..=hard_max).contains(&approval_max_ttl_secs) {
+            return Err(Error::ConfigError(format!(
+                "approval_max_ttl_secs is {approval_max_ttl_secs}, it must be between 1 and {hard_max}"
+            )));
+        }
         Ok(Self {
             shutdown_budget_secs,
             launch_concurrency,
             agent_socket: raw.agent_socket.unwrap_or(true),
             reuse_plan: raw.reuse_plan.unwrap_or(true),
+            approval_max_ttl_secs,
         })
     }
 }

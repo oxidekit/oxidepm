@@ -98,6 +98,8 @@ pub enum Phase {
     Plan,
     /// How many requests of one actor were refused for their rate.
     RateLimited,
+    /// A committed approval state change.
+    Approval,
 }
 
 /// Who asked, as the daemon decided it.
@@ -170,6 +172,34 @@ pub struct HoldAudit {
     pub setter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+}
+
+/// The fields an approval may contribute to the audit log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalAudit {
+    pub id: String,
+    pub kind: String,
+    pub state: String,
+    pub requester: String,
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decider: Option<String>,
+}
+
+impl ApprovalAudit {
+    pub fn stored(row: &oxidepm_core::approval::Approval) -> Self {
+        Self {
+            id: row.id.clone(),
+            kind: row.kind.clone(),
+            state: row.state.as_str().into(),
+            requester: row.requester.clone(),
+            subject: truncate_chars(&row.subject, 100),
+            subject_sha256: row.subject_sha256.clone(),
+            decider: row.decider.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,6 +304,10 @@ pub struct Record {
     pub hold: Option<HoldAudit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reap: Option<ReapAudit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalAudit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
 }
 
 /// The names of every key a record may have, nested ones included.
@@ -330,6 +364,14 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "method",
     "pids",
     "list",
+    "approval",
+    "approval_id",
+    "kind",
+    "state",
+    "requester",
+    "subject",
+    "subject_sha256",
+    "decider",
 ];
 
 /// `s` cut to `max` characters.
@@ -381,6 +423,8 @@ impl Record {
             text: None,
             hold: None,
             reap: None,
+            approval: None,
+            approval_id: None,
         }
     }
 
@@ -1317,6 +1361,28 @@ impl Audit {
         if matches!(actor.class, ActorClass::Human | ActorClass::System) {
             return Ok(());
         }
+        self.check_rate_for(actor, view, tier)
+    }
+
+    pub(crate) fn check_approval_creation(
+        &self,
+        actor: &ActorId,
+        view: &ActorView,
+    ) -> Result<(), Error> {
+        self.check_rate_for(actor, view, Tier::Caution)
+    }
+
+    pub(crate) fn approval_rate_limited(&self, actor: &ActorId, view: &ActorView) {
+        self.folded.lock().hit(
+            Phase::RateLimited,
+            &actor_key(actor),
+            view,
+            Some("approval.request"),
+            self.now(),
+        );
+    }
+
+    fn check_rate_for(&self, actor: &ActorId, view: &ActorView, tier: Tier) -> Result<(), Error> {
         let key = actor_key(actor);
         let now = self.now();
         match self.limiter.lock().admit(&key, tier, now) {
@@ -1462,6 +1528,31 @@ impl Audit {
             }
         }
         self.queue(record, lanes);
+    }
+
+    /// Refused approval decisions go to both files. Excess requests are folded by actor.
+    pub(crate) fn approval_refusal(
+        &self,
+        mut record: Record,
+        actor: &ActorId,
+        view: &ActorView,
+        error: &Error,
+    ) {
+        if self.check_rate(actor, view, Tier::Safe).is_err() {
+            return;
+        }
+        record.decision = Some("deny".into());
+        record.deny = Some(Deny {
+            code: error.code().as_str().to_string(),
+            why: error.to_string(),
+        });
+        self.queue(
+            record,
+            Lanes {
+                main: true,
+                security: true,
+            },
+        );
     }
 
     /// A line in an adapter's life: imported, enabled, started, killed...
@@ -1661,6 +1752,16 @@ mod tests {
             method: "pgid/session scan".into(),
             pids: vec![123],
             list: false,
+        });
+        r.approval_id = Some(format!("apr_{}", "a".repeat(32)));
+        r.approval = Some(ApprovalAudit {
+            id: format!("apr_{}", "a".repeat(32)),
+            kind: "repo.publish".into(),
+            state: "approved".into(),
+            requester: "ai:publisher".into(),
+            subject: "release notes".into(),
+            subject_sha256: Some("a".repeat(64)),
+            decider: Some("human:operator".into()),
         });
         r.hold = Some(HoldAudit {
             reason_sha256: Some("a".repeat(64)),

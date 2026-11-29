@@ -530,6 +530,7 @@ impl Daemon {
         )
         .await;
         handler.set_adapter_host(Arc::clone(&adapters));
+        handler.load_approvals(config.approval_max_ttl_secs).await?;
         adapter_sink.bind(Arc::clone(adapters.events()));
         runtimes.bind(Arc::clone(&adapters));
         let core = Arc::new(Core {
@@ -622,9 +623,12 @@ impl Daemon {
         let mut agent_retry_at = main_retry_at;
         let lookups = Arc::new(Semaphore::new(MAIN_PEER_LOOKUPS));
         let main_limits = Arc::new(MainSocketLimits::new());
+        let approval_expiry = self.core.handler.expire_approvals();
+        tokio::pin!(approval_expiry);
 
         loop {
             tokio::select! {
+                _ = &mut approval_expiry => unreachable!("approval expiry task exited"),
                 result = accept_main_at(&self.server, main_retry_at, &lookups) => {
                     match result {
                         Ok((conn, lookup)) => {

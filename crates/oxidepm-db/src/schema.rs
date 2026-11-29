@@ -62,7 +62,7 @@ CREATE TABLE approvals (
     consumed_at    TEXT
 );
 CREATE INDEX idx_approvals_active ON approvals(state, requester_key)
-    WHERE state IN ('pending','approved');
+    WHERE state = 'pending' OR state = 'approved';
 CREATE INDEX idx_approvals_created ON approvals(created_at, id);
 CREATE INDEX idx_approvals_requester ON approvals(requester, requester_via, created_at, id);
 "#;

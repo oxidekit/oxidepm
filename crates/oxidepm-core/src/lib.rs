@@ -3,6 +3,7 @@
 //! OxidePM Core - Shared types, configuration, and error handling
 
 pub mod actor;
+pub mod approval;
 pub mod config;
 pub mod constants;
 pub mod cron;

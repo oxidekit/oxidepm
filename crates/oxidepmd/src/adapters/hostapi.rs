@@ -181,12 +181,13 @@ impl HostApi {
             ));
         };
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
-        let grant = if READ_ONLY_HOST.try_with(|_| ()).is_ok() {
+        let read_only = READ_ONLY_HOST.try_with(|_| ()).is_ok();
+        let grant = if read_only {
             self.grant.read_only()
         } else {
             self.grant
         };
-        let ctx = ReqCtx::for_adapter(
+        let mut ctx = ReqCtx::for_adapter(
             &self.name,
             grant,
             self.via,
@@ -194,6 +195,7 @@ impl HostApi {
             parsed.dry_run,
             end_user,
         );
+        ctx.host_read_only = read_only;
         let response = target.dispatch(&ctx, request).await;
 
         if matches!(

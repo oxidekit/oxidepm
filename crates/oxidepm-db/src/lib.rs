@@ -3,6 +3,7 @@
 //! OxidePM Database - SQLite persistence layer
 
 pub mod adapters;
+pub mod approvals;
 pub mod apps;
 pub mod holds;
 pub mod migrate;
@@ -100,6 +101,10 @@ impl Database {
     /// Get apps repository
     pub fn apps(&self) -> AppsRepository {
         AppsRepository::new(self.pool.clone())
+    }
+
+    pub fn approvals(&self) -> approvals::ApprovalsRepository {
+        approvals::ApprovalsRepository::new(self.pool.clone())
     }
 
     pub fn holds(&self) -> HoldsRepository {

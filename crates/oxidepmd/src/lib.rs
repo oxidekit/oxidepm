@@ -6,6 +6,7 @@
 compile_error!("OxidePM supports Linux only");
 
 pub mod adapters;
+mod approvals;
 pub mod audit;
 pub mod daemon;
 pub mod handlers;

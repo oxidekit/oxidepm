@@ -1,6 +1,7 @@
 //! OxidePM IPC - Inter-process communication via Unix sockets
 
 pub mod adapter;
+pub mod approval;
 pub mod client;
 pub mod protocol;
 pub mod server;

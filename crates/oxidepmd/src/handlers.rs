@@ -21,7 +21,7 @@ use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
 
@@ -69,6 +69,7 @@ pub struct Ticket {
 /// Request handler for IPC commands. Every handler returns the response, or the error that
 /// `dispatch` turns into one (the only place a failure becomes a response).
 pub struct RequestHandler {
+    approvals: crate::approvals::ApprovalInbox,
     supervisor: Arc<Supervisor>,
     /// Restarts and reloads by non-human actors (the per-app cooldown).
     limiter: Mutex<RestartLimiter>,
@@ -95,6 +96,7 @@ impl RequestHandler {
     pub fn with_audit(supervisor: Arc<Supervisor>, audit: Arc<Audit>) -> Self {
         supervisor.bind_reap_audit(Arc::clone(&audit));
         Self {
+            approvals: crate::approvals::ApprovalInbox::new(supervisor.approvals()),
             supervisor,
             limiter: Mutex::new(RestartLimiter::default()),
             audit,
@@ -115,6 +117,23 @@ impl RequestHandler {
     /// Tell `DaemonStatus` where the adapters are.
     pub fn set_adapter_host(&mut self, host: Arc<AdapterHost>) {
         self.adapters = Some(host);
+    }
+
+    pub(crate) async fn load_approvals(&mut self, max_ttl_secs: u64) -> Result<()> {
+        let events = self.adapters.as_ref().map(|host| host.events().as_ref());
+        self.approvals.load(max_ttl_secs, &self.audit, events).await
+    }
+
+    pub(crate) async fn expire_approvals(&self) {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let events = self.adapters.as_ref().map(|host| host.events().as_ref());
+        loop {
+            interval.tick().await;
+            if let Err(error) = self.approvals.expire(&self.audit, events).await {
+                warn!("Could not expire approvals: {error}");
+            }
+        }
     }
 
     /// The audit log of this handler.
@@ -166,6 +185,25 @@ impl RequestHandler {
                 pause.reached.notify_one();
                 pause.release.notified().await;
             }
+        }
+        if request.is_approval() {
+            let result = if dry {
+                Err(Error::DryRunUnsupported(format!(
+                    "'{}' has no dry run",
+                    request.name()
+                )))
+            } else {
+                self.approvals
+                    .handle(
+                        ctx,
+                        request,
+                        &self.audit,
+                        self.adapters.as_ref().map(|host| host.events().as_ref()),
+                    )
+                    .await
+            };
+            self.finish(ticket, &result);
+            return result;
         }
         if hold_selector(&request).is_some() {
             let id = auth.ids()[0];
@@ -281,7 +319,9 @@ impl RequestHandler {
         let class = ctx.actor.class;
         let human = matches!(class, ActorClass::Human | ActorClass::System);
         let view = view_of(ctx);
-        if !rate_checked {
+        if matches!(request, Request::ApprovalRequest(_)) {
+            self.audit.check_approval_creation(&ctx.actor, &view)?;
+        } else if !rate_checked && !matches!(request, Request::ApprovalDecide { .. }) {
             self.audit.check_rate(&ctx.actor, &view, classified.tier)?;
         }
 
@@ -305,7 +345,7 @@ impl RequestHandler {
             ctx,
             request,
             &classified,
-            view,
+            view.clone(),
             dry_run,
         );
         if !hold_targets.is_empty() {
@@ -339,7 +379,11 @@ impl RequestHandler {
                 ))
             }
             Err(e) if is_refusal(&e) => {
-                self.audit.refusal(record, class, classified.tier, &e);
+                if matches!(request, Request::ApprovalDecide { .. }) {
+                    self.audit.approval_refusal(record, &ctx.actor, &view, &e);
+                } else {
+                    self.audit.refusal(record, class, classified.tier, &e);
+                }
                 Err(e)
             }
             Err(e) => {
@@ -432,6 +476,26 @@ impl RequestHandler {
             Ok::<_, Error>((id, views))
         });
         policy::stage1(&ctx.actor, grant, classified).map_err(denied)?;
+        if matches!(request, Request::ApprovalDecide { .. }) {
+            policy::require_approval_terminal(ctx).map_err(denied)?;
+        }
+        if request.is_approval() && classified.mutates && ctx.actor.class == ActorClass::Adapter {
+            if ctx.host_read_only {
+                return Err(denied(Error::PolicyDenied(
+                    "this adapter channel is read-only".into(),
+                )));
+            }
+            if !self
+                .adapters
+                .as_ref()
+                .and_then(|host| host.entry(&ctx.actor.label))
+                .is_some_and(|entry| entry.is_enabled())
+            {
+                return Err(denied(Error::PolicyDenied(
+                    "only an enabled adapter may change approvals".into(),
+                )));
+            }
+        }
         if let Some(reason) = denial {
             return Err(denied(Error::PolicyDenied(reason)));
         }
@@ -634,7 +698,13 @@ impl RequestHandler {
             | Request::Kill
             | Request::Reap { .. }
             | Request::SetHold { .. }
-            | Request::ClearHold { .. } => Err(Error::Internal(format!(
+            | Request::ClearHold { .. }
+            | Request::ApprovalRequest(_)
+            | Request::ApprovalList { .. }
+            | Request::ApprovalShow { .. }
+            | Request::ApprovalDecide { .. }
+            | Request::ApprovalCancel { .. }
+            | Request::ApprovalConsume(_) => Err(Error::Internal(format!(
                 "'{}' is not carried out by the handler",
                 request.name()
             ))),
@@ -1646,6 +1716,9 @@ fn decision_record(
             });
         }
         Request::ClearHold { app } => record.selector = Some(app.to_string()),
+        Request::ApprovalDecide { id, .. } if oxidepm_core::approval::valid_id(id) => {
+            record.approval_id = Some(id.clone());
+        }
         Request::Start { spec } => {
             record.selector = Some(spec.name.clone());
             record.argc = Some(spec.args.len() as u64);

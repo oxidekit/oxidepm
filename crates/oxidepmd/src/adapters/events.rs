@@ -19,11 +19,11 @@
 //! counted as dropped and reported the same way when it is back. Events that were queued when a
 //! service's connection ended are dropped, not delivered to a later process.
 //!
-//! Two families exist in protocol 1. `lifecycle` events are the core's [`LifecycleEvent`]s and
+//! `lifecycle` events are the core's [`LifecycleEvent`]s and
 //! carry its daemon-wide sequence number. `adapter` events (an adapter started, exited, was
 //! killed, failed) have no app and no spec: they are a type of their own with their own counter
-//! ([`AdapterEvent`]). A service that listens to both sees two sequence spaces, told apart by
-//! `family`.
+//! ([`AdapterEvent`]). `approval` events are delivered to the requesting adapter. Each
+//! family has its own sequence space.
 //!
 //! What an event may hold is an allow-list written out in [`lifecycle_params`]; it is never made
 //! by serialising the spec.
@@ -37,6 +37,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_adapter_proto::messages::{method, EventApp, EventParams};
 use oxidepm_adapter_proto::permissions::EVENT_FAMILIES;
 use oxidepm_adapter_proto::{HostScope, Limits};
+use oxidepm_core::approval::{Approval, ApprovalState};
 use oxidepm_core::scrub_text;
 use oxidepm_core::validate::MAX_ADAPTER_OPTIONS_BYTES;
 use parking_lot::{Mutex, RwLock};
@@ -51,6 +52,7 @@ use crate::supervisor::{Cause, EventSink, LifecycleEvent, LifecycleKind};
 pub const FAMILY_LIFECYCLE: &str = "lifecycle";
 /// The family of the adapter system's own events.
 pub const FAMILY_ADAPTER: &str = "adapter";
+const FAMILY_APPROVAL: &str = "approval";
 
 /// The longest `reason` an event carries, in characters.
 pub const REASON_MAX_CHARS: usize = 1024;
@@ -124,6 +126,7 @@ fn adapter_event_is_critical(kind: &str) -> bool {
 pub enum Payload {
     Lifecycle(Arc<LifecycleEvent>),
     Adapter(Arc<AdapterEvent>),
+    Approval(EventParams),
 }
 
 struct Queued {
@@ -160,6 +163,8 @@ pub struct ServiceQueue {
     lifecycle: bool,
     scope: HostScope,
     adapter: bool,
+    approval: bool,
+    approval_seq: AtomicU64,
     limits: QueueLimits,
     state: Mutex<QueueState>,
     wake: Notify,
@@ -177,6 +182,8 @@ impl ServiceQueue {
             lifecycle: families.iter().any(|f| f == FAMILY_LIFECYCLE),
             scope,
             adapter: families.iter().any(|f| f == FAMILY_ADAPTER),
+            approval: families.iter().any(|f| f == FAMILY_APPROVAL),
+            approval_seq: AtomicU64::new(0),
             limits,
             state: Mutex::new(QueueState::default()),
             wake: Notify::new(),
@@ -192,6 +199,7 @@ impl ServiceQueue {
         match family {
             FAMILY_LIFECYCLE => self.lifecycle,
             FAMILY_ADAPTER => self.adapter,
+            FAMILY_APPROVAL => self.approval,
             _ => false,
         }
     }
@@ -354,6 +362,11 @@ async fn pump(queue: Arc<ServiceQueue>, conn: Arc<AdapterConn>) {
         let params = match &taken.payload {
             Payload::Lifecycle(ev) => lifecycle_params(ev, &queue.name, taken.dropped_before),
             Payload::Adapter(ev) => adapter_params(ev, taken.dropped_before),
+            Payload::Approval(ev) => {
+                let mut params = ev.clone();
+                params.dropped_before = taken.dropped_before;
+                params
+            }
         };
         let Some(params) = fit_event_line(params, queue.limits.event_line) else {
             queue.note_dropped(1 + taken.dropped_before.unwrap_or(0));
@@ -677,6 +690,41 @@ impl EventHub {
                 ))
             });
         }
+    }
+
+    /// An adapter may subscribe to changes to its own approvals.
+    pub(crate) fn publish_approval(&self, approval: &Approval) {
+        let Some(name) = approval.requester.strip_prefix("adapter:") else {
+            return;
+        };
+        let queues = self.queues.read();
+        let Some(queue) = queues.get(name).filter(|queue| queue.approval) else {
+            return;
+        };
+        let seq = queue.approval_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        queue.offer(true, 512, || {
+            let data = Map::from_iter([
+                ("id".into(), json!(approval.id)),
+                ("kind".into(), json!(approval.kind)),
+                ("requester".into(), json!(approval.requester)),
+                ("state".into(), json!(approval.state)),
+                ("expires_at".into(), json!(approval.expires_at)),
+            ]);
+            Payload::Approval(EventParams {
+                seq,
+                kind: match approval.state {
+                    ApprovalState::Pending => "created",
+                    state => state.as_str(),
+                }
+                .into(),
+                family: FAMILY_APPROVAL.into(),
+                at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                app: None,
+                data,
+                options: None,
+                dropped_before: None,
+            })
+        });
     }
 
     /// Offer an `adapter` event about `about` to every service that listens, except `about`

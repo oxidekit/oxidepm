@@ -96,6 +96,15 @@ pub enum Error {
     #[error("{0}")]
     AuditUnavailable(String),
 
+    #[error("approval not found")]
+    ApprovalNotFound,
+
+    #[error("the approval has expired")]
+    ApprovalExpired,
+
+    #[error("{0}")]
+    ApprovalConflict(String),
+
     /// A verb or command has no dry run.
     #[error("{0}")]
     DryRunUnsupported(String),
@@ -206,6 +215,9 @@ impl Error {
             Error::Protected(_) => ErrorCode::Protected,
             Error::RateLimited(_) => ErrorCode::RateLimited,
             Error::AuditUnavailable(_) => ErrorCode::AuditUnavailable,
+            Error::ApprovalNotFound => ErrorCode::ApprovalNotFound,
+            Error::ApprovalExpired => ErrorCode::ApprovalExpired,
+            Error::ApprovalConflict(_) => ErrorCode::ApprovalConflict,
             Error::DryRunUnsupported(_) => ErrorCode::DryRunUnsupported,
             Error::AdapterMissing(_) => ErrorCode::AdapterMissing,
             Error::AdapterUnavailable(_) => ErrorCode::AdapterUnavailable,

@@ -14,7 +14,7 @@ pub const MAX_MEMORY_MB: u32 = 512;
 pub const DEFAULT_HOST_IN_FLIGHT: u32 = 32;
 pub const MAX_HOST_IN_FLIGHT: u32 = 128;
 /// The only event families of protocol 1.
-pub const EVENT_FAMILIES: &[&str] = &["lifecycle", "adapter"];
+pub const EVENT_FAMILIES: &[&str] = &["lifecycle", "adapter", "approval"];
 
 /// How much of the daemon's API an adapter may use through `host.request`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
