@@ -16,17 +16,17 @@ prefix and tag. Replace `bin/dev` or `foreman start` with the import and start
 commands above.
 
 The importer checks for `./Procfile.dev` first, then `./Procfile`. Pass a path to
-pick a specific file. It writes `oxidepm.config.toml` beside the Procfile and
-runs apps from that directory. Use `--stdout` to preview the TOML or `--force`
-to replace an existing config. Importing never starts the apps or expands shell
-variables. If a `.env` file is present, the config references it by name so
-OxidePM can read it when you start the apps.
+pick a specific file. The importer writes `oxidepm.config.toml` beside the
+Procfile and sets that directory as each app's working directory. Use `--stdout`
+to preview the TOML or `--force` to replace an existing config. Importing never
+starts the apps or expands shell variables. If a `.env` file is present, the
+config references it by name so OxidePM can read it when you start the apps.
 
 The default base port is `3000` for `Procfile.dev` and `5000` for other files.
 `--port BASE` overrides it. Ports follow Procfile order. The first entry gets
 `BASE`, the second gets `BASE + 100`, and each subsequent entry adds `100`.
 Put `web` first if it should receive the base port. Every app gets its assigned
-port in `PORT`. Give each project a different base if their port ranges overlap.
+port in `PORT`. Choose base ports that keep projects' assigned ports distinct.
 In a hand-written config, `port` also sets `PORT` for a single-instance app
 unless `env` or `env_file` already sets `PORT`.
 
