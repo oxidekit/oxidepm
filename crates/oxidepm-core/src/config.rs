@@ -545,6 +545,10 @@ impl AppConfig {
                 env.entry(key).or_insert(value);
             }
         }
+        if let (1, Some(port)) = (self.instances, self.port) {
+            env.entry("PORT".to_string())
+                .or_insert_with(|| port.to_string());
+        }
 
         // Build restart policy
         let restart_policy = RestartPolicy {
@@ -1212,6 +1216,20 @@ mod strict_tests {
         assert_eq!(s.log_max_size, Some(2 << 20));
         let e = err_of("[[apps]]\nname = \"l\"\nbinary = \"/x\"\nlog_max_files = 0\n");
         assert!(e.contains("log_max_files"), "{e}");
+    }
+
+    #[test]
+    fn config_single_instance_port_sets_port_env() {
+        let spec = one("[[apps]]\nname = \"web\"\nbinary = \"/bin/true\"\nport = 3000\n");
+        assert_eq!(spec.env.get("PORT").map(String::as_str), Some("3000"));
+    }
+
+    #[test]
+    fn config_single_instance_port_keeps_explicit_port_env() {
+        let spec = one(
+            "[[apps]]\nname = \"web\"\nbinary = \"/bin/true\"\nport = 3000\nenv = { PORT = \"4000\" }\n",
+        );
+        assert_eq!(spec.env["PORT"], "4000");
     }
 
     #[test]
