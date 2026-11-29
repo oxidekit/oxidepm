@@ -227,6 +227,19 @@ fn procs_with(needle: &str) -> usize {
     count
 }
 
+/// `procs_with` once it reaches `want`, or its last count after 10 seconds: a just-started
+/// child may not have exec'd its program yet when `start` returns.
+async fn wait_procs(needle: &str, want: usize) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let count = procs_with(needle);
+        if count == want || Instant::now() >= deadline {
+            return count;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_while_building_cancels_pipeline() {
     let fx = fixture_with(Some(Fake {
@@ -293,7 +306,7 @@ async fn commands_are_processed_in_order() {
         AppStatus::Running,
         "the Start ran after the Stop"
     );
-    assert_eq!(procs_with(&format!("sleep {m}")), 1);
+    assert_eq!(wait_procs(&format!("sleep {m}"), 1).await, 1);
     assert_eq!(state.app_id, id);
 }
 
@@ -397,7 +410,7 @@ async fn actor_panic_kills_process_group_and_marks_errored() {
     let fx = fixture().await;
     let (spec, m) = fx.sleeper("ut-panic");
     let id = fx.sup.start(spec.clone()).await.expect("start");
-    assert_eq!(procs_with(&format!("sleep {m}")), 1);
+    assert_eq!(wait_procs(&format!("sleep {m}"), 1).await, 1);
 
     assert!(fx.sup.panic_actor_for_test(id));
 
