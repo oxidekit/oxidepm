@@ -985,7 +985,9 @@ fn resurrect_request_during_boot_resurrect_joins_it() {
     assert!(ms >= 1000, "it waited for the boot resurrect ({ms} ms)");
     let processes: Vec<_> = Harness::procs_with_cmdline(&format!("sleep {seconds}"))
         .into_iter()
-        .filter(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).is_ok_and(|cwd| cwd == workdir))
+        .filter(|pid| {
+            std::fs::read_link(format!("/proc/{pid}/cwd")).is_ok_and(|cwd| cwd == workdir)
+        })
         .collect();
     assert_eq!(
         processes,
