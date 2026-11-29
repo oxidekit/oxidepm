@@ -86,11 +86,15 @@ async fn main() -> Result<()> {
         Commands::Stop { selector } => stop::execute(&selector).await,
         Commands::Restart { selector } => restart::execute(&selector).await,
         Commands::Delete { selector } => delete::execute(&selector).await,
-        Commands::Status { more, daemon } => {
+        Commands::Status {
+            more,
+            daemon,
+            lanes,
+        } => {
             if daemon {
                 status::execute_daemon().await
             } else {
-                status::execute(more).await
+                status::execute(more, lanes).await
             }
         }
         Commands::Policy { command } => match command {

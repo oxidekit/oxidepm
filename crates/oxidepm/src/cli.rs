@@ -143,7 +143,7 @@ pub enum Commands {
         selector: String,
     },
 
-    /// Show process status table
+    /// Show process status
     Status {
         /// Show extended info (cwd, port, policy markers)
         #[arg(long)]
@@ -151,6 +151,9 @@ pub enum Commands {
         /// Show how the daemon itself is (audit log, agent socket, warnings) instead of the apps
         #[arg(long, conflicts_with = "more")]
         daemon: bool,
+        /// Show JSON status with a lane object for each app
+        #[arg(long, conflicts_with_all = ["more", "daemon"])]
+        lanes: bool,
     },
 
     /// Change an app's policy markers without restarting it (see docs/AI-SAFETY.md)

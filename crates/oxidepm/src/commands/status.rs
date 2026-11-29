@@ -3,15 +3,25 @@
 use anyhow::{bail, Result};
 use oxidepm_ipc::{Request, Response};
 
-use crate::output::{is_json_mode, print_error, print_status_table, print_status_table_extended};
+use crate::output::{
+    is_json_mode, print_error, print_status_snapshot, print_status_table,
+    print_status_table_extended,
+};
 
-pub async fn execute(show_more: bool) -> Result<()> {
+pub async fn execute(show_more: bool, lanes: bool) -> Result<()> {
     let client = super::get_client();
+    let snapshot = !show_more && (is_json_mode() || lanes);
+    let request = if snapshot {
+        Request::StatusSnapshot
+    } else {
+        Request::Status
+    };
 
-    let response = super::send(&client, &Request::Status).await?;
+    let response = super::send(&client, &request).await?;
 
-    match response {
-        Response::Status { apps } => {
+    match (snapshot, response) {
+        (true, Response::StatusSnapshot { apps }) => print_status_snapshot(&apps, lanes),
+        (false, Response::Status { apps }) => {
             if show_more {
                 print_status_table_extended(&apps);
             } else {
@@ -19,7 +29,7 @@ pub async fn execute(show_more: bool) -> Result<()> {
             }
             Ok(())
         }
-        Response::Error { message, .. } => {
+        (_, Response::Error { message, .. }) => {
             print_error(&message);
             bail!(message)
         }

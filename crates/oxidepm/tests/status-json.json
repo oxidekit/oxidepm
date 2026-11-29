@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "apps": [
+    {
+      "id": 2,
+      "name": "web",
+      "state": "running",
+      "desired": "running",
+      "pid": 1234,
+      "tree": {
+        "process_count": 3,
+        "cpu_percent": 15.5,
+        "memory_bytes": 134217728
+      },
+      "seconds_since_output": 6,
+      "restarts": 4,
+      "hold_reason": null,
+      "health": {
+        "healthy": true,
+        "last_check_at": "2026-01-01T00:00:00Z",
+        "failures": 0
+      },
+      "last_exit": null
+    },
+    {
+      "id": 5,
+      "name": "worker",
+      "state": "stopped",
+      "desired": "stopped",
+      "pid": null,
+      "tree": {
+        "process_count": 0,
+        "cpu_percent": 0.0,
+        "memory_bytes": 0
+      },
+      "seconds_since_output": null,
+      "restarts": 1,
+      "hold_reason": null,
+      "health": {
+        "healthy": false,
+        "last_check_at": null,
+        "failures": 0
+      },
+      "last_exit": { "code": null, "signal": 15 }
+    }
+  ]
+}

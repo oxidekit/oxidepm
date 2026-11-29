@@ -5,6 +5,7 @@ mod common;
 use common::{MockDaemon, TestHome};
 use oxidepm_core::{AppInfo, AppSpec, RunState, Runtime};
 use oxidepm_ipc::{Request, Response};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -87,7 +88,7 @@ fn kill_reports_daemon_answer() {
 fn verbose_logs_do_not_pollute_json_stdout() {
     let home = TestHome::new();
     let _daemon = MockDaemon::start(&home, |r| match r {
-        Request::Status => Some(Response::Status { apps: vec![] }),
+        Request::StatusSnapshot => Some(Response::StatusSnapshot { apps: vec![] }),
         _ => None,
     });
     let out = home
@@ -97,13 +98,55 @@ fn verbose_logs_do_not_pollute_json_stdout() {
         .unwrap();
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    serde_json::from_str::<serde_json::Value>(stdout.trim())
+    let output = serde_json::from_str::<Value>(stdout.trim())
         .unwrap_or_else(|e| panic!("stdout is not a single JSON document ({e}): {stdout}"));
+    assert_eq!(output, json!({"schema": 1, "apps": []}));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("Sent request"),
         "debug logs should be on stderr: {stderr}"
     );
+}
+
+fn status_json_fixture(home: &TestHome) -> (MockDaemon, Value) {
+    let expected: Value = serde_json::from_str(include_str!("status-json.json")).unwrap();
+    let apps: Vec<_> = serde_json::from_value(expected["apps"].clone()).unwrap();
+    let daemon = MockDaemon::start(home, move |request| match request {
+        Request::StatusSnapshot => Some(Response::StatusSnapshot { apps: apps.clone() }),
+        _ => None,
+    });
+    (daemon, expected)
+}
+
+#[test]
+fn status_json_uses_one_snapshot_request() {
+    let home = TestHome::new();
+    let (daemon, expected) = status_json_fixture(&home);
+    let output = home.cmd().args(["status", "--json"]).assert().success();
+    let actual: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(actual, expected);
+    assert!(matches!(
+        daemon.requests.lock().unwrap().as_slice(),
+        [Request::StatusSnapshot]
+    ));
+}
+
+#[test]
+fn status_lanes_adds_an_empty_object_to_each_snapshot_row() {
+    for args in [&["status", "--lanes", "--json"][..], &["status", "--lanes"]] {
+        let home = TestHome::new();
+        let (daemon, mut expected) = status_json_fixture(&home);
+        for app in expected["apps"].as_array_mut().unwrap() {
+            app["lane"] = json!({});
+        }
+        let output = home.cmd().args(args).assert().success();
+        let actual: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(actual, expected);
+        assert!(matches!(
+            daemon.requests.lock().unwrap().as_slice(),
+            [Request::StatusSnapshot]
+        ));
+    }
 }
 
 // ---- env set/unset must not pretend, secrets stay masked ----

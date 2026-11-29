@@ -2,6 +2,7 @@
 
 use colored::Colorize;
 use oxidepm_core::{AppInfo, AppStatus};
+use oxidepm_ipc::protocol::AppStatusSnapshot;
 use oxidepm_ipc::{DryRunPlan, PolicyDecision};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,37 +57,36 @@ pub struct StatusRow {
     pub uptime: String,
 }
 
-/// JSON-friendly status representation
 #[derive(Serialize)]
-pub struct StatusJson {
-    pub id: u32,
-    pub name: String,
-    pub mode: String,
-    pub pid: Option<u32>,
-    pub restarts: u32,
-    pub status: String,
-    pub cpu_percent: f32,
-    pub memory_bytes: u64,
-    pub uptime_secs: u64,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
+struct StatusDocument<'a> {
+    schema: u32,
+    apps: Vec<StatusDocumentRow<'a>>,
 }
 
-impl From<&AppInfo> for StatusJson {
-    fn from(info: &AppInfo) -> Self {
-        StatusJson {
-            id: info.spec.id,
-            name: info.spec.name.clone(),
-            mode: info.spec.mode.to_string(),
-            pid: info.state.pid,
-            restarts: info.state.restarts,
-            status: info.state.status.as_str().to_string(),
-            cpu_percent: info.state.cpu_percent,
-            memory_bytes: info.state.memory_bytes,
-            uptime_secs: info.state.uptime_secs,
-            tags: info.spec.tags.clone(),
-        }
-    }
+#[derive(Serialize)]
+struct StatusDocumentRow<'a> {
+    #[serde(flatten)]
+    status: &'a AppStatusSnapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lane: Option<StatusLane>,
+}
+
+#[derive(Serialize)]
+struct StatusLane {}
+
+pub fn print_status_snapshot(apps: &[AppStatusSnapshot], lanes: bool) -> anyhow::Result<()> {
+    let document = StatusDocument {
+        schema: 1,
+        apps: apps
+            .iter()
+            .map(|status| StatusDocumentRow {
+                status,
+                lane: lanes.then_some(StatusLane {}),
+            })
+            .collect(),
+    };
+    println!("{}", serde_json::to_string_pretty(&document)?);
+    Ok(())
 }
 
 impl From<&AppInfo> for StatusRow {
@@ -122,15 +122,6 @@ impl From<&AppInfo> for StatusRow {
 }
 
 pub fn print_status_table(apps: &[AppInfo]) {
-    if is_json_mode() {
-        let json_apps: Vec<StatusJson> = apps.iter().map(StatusJson::from).collect();
-        match serde_json::to_string_pretty(&json_apps) {
-            Ok(json) => println!("{}", json),
-            Err(e) => eprintln!("Error serializing to JSON: {}", e),
-        }
-        return;
-    }
-
     if apps.is_empty() {
         println!("No processes running");
         return;
@@ -659,16 +650,18 @@ mod tests {
     }
 
     #[test]
-    fn test_status_json_from_app_info() {
+    fn test_status_row_from_app_info() {
         let info = create_test_app_info();
-        let json_status = StatusJson::from(&info);
+        let row = StatusRow::from(&info);
 
-        assert_eq!(json_status.id, 1);
-        assert_eq!(json_status.name, "test-app");
-        assert_eq!(json_status.mode, "node");
-        assert_eq!(json_status.pid, Some(1234));
-        assert_eq!(json_status.uptime_secs, 3600);
-        assert_eq!(json_status.tags, vec!["web", "production"]);
+        assert_eq!(row.id, 1);
+        assert_eq!(row.name, "test-app");
+        assert_eq!(row.mode, "node");
+        assert_eq!(row.pid, "1234");
+        assert_eq!(row.uptime, "1h 0m");
+        assert_eq!(row.restarts, "0");
+        assert_eq!(row.cpu, "15.5%");
+        assert_eq!(row.mem, "128.0M");
     }
 
     #[test]
