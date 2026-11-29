@@ -1,6 +1,7 @@
 //! Command implementations
 
 pub mod adapter;
+pub mod approvals;
 pub mod audit;
 pub mod backup;
 pub mod completions;

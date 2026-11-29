@@ -66,6 +66,10 @@ impl Commands {
                 EnvCommand::List { .. } => DryRun::ReadOnly,
                 _ => DryRun::None,
             },
+            Commands::Approvals { command } => match command {
+                ApprovalCommands::List | ApprovalCommands::Show { .. } => DryRun::ReadOnly,
+                ApprovalCommands::Approve(_) | ApprovalCommands::Deny(_) => DryRun::None,
+            },
             Commands::Status { .. }
             | Commands::Show { .. }
             | Commands::Logs(_)
@@ -107,6 +111,12 @@ impl Commands {
             Commands::Show { .. } => "show",
             Commands::Logs(_) => "logs",
             Commands::Audit(_) => "audit",
+            Commands::Approvals { command } => match command {
+                ApprovalCommands::List => "approvals list",
+                ApprovalCommands::Show { .. } => "approvals show",
+                ApprovalCommands::Approve(_) => "approvals approve",
+                ApprovalCommands::Deny(_) => "approvals deny",
+            },
             Commands::Ping => "ping",
             Commands::Save { .. } => "save",
             Commands::Resurrect => "resurrect",
@@ -132,6 +142,27 @@ impl Commands {
 pub enum ImportCommand {
     /// Convert a Procfile or Procfile.dev to oxidepm.config.toml
     Procfile(ImportProcfileArgs),
+}
+
+#[derive(Subcommand)]
+pub enum ApprovalCommands {
+    /// List approval requests
+    List,
+    /// Show an approval request and its state
+    Show { id: String },
+    /// Approve a pending request from the terminal
+    Approve(ApprovalDecisionArgs),
+    /// Deny a pending request from the terminal
+    Deny(ApprovalDecisionArgs),
+}
+
+#[derive(Args)]
+pub struct ApprovalDecisionArgs {
+    /// Approval request ID
+    pub id: String,
+    /// Record a reason for the decision
+    #[arg(long)]
+    pub reason: Option<String>,
 }
 
 #[derive(Args)]
@@ -254,6 +285,12 @@ pub enum Commands {
 
     /// Read the audit log: what AI agents and adapters did, and every caution or dangerous request
     Audit(AuditArgs),
+
+    /// List, inspect or decide approval requests
+    Approvals {
+        #[command(subcommand)]
+        command: ApprovalCommands,
+    },
 
     /// Check daemon health
     Ping,
