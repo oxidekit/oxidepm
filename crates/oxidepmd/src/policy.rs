@@ -765,7 +765,7 @@ mod tests {
         let mut names: Vec<&str> = all.iter().map(|(r, ..)| r.name()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 19, "one entry per request: {names:?}");
+        assert_eq!(names.len(), 20, "one entry per request: {names:?}");
         for (request, tier, mutates) in &all {
             let c = classify(request, false);
             assert_eq!((c.tier, c.mutates), (*tier, *mutates), "{}", request.name());
