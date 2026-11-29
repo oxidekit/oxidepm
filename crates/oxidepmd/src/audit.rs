@@ -1583,6 +1583,20 @@ impl Audit {
         );
     }
 
+    pub async fn adapter_line_acked(&self, line: AdapterLine) -> Result<(), Error> {
+        let mut record = Record::new(Phase::Adapter);
+        record.adapter = Some(line);
+        self.decision(
+            record,
+            Lanes {
+                main: true,
+                security: true,
+            },
+            true,
+        )
+        .await
+    }
+
     /// The launch plan a runtime adapter returned: the program, how many arguments, and a
     /// digest of them (never the arguments).
     pub fn plan_line(&self, req: Option<&str>, program: &str, args: &[String]) {

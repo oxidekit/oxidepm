@@ -13,34 +13,34 @@ fn manifest_valid_examples_pass() {
 
 #[test]
 fn live_logs_require_a_service_and_a_compatible_daemon() {
-    let previous = ValidateCtx::new("0.5.0-rc.2".parse().unwrap());
-    let next = ValidateCtx::new("0.5.0".parse().unwrap());
+    let previous = ValidateCtx::new("0.5.0-rc.3".parse().unwrap());
+    let current = ValidateCtx::new(env!("CARGO_PKG_VERSION").parse().unwrap());
     let mut service = service_manifest();
     service["permissions"]["events"] = json!(["lifecycle", "log"]);
-    for min in ["0.4.0", "0.5.0-rc.2", "0.5.0-rc.2+other"] {
+    for min in ["0.4.0", "0.5.0-rc.3", "0.5.0-rc.3+other"] {
         service["min_daemon"] = json!(min);
         assert_eq!(
-            validate_with(&service, &next).unwrap_err().rule,
+            validate_with(&service, &current).unwrap_err().rule,
             Rule::MinDaemon
         );
     }
-    service["min_daemon"] = json!("0.5.0");
+    service["min_daemon"] = json!(crate::manifest::MIN_DAEMON_FOR_LIVE_LOGS);
     assert_eq!(
         validate_with(&service, &previous).unwrap_err().rule,
         Rule::MinDaemon
     );
-    validate_with(&service, &next).unwrap();
+    validate_with(&service, &current).unwrap();
 
     let mut tool = base_manifest();
     tool["min_daemon"] = service["min_daemon"].clone();
     tool["permissions"]["events"] = json!(["log"]);
     assert_eq!(
-        validate_with(&tool, &next).unwrap_err().rule,
+        validate_with(&tool, &current).unwrap_err().rule,
         Rule::KindMismatch
     );
     service["permissions"]["events"] = json!(["unknown"]);
     assert_eq!(
-        validate_with(&service, &next).unwrap_err().rule,
+        validate_with(&service, &current).unwrap_err().rule,
         Rule::Permissions
     );
 }

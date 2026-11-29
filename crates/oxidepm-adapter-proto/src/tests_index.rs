@@ -401,13 +401,13 @@ fn index_latest_is_computed_not_read() {
 fn index_offer_respects_daemon_and_protocol() {
     let mut v = base_index();
     let mut newer = release("0.2.0");
-    newer["min_daemon"] = json!("0.5.0");
+    newer["min_daemon"] = json!(crate::manifest::MIN_DAEMON_FOR_LIVE_LOGS);
     let mut proto2 = release("0.3.0");
     proto2["protocol"] = json!([2]);
     v["adapters"][0]["releases"] = json!([release("0.1.0"), newer, proto2]);
     let i = parse_index(&v).unwrap();
     assert_eq!(versions(&i, TARGET), ["0.1.0"]);
-    let previous = "0.5.0-rc.2".parse().unwrap();
+    let previous = "0.5.0-rc.3".parse().unwrap();
     assert_eq!(
         i.latest_offer("notifier", TARGET, &previous, &[1])
             .unwrap()
@@ -419,7 +419,7 @@ fn index_offer_respects_daemon_and_protocol() {
         i.offered(
             "notifier",
             TARGET,
-            &semver::Version::parse("0.5.0").unwrap(),
+            &semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap(),
             &[1]
         )
         .iter()

@@ -47,7 +47,7 @@ use subtle::ConstantTimeEq;
 use tracing::warn;
 
 use super::entry::{AdapterEntry, EntryState};
-use super::host::{AdapterHost, HostCtx};
+use super::host::{accepts_live_logs, AdapterHost, HostCtx};
 use super::sandbox::{selftest, SelftestEnv};
 use super::store::AdapterStore;
 use crate::audit::AdapterLine;
@@ -682,6 +682,8 @@ struct PreviousRelease {
     source: String,
     trust: String,
     grant: Option<String>,
+    #[serde(default)]
+    grant_fingerprint: Option<String>,
     enforcement: Option<String>,
 }
 
@@ -690,6 +692,7 @@ fn remember_previous(row: &mut AdapterRow, previous: &AdapterRow) -> Result<()> 
         source: previous.source.clone(),
         trust: previous.trust.clone(),
         grant: previous.grant_json.clone(),
+        grant_fingerprint: previous.grant_fingerprint.clone(),
         enforcement: previous.enforced_json.clone(),
     };
     row.prev_version = Some(previous.version.clone());
@@ -735,6 +738,20 @@ impl AdapterHost {
                 sha12: exe_sha256.map(|s| s.chars().take(12).collect()),
             });
         }
+    }
+
+    async fn audit_live_log_grant(&self, manifest: &Manifest, digest: &str) -> Result<()> {
+        let audit = self.ctx()?.audit.as_ref().ok_or_else(|| {
+            Error::AuditUnavailable("live app log access requires a writable audit log".into())
+        })?;
+        audit
+            .adapter_line_acked(AdapterLine {
+                name: manifest.name.clone(),
+                event: "log_granted".into(),
+                version: Some(manifest.version.clone()),
+                sha12: Some(digest.chars().take(12).collect()),
+            })
+            .await
     }
 
     /// Make the entry of `row` and put it in the registry, replacing the one there. The entry of a
@@ -1314,6 +1331,11 @@ impl AdapterHost {
             }
         }
 
+        if grant.requests_live_logs() {
+            self.audit_live_log_grant(&manifest, &row.exe_sha256)
+                .await?;
+        }
+
         // record the grant, then prove the adapter starts and answers
         let previous = row.clone();
         row.enabled = true;
@@ -1747,10 +1769,25 @@ impl AdapterHost {
             .grant_json
             .as_deref()
             .and_then(|g| serde_json::from_str(g).ok());
+        let adds_live_logs = manifest.permissions.requests_live_logs()
+            && !old_grant.as_ref().is_some_and(|p| {
+                accepts_live_logs(
+                    &old_manifest,
+                    &old.exe_sha256,
+                    p,
+                    old.grant_fingerprint.as_deref(),
+                )
+            });
         let mut grant_json = old.grant_json.clone();
         let mut grant_fingerprint = old.grant_fingerprint.clone();
         let mut enforced_json = old.enforced_json.clone();
         if old.enabled {
+            if adds_live_logs {
+                growth.push(Growth {
+                    field: "events.log",
+                    detail: "live app log access from opted-in apps".into(),
+                });
+            }
             if manifest.permissions.host.admission
                 && !old_grant.as_ref().is_some_and(|g| g.host.admission)
                 && !growth.iter().any(|item| item.field == "host.admission")
@@ -1825,6 +1862,10 @@ impl AdapterHost {
             grant_json =
                 Some(serde_json::to_string(&grant).map_err(|e| Error::Internal(e.to_string()))?);
             grant_fingerprint = Some(new_fingerprint.clone());
+            if adds_live_logs {
+                self.audit_live_log_grant(&manifest, &inspected.exe_sha256)
+                    .await?;
+            }
         }
 
         // (1) the new version's directory. A directory of that version that is kept as the rollback
@@ -2033,6 +2074,18 @@ impl AdapterHost {
         if let Some(json) = metadata.grant.as_deref().filter(|_| row.enabled) {
             let grant: Permissions = serde_json::from_str(json)
                 .map_err(|e| Error::AdapterInvalid(format!("invalid rollback grant: {e}")))?;
+            if grant.requests_live_logs()
+                && !accepts_live_logs(
+                    &prev_parsed,
+                    &prev_exe,
+                    &grant,
+                    metadata.grant_fingerprint.as_deref(),
+                )
+            {
+                return Err(Error::AdapterInvalid(
+                    "the saved live app log grant does not match the rollback release".into(),
+                ));
+            }
             check_enabled_set(&store.repo().list().await?, &prev_parsed, &grant)?;
         }
         let mut restored = AdapterRow {

@@ -131,6 +131,16 @@ fn needs_block(p: &Permissions, machine: &Machine, growth: &[Growth]) -> Vec<Str
         ),
         String::new(),
     ));
+    if p.requests_live_logs() {
+        rows.push((
+            "events.log".into(),
+            format!(
+                "live app log access from apps that opt in to this adapter.{}",
+                broad(true)
+            ),
+            String::new(),
+        ));
+    }
 
     let net = match p.network.mode {
         NetworkMode::None => "none.".to_string(),

@@ -36,6 +36,26 @@ use crate::policy::{AdapterGrant, PeerLabel};
 use crate::supervisor::PidTable;
 use oxidepm_sandbox::{EnforcedRecord, Profile, ProfileInput};
 
+/// Live logs require the saved grant for this release, with only host level and scope lowered.
+pub(super) fn accepts_live_logs(
+    manifest: &Manifest,
+    digest: &str,
+    grant: &Permissions,
+    fingerprint: Option<&str>,
+) -> bool {
+    if manifest.kind != Kind::Service
+        || !manifest.permissions.requests_live_logs()
+        || !grant.requests_live_logs()
+        || fingerprint != Some(manifest.fingerprint(digest).as_str())
+    {
+        return false;
+    }
+    let mut expected = manifest.permissions.clone();
+    expected.host.level = expected.host.level.min(grant.host.level);
+    expected.host.scope = expected.host.scope.min(grant.host.scope);
+    expected.normalized() == grant.normalized()
+}
+
 /// Services that may be starting at the same moment at boot.
 const BOOT_PARALLEL: usize = 4;
 /// The pause between two service starts at boot.
@@ -448,6 +468,14 @@ impl AdapterHost {
             }
         };
         let admission = grant_permissions.as_ref().is_some_and(|p| p.host.admission);
+        let live_logs = row.enabled
+            && problem.is_none()
+            && manifest
+                .as_ref()
+                .zip(grant_permissions.as_ref())
+                .is_some_and(|(m, p)| {
+                    accepts_live_logs(m, &row.exe_sha256, p, row.grant_fingerprint.as_deref())
+                });
         let permissions =
             grant_permissions.or_else(|| manifest.as_ref().map(|m| m.permissions.clone()));
         let (level, scope, env_pass) = match &permissions {
@@ -564,7 +592,12 @@ impl AdapterHost {
         );
         // the families the user accepted; a disabled adapter listens to none
         let families: Vec<String> = match (&permissions, row.enabled) {
-            (Some(p), true) => p.events.clone(),
+            (Some(p), true) => p
+                .events
+                .iter()
+                .filter(|family| family.as_str() != "log" || live_logs)
+                .cloned()
+                .collect(),
             _ => Vec::new(),
         };
         entry.bind_events(&self.events, &families);

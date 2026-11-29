@@ -410,7 +410,7 @@ impl Kit {
                     .map(|p| {
                         let file = format!("{}-{}.tar.gz", p.name, p.version);
                         json!({
-                            "version": p.version, "released": "2026-11-20", "min_daemon": "0.1.0", "protocol": [1],
+                            "version": p.version, "released": "2026-11-20", "min_daemon": p.manifest["min_daemon"], "protocol": [1],
                             "yanked": opts.yanked.contains(&p.version), "yank_reason": if opts.yanked.contains(&p.version) { json!("a bug") } else { Value::Null },
                             "artifacts": {target(): {
                                 "url": self.http.url(&format!("/{file}")), "size": p.archive.len(),

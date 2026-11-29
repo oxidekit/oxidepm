@@ -1401,6 +1401,136 @@ fn a_verb_of_another_installed_adapter_is_refused() {
 
 // ---- enable ------------------------------------------------------------------------------------
 
+fn log_service(version: &str) -> Packaged {
+    Pkg::service("svc", version)
+        .with("min_daemon", json!(env!("CARGO_PKG_VERSION")))
+        .perms(json!({"events": ["log"]}))
+        .package()
+}
+
+#[test]
+fn enabling_live_logs_requires_consent_and_an_audit_record() {
+    let svc = log_service("0.1.0");
+    let kit = kit_with(&[&svc]);
+    let daemon = kit.daemon();
+    import(&kit, "svc");
+
+    for flags in [
+        &[][..],
+        &["--yes"][..],
+        &["--accept", "0123456789abcdef"][..],
+    ] {
+        let mut args = vec!["adapter", "enable", "svc"];
+        args.extend_from_slice(flags);
+        let denied = kit.run(&args);
+        assert_ne!(denied.code, 0, "{}", denied.all());
+        assert_eq!(info_json(&kit, "svc")["enabled"], false);
+    }
+    let preview = kit.run(&["adapter", "enable", "svc", "--dry-run"]);
+    assert!(
+        preview.stdout.contains("live app log access"),
+        "{}",
+        preview.all()
+    );
+
+    let enabled = enable_with_fingerprint(&kit, &svc);
+    assert_eq!(enabled.code, 0, "{}", enabled.all());
+    assert_eq!(info_json(&kit, "svc")["grant"]["events"], json!(["log"]));
+    for file in ["audit.jsonl", "audit-security.jsonl"] {
+        let path = kit.home.join("audit").join(file);
+        let audit = std::fs::read_to_string(path).unwrap();
+        let event = audit
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|row| row["adapter"]["event"] == "log_granted")
+            .unwrap_or_else(|| panic!("{audit}"));
+        assert_eq!(
+            event["adapter"],
+            json!({"name": "svc", "event": "log_granted", "version": svc.version, "sha12": &svc.exe_sha[..12]})
+        );
+    }
+    drop(daemon);
+}
+
+#[test]
+fn live_log_grants_stay_inactive_when_audit_is_unavailable() {
+    let svc = log_service("0.1.0");
+    let kit = kit_with(&[&svc]);
+    std::fs::create_dir_all(&kit.home).unwrap();
+    std::fs::write(kit.home.join("audit"), b"unavailable").unwrap();
+    let daemon = kit.daemon();
+    import(&kit, "svc");
+    let denied = enable_with_fingerprint(&kit, &svc);
+    assert_ne!(denied.code, 0, "{}", denied.all());
+    assert!(
+        denied.stderr.contains("E_AUDIT_UNAVAILABLE"),
+        "{}",
+        denied.all()
+    );
+    let info = info_json(&kit, "svc");
+    assert_eq!(info["enabled"], false);
+    assert!(info["grant"].is_null(), "{info}");
+    drop(daemon);
+}
+
+#[test]
+fn updating_and_rolling_back_live_log_grants() {
+    let v1 = Pkg::service("svc", "0.1.0").package();
+    let v2 = log_service("0.2.0");
+    let kit = Kit::new();
+    kit.publish(&[&v1], &seq(1));
+    let daemon = kit.daemon();
+    import(&kit, "svc");
+    let enabled = enable_with_fingerprint(&kit, &v1);
+    assert_eq!(enabled.code, 0, "{}", enabled.all());
+    kit.publish(&[&v1, &v2], &seq(2));
+    let preview = kit.run(&["adapter", "update", "svc"]);
+    assert_ne!(preview.code, 0, "{}", preview.all());
+    assert!(
+        preview.stdout.contains("live app log access"),
+        "{}",
+        preview.all()
+    );
+    let wrong = kit.run(&["adapter", "update", "svc", "--accept", &v1.fingerprint()]);
+    assert_ne!(wrong.code, 0, "{}", wrong.all());
+    assert_eq!(version_of(&kit, "svc"), "0.1.0");
+    drop(daemon);
+
+    let audit = kit.home.join("audit");
+    let backup = kit.home.join("audit-backup");
+    std::fs::rename(&audit, &backup).unwrap();
+    std::fs::write(&audit, b"unavailable").unwrap();
+    let daemon = kit.daemon();
+    let update = || kit.run(&["adapter", "update", "svc", "--accept", &v2.fingerprint()]);
+    let denied = update();
+    assert_ne!(denied.code, 0, "{}", denied.all());
+    assert!(
+        denied.stderr.contains("E_AUDIT_UNAVAILABLE"),
+        "{}",
+        denied.all()
+    );
+    assert_eq!(version_of(&kit, "svc"), "0.1.0");
+    drop(daemon);
+
+    std::fs::remove_file(&audit).unwrap();
+    std::fs::rename(backup, audit).unwrap();
+    let daemon = kit.daemon();
+    let accepted = update();
+    assert_eq!(accepted.code, 0, "{}", accepted.all());
+    assert_eq!(info_json(&kit, "svc")["grant"]["events"], json!(["log"]));
+    let rollback = || kit.run(&["adapter", "update", "svc", "--rollback"]);
+    let removed = rollback();
+    assert_eq!(removed.code, 0, "{}", removed.all());
+    assert_eq!(info_json(&kit, "svc")["grant"]["events"], json!([]));
+    let restored = rollback();
+    assert_eq!(restored.code, 0, "{}", restored.all());
+    assert_eq!(info_json(&kit, "svc")["grant"]["events"], json!(["log"]));
+    let disabled = kit.run(&["adapter", "disable", "svc"]);
+    assert_eq!(disabled.code, 0, "{}", disabled.all());
+    assert!(info_json(&kit, "svc")["grant"].is_null());
+    drop(daemon);
+}
+
 #[test]
 fn enable_requires_the_fingerprint_without_a_terminal() {
     let a = alpha();

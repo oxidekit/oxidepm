@@ -22,7 +22,7 @@ const MAX_SUMMARY: usize = 120;
 const MAX_DESCRIPTION: usize = 4096;
 const MAX_VERB_RUNTIME_SECS: u32 = 3600;
 const DEFAULT_VERB_RUNTIME_SECS: u32 = 600;
-const LAST_DAEMON_WITHOUT_LIVE_LOGS: &str = "0.5.0-rc.2";
+pub(crate) const MIN_DAEMON_FOR_LIVE_LOGS: &str = "0.5.0-rc.4";
 
 /// Which rule a manifest or index broke. All of them are `E_ADAPTER_INVALID` except the two
 /// signature and freshness ones, which have their own codes.
@@ -346,13 +346,13 @@ impl Manifest {
                 )
             }
             Ok(min) if self.permissions.requests_live_logs() => {
-                let last = LAST_DAEMON_WITHOUT_LIVE_LOGS
+                let first = MIN_DAEMON_FOR_LIVE_LOGS
                     .parse()
                     .expect("valid daemon version");
-                if min.cmp_precedence(&last).is_le() {
+                if min.cmp_precedence(&first).is_lt() {
                     return invalid(
                         Rule::MinDaemon,
-                        format!("live app logs require min_daemon newer than {last}"),
+                        format!("live app logs require min_daemon {first} or newer"),
                     );
                 }
             }
