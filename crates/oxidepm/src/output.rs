@@ -195,7 +195,7 @@ pub fn status_table(theme: &Theme, apps: &[AppInfo], max: Option<usize>) -> Vec<
     let rows: Vec<Vec<Cell>> = apps
         .iter()
         .map(|info| {
-            // the numbers of an app without a process are leftovers: they recede
+            // the numbers of an app without a process are stale values: they recede
             let live = |text: String| {
                 if info.state.status.has_child() {
                     Cell::plain(text)
