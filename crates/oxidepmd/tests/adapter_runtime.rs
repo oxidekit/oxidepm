@@ -228,6 +228,14 @@ impl Rt {
             .rpc(json!({ "type": "start", "spec": self.spec(name, extra) }))
     }
 
+    fn start_hung(&self, name: &str) -> Value {
+        // The client should wait for the daemon's call timeout and its cleanup.
+        self.daemon().rpc_with_timeout(
+            json!({ "type": "start", "spec": self.spec(name, json!({})) }),
+            Duration::from_secs(30),
+        )
+    }
+
     fn apps(&self) -> Vec<Value> {
         self.daemon().rpc(json!({ "type": "status" }))["apps"]
             .as_array()
@@ -870,7 +878,7 @@ fn hung_runtime_adapter_does_not_delay_cmd_launches() {
             .map(|i| {
                 scope.spawn({
                     let rig = &rig;
-                    move || rig.start(&format!("fx-h{i}"), json!({}))
+                    move || rig.start_hung(&format!("fx-h{i}"))
                 })
             })
             .collect();
@@ -923,7 +931,7 @@ fn cmd_apps_are_not_failed_by_a_runtime_outage() {
     );
     std::thread::scope(|scope| {
         let began = Instant::now();
-        let hung = scope.spawn(|| rig.start("fx-down", json!({})));
+        let hung = scope.spawn(|| rig.start_hung("fx-down"));
         assert!(
             wait_for(6, || !rig.calls("runtime.prepare").is_empty()),
             "the runtime call reached the hanging adapter"

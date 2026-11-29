@@ -178,12 +178,33 @@ impl DaemonProc {
 
     /// Like [`rpc`](Self::rpc), with the envelope's `reveal` flag.
     pub fn rpc_with(&self, request: serde_json::Value, reveal: bool) -> serde_json::Value {
-        let envelope = self.rpc_envelope(serde_json::json!({
-            "protocol": 2,
-            "request_id": "test",
-            "reveal": reveal,
-            "request": request,
-        }));
+        self.rpc_request(request, reveal, CAP)
+    }
+
+    /// Like [`rpc`](Self::rpc), with a per-request read timeout.
+    pub fn rpc_with_timeout(
+        &self,
+        request: serde_json::Value,
+        timeout: Duration,
+    ) -> serde_json::Value {
+        self.rpc_request(request, false, timeout)
+    }
+
+    fn rpc_request(
+        &self,
+        request: serde_json::Value,
+        reveal: bool,
+        timeout: Duration,
+    ) -> serde_json::Value {
+        let envelope = self.rpc_envelope_with_timeout(
+            serde_json::json!({
+                "protocol": 2,
+                "request_id": "test",
+                "reveal": reveal,
+                "request": request,
+            }),
+            timeout,
+        );
         assert_eq!(
             envelope["request_id"], "test",
             "the request id is echoed: {envelope}"
@@ -308,9 +329,17 @@ impl DaemonProc {
     /// Send one raw JSON line on a fresh connection and return the JSON line that comes back
     /// (an envelope, or a bare response for a bare request).
     pub fn rpc_envelope(&self, line: serde_json::Value) -> serde_json::Value {
+        self.rpc_envelope_with_timeout(line, CAP)
+    }
+
+    fn rpc_envelope_with_timeout(
+        &self,
+        line: serde_json::Value,
+        timeout: Duration,
+    ) -> serde_json::Value {
         let mut stream = UnixStream::connect(self.socket()).expect("connect to daemon");
         stream
-            .set_read_timeout(Some(CAP))
+            .set_read_timeout(Some(timeout))
             .expect("set read timeout");
         let mut line = line.to_string();
         line.push('\n');
