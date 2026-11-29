@@ -174,8 +174,8 @@ Every request has a tier. A person (`human`, any label) may make every request. 
 
 | Tier | Requests | `ai` actor |
 |---|---|---|
-| safe | `status`, `show`, `describe`, `logs`, `ping`, `hello` | yes, on every app, protected ones too |
-| caution | `stop`, `restart`, `reload` | only on an app marked `ai_control` and not `protected` |
+| safe | `status`, `show`, `describe`, `logs`, `ping`, `hello`, `reap --list` | yes, on every app, protected ones too |
+| caution | `stop`, `restart`, `reload`, `reap` | only on an app marked `ai_control` and not `protected` |
 | caution | `hold`, `release` | denied |
 | dangerous | `start` (and a config file: a spec is arbitrary code), `delete`, `flush`, `kill`, `save`, `resurrect`, `show --reveal` | never |
 
@@ -185,6 +185,10 @@ An `ai` actor can restart or reload the same app once every 10 seconds and five 
 
 AI actors cannot set or clear holds. This also applies to apps with `ai_control` enabled.
 A person can set or clear any hold. Read hold reasons with `oxidepm status --json`.
+
+`reap` acts only on survivors of recorded job groups and sessions, including descendants whose
+parentage the daemon verified. An AI actor can list survivors across all apps and can end them only
+for a named app it could stop. Holds allow reaping. [Reaping job survivors](REAPER.md)
 
 Verbs that adapters provide follow the same rule. An `ai` actor may run a **safe** verb of an adapter with read-only host access, in the working directory of an app it may control. A verb that needs the terminal (a session verb, such as an MCP server over stdio) is opened differently: a person may open any of them, an `ai:*` claim only a verb of an adapter whose manifest says `ai_driven`, and only while that adapter has read-only host access; the session such a claim opens may write only to the adapter's own state directory. Set `OXIDEPM_ACTOR=ai:<label>` for the program that launches the verb, as for any other command.
 The `admission` capability is host write access and disqualifies both invocations and sessions.
@@ -208,7 +212,7 @@ What is recorded: every request of a non-human actor (repeated `ping`, `hello` a
 
 What is never written: environment values, hook and probe scripts, the arguments themselves, log lines, the app spec, adapter configuration. The record is a fixed set of fields with no place for them, and free text is cut to a fixed length.
 
-A non-human actor's caution or dangerous request is written to disk before it runs. If the log cannot be written (the directory is a file, the disk is full, the writer is stuck), the request is refused with `E_AUDIT_UNAVAILABLE` and nothing happens. A read still goes through and the lost line is counted. A person is never held up: a stop works while the log is broken, which is how a full-disk incident is handled; the lines that could not be written are counted. `oxidepm status --daemon` shows `audit: ok` or `degraded`, how many lines were lost, and a warning that says what is wrong.
+A non-human actor's caution or dangerous request is written to disk before it runs. If the log cannot be written (the directory is a file, the disk is full, the writer is stuck), the request is refused with `E_AUDIT_UNAVAILABLE` and nothing happens. A read still goes through and the lost line is counted. A person's stop works while the log is broken, and the lines that could not be written are counted. Reaping requires a written record of the actor, app, target PIDs and method before signalling. `oxidepm status --daemon` shows `audit: ok` or `degraded`, how many lines were lost, and a warning that says what is wrong.
 
 A non-human actor is also rate limited: 50 requests a second (a burst of 100), and requests that change something, or are refused for being dangerous, 5 a minute (a burst of 10). Over the limit the answer is `E_RATE_LIMITED`; the refusals are counted into one line per actor per minute instead of one line each. An `ai` actor's allowance is shared by every `ai` actor on the same socket, so changing the label in the claim does not buy a new one.
 

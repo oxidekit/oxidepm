@@ -262,6 +262,7 @@ oxidepm stop my-app
 | `start <target> [--check]` | Start a process, or every app in a config file. For a single target, `--check` runs preflight through the check adapter |
 | `git-start <url>` | Clone or update a repository and start it through the git-start adapter |
 | `stop <selector>` | Stop process(es) |
+| `reap <app\|--all> [--list]` | End recorded job survivors, or preview them with `--list` |
 | `restart <selector>` | Hard restart process(es) |
 | `reload <selector>` | The same as `restart` (there is no zero-downtime reload) |
 | `hold <app> --reason <text> [--for <duration>] [--allow-crash-restarts]` | Park future launches of one app or cluster |
@@ -297,7 +298,7 @@ oxidepm stop my-app
 
 **Global flags:** `--json` for machine-readable output, `-v` for verbose logging, `--dry-run` to see what a command would do and change nothing.
 
-**Dry run:** `--dry-run` works on `start`, `stop`, `restart`, `reload`, `hold`, `release`, `delete`, `flush`, `save`,
+**Dry run:** `--dry-run` works on `start`, `stop`, `reap`, `restart`, `reload`, `hold`, `release`, `delete`, `flush`, `save`,
 `resurrect`, `kill` and `policy set`. The daemon returns a plan with targets, order and refusals.
 `startup`, `update`, `backup` and `restore` also support it. An update preview verifies and unpacks
 the download in a temporary directory, then removes it. `start --check` cannot be combined with
@@ -396,6 +397,13 @@ Without `--for`, the hold lasts until release. Holds survive daemon restarts.
 Use `--allow-crash-restarts` to allow automatic replacements allowed by the restart policy
 after an ordinary exit. Replacements after health or resource enforcement still wait.
 The reason appears in status for every reader. Use a short operational reason without secrets.
+
+### Reap job survivors
+
+`oxidepm reap worker --list` shows recorded processes still alive after an app or build job
+ends. Run `oxidepm reap worker` to end them, or use `--all` to select every app. Set
+`reap_on_exit = true` in an app's configuration to clean up automatically. Holds allow
+cleanup to proceed. See [Reaping job survivors](docs/REAPER.md) for targeting and permissions.
 
 ### Crash restarts
 
