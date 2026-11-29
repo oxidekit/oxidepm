@@ -79,14 +79,29 @@ fn staged_bin_dir() -> &'static Path {
     .path()
 }
 
+fn copy_executable(source: &Path, destination: &Path) {
+    // Copy in a separate process so concurrent forks cannot inherit the write descriptor.
+    let status = std::process::Command::new("cp")
+        .arg("--")
+        .arg(source)
+        .arg(destination)
+        .status()
+        .expect("run cp for a fixture executable");
+    assert!(
+        status.success(),
+        "copy {} to {}: {status}",
+        source.display(),
+        destination.display()
+    );
+}
+
 /// Copy `src` into the private `0700` per-run directory as `name` with mode `0700`.
 pub fn stage_binary(src: &Path, name: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let dir = staged_bin_dir();
     let dst = dir.join(name);
     let tmp = dir.join(format!(".{name}.tmp.{}", std::process::id()));
-    std::fs::copy(src, &tmp)
-        .unwrap_or_else(|e| panic!("copy {} to {}: {e}", src.display(), tmp.display()));
+    copy_executable(src, &tmp);
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))
         .unwrap_or_else(|e| panic!("chmod {}: {e}", tmp.display()));
     std::fs::rename(&tmp, &dst)
@@ -600,7 +615,7 @@ pub async fn install(home: &Path, spec: InstallSpec) -> Installed {
             .mode_700()
             .create(exec.parent().unwrap())
             .expect("create the install directory");
-        std::fs::copy(fixture_bin(), &exec).expect("copy the fixture adapter");
+        copy_executable(fixture_bin(), &exec);
         std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o500))
             .expect("chmod the executable");
     }

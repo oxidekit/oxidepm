@@ -138,9 +138,10 @@ fn marker() -> String {
 /// A daemon with the fixture installed as the provider of `fixrt`, its script, and a work
 /// directory. Apps still running are stopped when it is dropped.
 struct Rt {
-    _tmp: TempDir,
     /// `None` only while a reboot replaces it.
     daemon_slot: Option<DaemonProc>,
+    /// Keep the directory available while the daemon handle cleans up.
+    _tmp: TempDir,
     inst: Installed,
     home: PathBuf,
     work: PathBuf,
@@ -171,7 +172,10 @@ fn runtime_rig_with(
     std::fs::create_dir_all(&work).unwrap();
     let work = std::fs::canonicalize(work).unwrap();
     let provides = json!({ "runtimes": [RT], "programs": programs, "env_set": env_set, "capture_programs": capture_programs });
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let inst = rt.block_on(install(
         &home,
         InstallSpec {
@@ -191,8 +195,8 @@ fn runtime_rig_with(
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     Rt {
-        _tmp: tmp,
         daemon_slot: Some(daemon),
+        _tmp: tmp,
         inst,
         home,
         work,
