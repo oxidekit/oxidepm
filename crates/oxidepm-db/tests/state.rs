@@ -88,7 +88,7 @@ async fn wal_and_busy_timeout_pragmas_set() {
     assert_eq!(pragma_text(&db, "PRAGMA busy_timeout").await, "5000");
     assert_eq!(pragma_text(&db, "PRAGMA foreign_keys").await, "1");
     assert_eq!(pragma_text(&db, "PRAGMA synchronous").await, "1", "NORMAL");
-    assert_eq!(pragma_text(&db, "PRAGMA user_version").await, "3");
+    assert_eq!(pragma_text(&db, "PRAGMA user_version").await, "4");
     db.close().await;
 }
 
@@ -779,5 +779,49 @@ async fn existing_database_migrates_without_holds() {
     assert_eq!(db.holds().list().await.unwrap(), [replacement]);
     assert!(db.apps().delete(stopped).await.unwrap());
     assert!(db.holds().list().await.unwrap().is_empty());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn approvals_migration_preserves_existing_apps_and_holds() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("state.db");
+    let db = Database::open(&path, &oxidepm_db::schema::MIGRATIONS[..3])
+        .await
+        .unwrap();
+    let app = insert(&db.apps(), &spec("web")).await.unwrap();
+    let hold = db
+        .holds()
+        .set(
+            app,
+            oxidepm_db::NewHold {
+                reason: "Maintenance".into(),
+                expires: None,
+                setter: "human:operator".into(),
+                set_at: "2030-01-01T11:00:00Z".parse().unwrap(),
+                gate_crash_restarts: true,
+            },
+        )
+        .await
+        .unwrap();
+    db.close().await;
+
+    let db = Database::new(&path).await.unwrap();
+    assert_eq!(names(&db).await, ["web"]);
+    assert_eq!(db.holds().list().await.unwrap(), [hold]);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM approvals")
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        0
+    );
     db.close().await;
 }

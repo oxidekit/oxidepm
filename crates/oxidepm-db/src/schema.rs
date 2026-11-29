@@ -40,11 +40,39 @@ CREATE TABLE app_holds (
 );
 "#;
 
+/// The approval inbox is independent of the app registry.
+const V4: &str = r#"
+CREATE TABLE approvals (
+    id             TEXT PRIMARY KEY NOT NULL,
+    requester      TEXT NOT NULL,
+    requester_via  TEXT NOT NULL,
+    requester_key  TEXT NOT NULL,
+    kind           TEXT NOT NULL,
+    subject        TEXT NOT NULL,
+    subject_sha256 TEXT,
+    purpose        TEXT NOT NULL,
+    state          TEXT NOT NULL CHECK (
+                       state IN ('pending','approved','denied','expired','cancelled','consumed')
+                   ),
+    created_at     TEXT NOT NULL,
+    expires_at     TEXT NOT NULL,
+    decider        TEXT,
+    decided_at     TEXT,
+    decision_note  TEXT,
+    consumed_at    TEXT
+);
+CREATE INDEX idx_approvals_active ON approvals(state, requester_key)
+    WHERE state IN ('pending','approved');
+CREATE INDEX idx_approvals_created ON approvals(created_at, id);
+CREATE INDEX idx_approvals_requester ON approvals(requester, requester_via, created_at, id);
+"#;
+
 /// Every migration, oldest first. Versions are consecutive from 1.
 pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, up: V1 },
     Migration { version: 2, up: V2 },
     Migration { version: 3, up: V3 },
+    Migration { version: 4, up: V4 },
 ];
 
 /// `adapters.db`, migration 1: the installed adapters (with one rollback step in the `prev_*`
