@@ -1,0 +1,56 @@
+[package]
+name = "oxidepm-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Fuzz targets for the OxidePM daemon socket protocol"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a member of the main workspace: normal builds, tests and the minimum Rust version check
+# never see this crate.
+[workspace]
+
+[features]
+# The coverage-guided targets (cargo-fuzz, nightly). The stable smoke runner does not need it.
+libfuzzer = ["dep:libfuzzer-sys"]
+
+[dependencies]
+oxidepm-core = { path = "../crates/oxidepm-core" }
+oxidepm-ipc = { path = "../crates/oxidepm-ipc" }
+serde_json = "1.0"
+tokio = { version = "1.35", features = ["rt", "io-util", "net", "time", "macros"] }
+libfuzzer-sys = { version = "0.4", optional = true }
+
+[[bin]]
+name = "smoke"
+path = "src/bin/smoke.rs"
+
+[[bin]]
+name = "ipc_line"
+path = "fuzz_targets/ipc_line.rs"
+required-features = ["libfuzzer"]
+test = false
+doc = false
+
+[[bin]]
+name = "ipc_frames"
+path = "fuzz_targets/ipc_frames.rs"
+required-features = ["libfuzzer"]
+test = false
+doc = false
+
+[[bin]]
+name = "ipc_request"
+path = "fuzz_targets/ipc_request.rs"
+required-features = ["libfuzzer"]
+test = false
+doc = false
+
+[[bin]]
+name = "session_line"
+path = "fuzz_targets/session_line.rs"
+required-features = ["libfuzzer"]
+test = false
+doc = false

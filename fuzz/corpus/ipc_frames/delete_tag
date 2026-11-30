@@ -1,0 +1,1 @@
+{"protocol":2,"request_id":"r11","actor":"human:cli","reveal":false,"request":{"type":"delete","selector":{"by":"tag","value":"api"}}}

@@ -1,0 +1,1 @@
+{"protocol":2,"request_id":"r1","actor":"human:cli","reveal":false,"request":{"type":"hello","client":"oxidepm 0.5.0"}}
