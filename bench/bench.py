@@ -364,7 +364,7 @@ class Manager:
         for sock in self.work.glob("a*.sock"):
             sock.unlink(missing_ok=True)
 
-    def reap_leftovers(self, idents):
+    def reap_seen(self, idents):
         """Kill only fixtures we saw ourselves, after re-checking identity."""
         for ident in idents:
             if alive(ident):
@@ -494,7 +494,7 @@ def fixture_identities(replies):
 def scenario_fleet(args, mgr, fixture, n, rng, rec, interval):
     """Fresh daemon; repeated fleet start; status latency at N apps."""
     mgr.start_daemon()
-    leftovers = []
+    seen = []
     try:
         prev_pids = []
         for idx in range(args.trials + 1):
@@ -502,7 +502,7 @@ def scenario_fleet(args, mgr, fixture, n, rng, rec, interval):
                 mgr.clear_apps(prev_pids)
             fleet, replies, ok = start_trial(mgr, fixture, n, rng, interval, idx == 0, rec, idx)
             idents = fixture_identities(replies)
-            leftovers += idents
+            seen += idents
             prev_pids = idents
             if not ok:
                 break
@@ -523,7 +523,7 @@ def scenario_fleet(args, mgr, fixture, n, rng, rec, interval):
             scenario_single(args, mgr, fixture, rng, rec, fleet, replies)
     finally:
         mgr.stop_daemon()
-        mgr.reap_leftovers(leftovers)
+        mgr.reap_seen(seen)
 
 
 def settle(fleet, replies, seconds=2.0):
@@ -619,7 +619,7 @@ def scenario_idle(args, mgr, fixture, n, block, rng, rec, interval):
         })
     finally:
         mgr.stop_daemon()
-        mgr.reap_leftovers(idents)
+        mgr.reap_seen(idents)
 
 
 # ----------------------------------------------------------------- reports
