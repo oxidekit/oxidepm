@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":6,"method":"host.request","params":{"request":{"type":"approval.request","kind":"ledger.move","subject":"Move row 7 to done","subject_sha256":null,"purpose":"Close the finished row","ttl_secs":null,"handler":"ledger","payload":"{\"move\":\"row-7\",\"to\":\"done\"}"}}}

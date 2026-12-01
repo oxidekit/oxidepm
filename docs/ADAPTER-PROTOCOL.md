@@ -138,6 +138,15 @@ All status readers can see the reason. `gate_crash_restarts` defaults to true.
 The IPC `hello` reply advertises the `hold` feature. A committed hold stays in effect
 through adapter restarts or downtime until it is cleared or expires.
 
+### Approval requests addressed to an adapter
+
+An adapter lists the approval requests addressed to it with `approval.list` and `handled_by_me`, reads one with `approval.show`, and claims it with `approval.consume` immediately before acting. It cannot decide or cancel a request. An adapter cannot address a request to another adapter: `handler` on its own `approval.request` is refused with `E_POLICY_DENIED`. `handler`, `payload` and `handled_by_me` need a daemon of this release or newer; an older daemon answers a request that carries one of them with a parse error. The fields are left out of a request that does not set them. See [Approval inbox](APPROVALS.md) for the rules.
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"host.request","params":{"request":{"type":"approval.list","state":"approved","offset":0,"handled_by_me":true}}}
+{"jsonrpc":"2.0","id":6,"method":"host.request","params":{"request":{"type":"approval.request","kind":"ledger.move","subject":"Move row 7 to done","subject_sha256":null,"purpose":"Close the finished row","ttl_secs":null,"handler":"ledger","payload":"{\"move\":\"row-7\",\"to\":\"done\"}"}}}
+```
+
 ## Events
 
 Events go to a running `service` that listed the family in its manifest and was granted it. There are four families.
@@ -146,7 +155,7 @@ Events go to a running `service` that listed the family in its manifest and was 
 
 `adapter`: something happened to an adapter (`started`, `exited`, `killed`, `failed`). It has no `app`, has its own `seq` counter, and `data` holds `adapter`, `version` and, for `failed`, `reason` (a short name). An adapter is not told about itself.
 
-`approval`: a state change for a request owned by the receiving adapter. These events have no `app`. The data fields are `id`, `kind`, `requester`, `state` and `expires_at`. See [Approval inbox](APPROVALS.md).
+`approval`: a state change for a request owned by the receiving adapter, or addressed to it. These events have no `app`. The data fields are `id`, `kind`, `requester`, `state` and `expires_at`. An event for a request addressed to the receiving adapter also has `handler`. An event never carries the request's payload. See [Approval inbox](APPROVALS.md).
 
 Lifecycle, adapter and approval delivery is best effort and never slows the daemon. Each service has a queue of 1024 events plus 256 critical ones (`crashed`, `errored`, `unhealthy`, `crash_loop`, `memory_limit`; `killed` and `failed` for the adapter family), at most 4 MiB. When it is full the oldest normal event is dropped (the oldest critical one when the critical part is full). A service that is not running does not queue: its events are dropped. The drops are counted, and the next event delivered carries `dropped_before: n`. A gap in `seq` shows where. Events queued when the process ended are dropped, not sent to the next process. When the adapter is stopped on request, queued events are written (for up to a second) before `shutdown`.
 

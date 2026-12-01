@@ -62,10 +62,14 @@ fn check(name: &str, frame: &Frame, original: &Value) {
         "cancel.notification" => typed::<CancelParams>(frame, original),
         "host.request.request"
         | "host.request.set_hold.request"
-        | "host.request.clear_hold.request" => typed::<HostRequestParams>(frame, original),
+        | "host.request.clear_hold.request"
+        | "host.request.approval_list.request"
+        | "host.request.approval_request.request" => typed::<HostRequestParams>(frame, original),
         "host.request.response"
         | "host.request.set_hold.response"
-        | "host.request.clear_hold.response" => typed::<HostRequestResult>(frame, original),
+        | "host.request.clear_hold.response"
+        | "host.request.approval_list.response"
+        | "host.request.approval_request.response" => typed::<HostRequestResult>(frame, original),
         "host.audit_note.request" => typed::<AuditNoteParams>(frame, original),
         "invoke.output.notification" => typed::<InvokeOutputParams>(frame, original),
         "error.unsupported_protocol" | "error.permission_denied" => {
@@ -121,7 +125,7 @@ fn golden_frames_roundtrip() {
         seen += 1;
     }
     assert_eq!(
-        seen, 25,
+        seen, 29,
         "a golden file was added or removed; update the table above"
     );
 }

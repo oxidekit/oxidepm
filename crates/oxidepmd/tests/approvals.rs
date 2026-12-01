@@ -1054,3 +1054,37 @@ fn a_handled_request_still_needs_a_human_decision_on_the_main_socket() {
     }
     assert_eq!(show(&daemon, id)["state"], "pending");
 }
+
+#[test]
+fn golden_frames_for_handled_requests_match_the_daemon_types() {
+    use oxidepm_ipc::{Request, Response};
+
+    let requests = [
+        include_str!(
+            "../../oxidepm-adapter-proto/tests/golden/host.request.approval_list.request.json"
+        ),
+        include_str!(
+            "../../oxidepm-adapter-proto/tests/golden/host.request.approval_request.request.json"
+        ),
+    ];
+    for line in requests {
+        let frame: Value = serde_json::from_str(line).unwrap();
+        let wire = frame["params"]["request"].clone();
+        let request: Request = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+    }
+    let responses = [
+        include_str!(
+            "../../oxidepm-adapter-proto/tests/golden/host.request.approval_list.response.json"
+        ),
+        include_str!(
+            "../../oxidepm-adapter-proto/tests/golden/host.request.approval_request.response.json"
+        ),
+    ];
+    for line in responses {
+        let frame: Value = serde_json::from_str(line).unwrap();
+        let wire = frame["result"]["response"].clone();
+        let response: Response = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&response).unwrap(), wire);
+    }
+}

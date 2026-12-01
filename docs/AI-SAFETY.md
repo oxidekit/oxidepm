@@ -213,6 +213,13 @@ Decisions stay closed while terminal verification is unavailable. An approval
 expires and can be used once for the recorded action. State changes go to both
 audit logs. [Approval inbox protocol](APPROVALS.md)
 
+An agent can address a request to a named adapter and attach a bounded payload
+for it. It cannot approve the request and cannot consume it: only a person with
+a verified terminal decides, and only the named adapter claims. Other adapters
+and other agent labels cannot read it. The adapter treats the payload as
+untrusted text and checks its digest. The same-UID limit above is unchanged: a
+process under the daemon's UID that poses as a person can still decide.
+
 ## The Audit Log
 
 Everything an AI or an adapter asks for is recorded, and so is every caution or dangerous request by anyone. The log is two JSON-lines files in `~/.oxidepm/audit/` (directory `0700`, files `0600`, created when the first line is written):
