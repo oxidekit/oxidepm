@@ -123,9 +123,9 @@ async fn main() -> Result<()> {
         },
         Commands::Show { selector, reveal } => show::execute(&selector, reveal).await,
         Commands::Logs(args) => logs::execute(args).await,
-        Commands::Audit(args) => audit::execute(args).map(|ok| {
-            if !ok {
-                std::process::exit(3);
+        Commands::Audit(args) => audit::execute(args).map(|status| {
+            if !matches!(status, audit::AuditExit::Success) {
+                std::process::exit(status as i32);
             }
         }),
         Commands::Approvals { command } => approvals::execute(command).await,

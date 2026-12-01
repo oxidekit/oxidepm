@@ -180,6 +180,12 @@ fn an_old_series_without_hashes_verifies_from_its_first_hashed_line() {
     let output = verify(&home, &[]);
     assert_exit(&output, 0);
     assert!(stdout(&output).starts_with("audit chain ok: 2 lines"));
+    let checkpoint = link(format!("{old}\r").as_bytes());
+    let output = verify(&home, &["--expect-head", &checkpoint]);
+    assert_exit(&output, 0);
+    assert!(
+        stdout(&output).contains("checkpoint found at line 1 of audit.jsonl (1 record follows)")
+    );
 }
 
 #[test]
@@ -191,8 +197,7 @@ fn expect_head_matches_and_mismatches() {
     for prefix in [head.to_uppercase(), head[..12].to_string()] {
         assert_exit(&verify(&home, &["--expect-head", &prefix]), 0);
     }
-    let earlier = link(lines[1].as_bytes());
-    let output = verify(&home, &["--expect-head", &earlier]);
+    let output = verify(&home, &["--expect-head", GENESIS]);
     assert_exit(&output, 3);
     assert_eq!(
         stdout(&output),
@@ -205,6 +210,101 @@ fn expect_head_matches_and_mismatches() {
         .output()
         .unwrap();
     assert_exit(&output, 2);
+}
+
+#[test]
+fn expect_head_matches_the_current_head() {
+    let home = TestHome::new();
+    let lines = chain();
+    write(&home, MAIN, lines.join("\n") + "\n");
+    let head = link(lines[2].as_bytes());
+    let output = verify(&home, &["--expect-head", &head]);
+    assert_exit(&output, 0);
+    assert!(
+        stdout(&output).contains("checkpoint found at line 3 of audit.jsonl (0 records follow)")
+    );
+}
+
+#[test]
+fn expect_head_matches_an_earlier_checkpoint_after_more_appends() {
+    let home = TestHome::new();
+    let [first, second, third] = chain();
+    let fourth = record(4, &link(third.as_bytes()));
+    let checkpoint = link(second.as_bytes());
+    write(&home, "audit.1.jsonl", format!("{first}\n{second}\n{{"));
+    write(&home, MAIN, format!("{third}\n{fourth}\n{{"));
+
+    let output = verify(&home, &["--expect-head", &checkpoint[..12].to_uppercase()]);
+    assert_exit(&output, 0);
+    let matched = "checkpoint found at line 2 of audit.1.jsonl (2 records follow)";
+    assert!(stdout(&output).contains(matched));
+
+    let output = verify(&home, &["--json", "--expect-head", &checkpoint]);
+    assert_exit(&output, 0);
+    assert!(stderr(&output).contains(matched));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["head"], link(fourth.as_bytes()));
+    assert_eq!(value["lines"], 4);
+}
+
+#[test]
+fn expect_head_older_than_the_retained_window_is_a_warning() {
+    let home = TestHome::new();
+    let [first, second, third] = chain();
+    let checkpoint = link(first.as_bytes());
+    write(&home, "audit.1.jsonl", format!("{second}\n"));
+    write(&home, MAIN, format!("{third}\n"));
+
+    let output = verify(&home, &["--expect-head", &checkpoint]);
+    assert_exit(&output, 4);
+    assert!(stdout(&output).starts_with("audit chain ok: 2 lines"));
+    assert!(stderr(&output).contains("checkpoint not in the retained window"));
+
+    let output = verify(&home, &["--json", "--expect-head", &checkpoint]);
+    assert_exit(&output, 4);
+    assert!(stderr(&output).contains("checkpoint not in the retained window"));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert!(value["break"].is_null());
+
+    let retained_checkpoint = link(second.as_bytes());
+    let output = verify(&home, &["--expect-head", &retained_checkpoint]);
+    assert_exit(&output, 0);
+    assert!(
+        stdout(&output).contains("checkpoint found at line 1 of audit.1.jsonl (1 record follows)")
+    );
+    assert!(stderr(&output).is_empty());
+}
+
+#[test]
+fn expect_head_with_no_match_on_a_full_window_is_a_mismatch() {
+    let home = TestHome::new();
+    let [first, second, third] = chain();
+    write(&home, "audit.1.jsonl", format!("{first}\n{second}\n"));
+    write(&home, MAIN, format!("{third}\n{{"));
+    let torn_hash = link(b"{");
+    let output = verify(&home, &["--expect-head", &torn_hash]);
+    assert_exit(&output, 3);
+    assert_eq!(
+        stdout(&output),
+        "audit chain BROKEN at line 1 of audit.jsonl: expected head does not match\n"
+    );
+    assert!(stderr(&output).contains("torn last line skipped"));
+}
+
+#[test]
+fn a_chain_break_takes_precedence_over_a_checkpoint() {
+    let home = TestHome::new();
+    let [first, second, third] = chain();
+    let gap = record(5, &link(third.as_bytes()));
+    write(&home, MAIN, format!("{second}\n{third}\n{gap}\n"));
+    for checkpoint in [link(first.as_bytes()), link(second.as_bytes())] {
+        let output = verify(&home, &["--expect-head", &checkpoint]);
+        assert_exit(&output, 3);
+        assert!(stdout(&output).contains("line 3 of audit.jsonl: sequence gap"));
+        assert!(!stdout(&output).contains("checkpoint found"));
+        assert!(!stderr(&output).contains("checkpoint not in the retained window"));
+    }
 }
 
 #[test]

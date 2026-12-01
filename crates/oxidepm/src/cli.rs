@@ -944,7 +944,12 @@ pub struct AuditArgs {
     #[arg(long, conflicts_with_all = ["tail", "actor", "op", "since"])]
     pub verify: bool,
 
-    /// Require the current audit head to match this hash or its prefix (12 to 32 hex digits)
+    /// Find a journal checkpoint in the retained chain (12 to 32 hex digits, case-insensitive)
+    ///
+    /// The checkpoint can match the current head or an earlier record. Reports its file and
+    /// line and how many records follow. If the checkpoint is missing and the window starts
+    /// after genesis, warns and exits with status 4. If the window starts at genesis, a missing
+    /// checkpoint exits with status 3. A broken chain always exits with status 3.
     #[arg(long, requires = "verify")]
     pub expect_head: Option<String>,
 }

@@ -22,6 +22,12 @@ use crate::style::{self, Role, Theme};
 /// Files kept per log by the daemon, the live one included.
 const MAX_FILES: usize = 10;
 
+pub enum AuditExit {
+    Success = 0,
+    Broken = 3,
+    CheckpointOutsideWindow = 4,
+}
+
 /// What a line must match to be shown.
 #[derive(Debug, Default)]
 pub struct Filter {
@@ -183,38 +189,65 @@ fn read_series_raw(dir: &Path, file: &str) -> Result<Vec<RawLine>> {
     bail!("audit files rotated during verification; try again")
 }
 
-fn verify_series(dir: &Path, file: &str, expected: Option<&str>) -> Result<bool> {
+/// Search a verified window from newest to oldest, counting only complete records.
+fn find_checkpoint<'a>(
+    lines: &'a [RawLine],
+    torn_last_lines: &[(String, usize)],
+    prefix: &str,
+) -> Option<(&'a str, usize, usize)> {
+    let mut torn = torn_last_lines.iter().rev().peekable();
+    let complete = lines.iter().rev().filter(|(file, line, _)| {
+        if torn
+            .peek()
+            .is_some_and(|(torn_file, torn_line)| file == torn_file && line == torn_line)
+        {
+            torn.next();
+            return false;
+        }
+        true
+    });
+    complete
+        .enumerate()
+        .find_map(|(following, (file, line, text))| {
+            audit_chain::link(text.as_bytes())
+                .starts_with(prefix)
+                .then_some((file.as_str(), *line, following))
+        })
+}
+
+fn verify_series(dir: &Path, file: &str, expected: Option<&str>) -> Result<AuditExit> {
     if expected.is_some_and(|head| {
         !(12..=audit_chain::GENESIS.len()).contains(&head.len())
             || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
     }) {
         bail!("--expect-head requires 12 to 32 hex digits");
     }
-    let mut verdict = audit_chain::verify(&read_series_raw(dir, file)?);
-    if let Some(expected) = expected {
-        let prefix = expected.to_ascii_lowercase();
-        if verdict.broken.is_none()
-            && !verdict
-                .head
-                .as_ref()
-                .is_some_and(|head| head.starts_with(&prefix))
-        {
-            verdict.broken = Some(Break {
-                at: verdict.last_record.take().unwrap_or_else(|| Location {
-                    file: file.to_owned(),
-                    line: 0,
-                    seq: None,
-                }),
-                reason: "expected head does not match",
-            });
-        }
+    let lines = read_series_raw(dir, file)?;
+    let mut verdict = audit_chain::verify(&lines);
+    let checkpoint = expected
+        .filter(|_| verdict.broken.is_none())
+        .and_then(|head| {
+            find_checkpoint(&lines, &verdict.torn_last_lines, &head.to_ascii_lowercase())
+        });
+    let checkpoint_missing = expected.is_some() && verdict.broken.is_none() && checkpoint.is_none();
+    let checkpoint_outside_window = checkpoint_missing && verdict.window_starts_after_rotation;
+    if checkpoint_missing && !checkpoint_outside_window {
+        verdict.broken = Some(Break {
+            at: verdict.last_record.take().unwrap_or_else(|| Location {
+                file: file.to_owned(),
+                line: 0,
+                seq: None,
+            }),
+            reason: "expected head does not match",
+        });
     }
 
     let first_ts = verdict.first_ts.as_deref().map(sanitize_terminal);
     let last_ts = verdict.last_ts.as_deref().map(sanitize_terminal);
     let head = verdict.head.as_deref().map(sanitize_terminal);
     let ok = verdict.broken.is_none();
-    if is_json_mode() {
+    let json_mode = is_json_mode();
+    if json_mode {
         let broken = verdict.broken.as_ref().map(|broken| {
             json!({
                 "file": sanitize_terminal(&broken.at.file),
@@ -260,7 +293,7 @@ fn verify_series(dir: &Path, file: &str, expected: Option<&str>) -> Result<bool>
     if verdict.window_starts_after_rotation {
         let warning =
             "window starts after rotation; earlier lines were rotated away and are not covered";
-        if is_json_mode() {
+        if json_mode {
             eprintln!("{warning}");
         } else {
             println!("{warning}");
@@ -272,7 +305,28 @@ fn verify_series(dir: &Path, file: &str, expected: Option<&str>) -> Result<bool>
             sanitize_terminal(&file)
         );
     }
-    Ok(ok)
+    if let Some((file, line, following)) = checkpoint {
+        let file = sanitize_terminal(file);
+        let records = if following == 1 {
+            "record follows"
+        } else {
+            "records follow"
+        };
+        let message = format!("checkpoint found at line {line} of {file} ({following} {records})");
+        if json_mode {
+            eprintln!("{message}");
+        } else {
+            println!("{message}");
+        }
+    }
+    if checkpoint_outside_window {
+        eprintln!("warning: checkpoint not in the retained window");
+        Ok(AuditExit::CheckpointOutsideWindow)
+    } else if ok {
+        Ok(AuditExit::Success)
+    } else {
+        Ok(AuditExit::Broken)
+    }
 }
 
 /// The lines to show: those that pass the filters, the result lines of the requests that do, and
@@ -433,8 +487,7 @@ pub fn format_line(line: &Value) -> String {
     }
 }
 
-/// Return false if verification found a break.
-pub fn execute(args: AuditArgs) -> Result<bool> {
+pub fn execute(args: AuditArgs) -> Result<AuditExit> {
     let paths = Paths::from_env()?;
     let file = if args.security {
         AUDIT_SECURITY_FILE
@@ -462,20 +515,20 @@ pub fn execute(args: AuditArgs) -> Result<bool> {
         for line in &shown {
             println!("{}", serde_json::to_string(line)?);
         }
-        return Ok(true);
+        return Ok(AuditExit::Success);
     }
     if shown.is_empty() {
         print_info(&format!(
             "No audit records in {}",
             paths.audit_dir().join(file).display()
         ));
-        return Ok(true);
+        return Ok(AuditExit::Success);
     }
     let theme = style::out();
     for line in &shown {
         println!("{}", paint_line(&theme, line, &format_line(line)));
     }
-    Ok(true)
+    Ok(AuditExit::Success)
 }
 
 /// A formatted record as a terminal shows it: the time and sequence number recede, and a denial,
