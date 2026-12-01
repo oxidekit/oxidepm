@@ -19,6 +19,7 @@
 
 use chrono::{SecondsFormat, Utc};
 use oxidepm_core::actor::{ActorClass, ActorId};
+use oxidepm_core::audit_chain::{link, GENESIS};
 use oxidepm_core::{Error, Paths, Tier};
 use oxidepm_ipc::protocol::ReapVia;
 use parking_lot::{Condvar, Mutex};
@@ -249,6 +250,9 @@ pub struct Record {
     pub v: u32,
     /// Monotonic within one file series (across rotation); the writer assigns it.
     pub seq: u64,
+    /// Hash of the previous complete line in the series; the writer assigns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev: Option<String>,
     pub ts: String,
     pub phase: Phase,
     /// The daemon's own number for a request; it links the decision to the result.
@@ -329,6 +333,7 @@ pub struct Record {
 pub const ALLOWED_KEYS: &[&str] = &[
     "v",
     "seq",
+    "prev",
     "ts",
     "phase",
     "req",
@@ -410,6 +415,7 @@ impl Record {
         Self {
             v: RECORD_VERSION,
             seq: 0,
+            prev: None,
             ts: now_ts(),
             phase,
             req: None,
@@ -533,9 +539,13 @@ fn rotated_name(file: &str, index: usize) -> String {
     }
 }
 
-/// The last `seq` in the newest file of the series that has a whole line; torn last lines (the
-/// daemon died mid-write) are skipped. 0 when there is none.
+/// The last complete record's sequence number, or zero for an empty series.
 pub fn recover_seq(dir: &Path, file: &str, max_files: usize) -> u64 {
+    recover_tail(dir, file, max_files).0
+}
+
+/// The sequence number and exact hash of the newest complete record across the series.
+fn recover_tail(dir: &Path, file: &str, max_files: usize) -> (u64, String) {
     #[derive(Deserialize)]
     struct SeqOnly {
         seq: u64,
@@ -568,16 +578,24 @@ pub fn recover_seq(dir: &Path, file: &str, max_files: usize) -> u64 {
         if f.take(take).read_to_end(&mut tail).is_err() {
             continue;
         }
-        let text = String::from_utf8_lossy(&tail);
-        if let Some(seq) = text
-            .lines()
-            .rev()
-            .find_map(|l| serde_json::from_str::<SeqOnly>(l).ok().map(|r| r.seq))
-        {
-            return seq;
+        let complete = if len == take {
+            tail.as_slice()
+        } else if let Some(start) = tail.iter().position(|&byte| byte == b'\n') {
+            &tail[start..]
+        } else {
+            continue;
+        };
+        // The suffix after the final newline is either empty or an unfinished write.
+        for line in complete.rsplit(|&byte| byte == b'\n').skip(1) {
+            let Ok(text) = std::str::from_utf8(line) else {
+                continue;
+            };
+            if let Ok(record) = serde_json::from_str::<SeqOnly>(text) {
+                return (record.seq, link(line));
+            }
         }
     }
-    0
+    (0, GENESIS.to_owned())
 }
 
 /// How a writer is set up. The defaults are the constants above; tests shrink them.
@@ -702,13 +720,14 @@ impl AuditWriter {
         let (tx, rx) = sync_channel(config.queue.max(1));
         let health = Arc::new(Health::default());
         let pause = Arc::new(Pause::default());
-        let seq = recover_seq(&config.dir, &config.file, config.max_files);
+        let (seq, last_hash) = recover_tail(&config.dir, &config.file, config.max_files);
         let file = config.file.clone();
         let mut state = Writer {
             config,
             file: None,
             size: 0,
             seq,
+            last_hash,
             last_failure: None,
             last_sync: Instant::now(),
             dirty: false,
@@ -815,6 +834,7 @@ struct Writer {
     file: Option<File>,
     size: u64,
     seq: u64,
+    last_hash: String,
     /// When the file last failed to open or write; `None` while all is well.
     last_failure: Option<Instant>,
     last_sync: Instant,
@@ -914,10 +934,11 @@ impl Writer {
         Ok(())
     }
 
-    /// Give `record` the next `seq` and write it as one line.
+    /// Give `record` the next sequence number and previous hash, then append it.
     fn append(&mut self, mut record: Record) -> Result<(), String> {
         let seq = self.seq + 1;
         record.seq = seq;
+        record.prev = Some(self.last_hash.clone());
         let mut line = record.to_line();
         line.push('\n');
         if self.size > 0 && self.size + line.len() as u64 > self.config.max_bytes {
@@ -925,6 +946,7 @@ impl Writer {
         }
         let file = self.file.as_mut().ok_or("the audit file is not open")?;
         file.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        self.last_hash = link(&line.as_bytes()[..line.len() - 1]);
         self.seq = seq;
         self.size += line.len() as u64;
         self.dirty = true;
@@ -1705,6 +1727,9 @@ impl Audit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxidepm_core::audit_chain::first_break;
+    use oxidepm_core::constants::{AUDIT_LOG_FILE, AUDIT_SECURITY_FILE};
+    use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
 
@@ -1731,6 +1756,195 @@ mod tests {
         }
     }
 
+    fn prev(line: &str) -> String {
+        serde_json::from_str::<serde_json::Value>(line).unwrap()["prev"]
+            .as_str()
+            .expect("the record has a previous hash")
+            .to_owned()
+    }
+
+    fn line_hash(line: &str) -> String {
+        format!("{:x}", Sha256::digest(line.as_bytes()))[..32].to_owned()
+    }
+
+    #[tokio::test]
+    async fn every_line_carries_the_hash_of_the_line_before_it() {
+        let tmp = TempDir::new().unwrap();
+        let main = AuditWriter::start(fast(tmp.path()));
+        let security = AuditWriter::start(WriterConfig::security(tmp.path()));
+        write_all(&main, 20).await;
+        write_all(&security, 2).await;
+
+        for (file, count) in [(AUDIT_LOG_FILE, 20), (AUDIT_SECURITY_FILE, 2)] {
+            let raw = std::fs::read_to_string(tmp.path().join(file)).unwrap();
+            assert_eq!(raw.lines().count(), count);
+            let mut expected = "0".repeat(32);
+            for line in raw.lines() {
+                assert_eq!(prev(line), expected, "{file}");
+                expected = line_hash(line);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_chain_continues_across_rotation() {
+        let tmp = TempDir::new().unwrap();
+        let writer = AuditWriter::start(WriterConfig {
+            max_bytes: 1,
+            max_files: 2,
+            ..fast(tmp.path())
+        });
+        write_all(&writer, 1).await;
+        let path = tmp.path().join(AUDIT_LOG_FILE);
+        let oldest = std::fs::read_to_string(&path).unwrap();
+        write_all(&writer, 2).await;
+
+        let rotated =
+            std::fs::read_to_string(tmp.path().join(rotated_name(AUDIT_LOG_FILE, 1))).unwrap();
+        let live = std::fs::read_to_string(&path).unwrap();
+        assert_ne!(rotated, oldest);
+        assert_eq!(
+            prev(rotated.lines().next().unwrap()),
+            line_hash(oldest.lines().last().unwrap())
+        );
+        assert_eq!(
+            prev(live.lines().next().unwrap()),
+            line_hash(rotated.lines().last().unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_chain_continues_after_a_restart_and_after_a_torn_last_line() {
+        for torn in [None, Some("{\"seq\":2}"), Some("{\"seq\":2\n")] {
+            let tmp = TempDir::new().unwrap();
+            let writer = AuditWriter::start(fast(tmp.path()));
+            write_all(&writer, 1).await;
+            assert!(writer.close(ACK_TIMEOUT).await);
+
+            let path = tmp.path().join(AUDIT_LOG_FILE);
+            let before = std::fs::read_to_string(&path).unwrap();
+            if let Some(torn) = torn {
+                OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap()
+                    .write_all(torn.as_bytes())
+                    .unwrap();
+            }
+
+            let writer = AuditWriter::start(fast(tmp.path()));
+            write_all(&writer, 1).await;
+            let after = std::fs::read_to_string(&path).unwrap();
+            let last = after.lines().last().unwrap();
+            assert_eq!(
+                prev(last),
+                line_hash(before.lines().last().unwrap()),
+                "{torn:?}"
+            );
+            assert_eq!(serde_json::from_str::<Record>(last).unwrap().seq, 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn old_lines_without_a_hash_are_accepted_as_history() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join(AUDIT_LOG_FILE);
+        let old =
+            "{ \"phase\": \"note\", \"ts\": \"2026-11-26T00:00:00Z\", \"seq\": 42, \"v\": 1 }\r";
+        std::fs::write(&path, format!("{old}\n")).unwrap();
+        assert_eq!(serde_json::from_str::<Record>(old).unwrap().seq, 42);
+
+        let writer = AuditWriter::start(fast(tmp.path()));
+        write_all(&writer, 1).await;
+        let raw = std::fs::read_to_string(path).unwrap();
+        let (first, rest) = raw.split_once('\n').unwrap();
+        assert_eq!(first, old);
+        let next = rest.lines().next().unwrap();
+        assert_eq!(prev(next), line_hash(old));
+        assert_eq!(serde_json::from_str::<Record>(next).unwrap().seq, 43);
+    }
+
+    #[tokio::test]
+    async fn an_edited_line_breaks_the_chain_at_the_next_line() {
+        let tmp = TempDir::new().unwrap();
+        let writer = AuditWriter::start(fast(tmp.path()));
+        write_all(&writer, 20).await;
+        assert!(writer.close(ACK_TIMEOUT).await);
+
+        let path = tmp.path().join(AUDIT_LOG_FILE);
+        let mut raw = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(first_break(&raw.lines().collect::<Vec<_>>()), None);
+        let byte = raw.find("\"line 9\"").unwrap() + "\"line ".len();
+        raw.replace_range(byte..byte + 1, "8");
+        std::fs::write(&path, raw).unwrap();
+
+        let edited = std::fs::read_to_string(path).unwrap();
+        assert_eq!(first_break(&edited.lines().collect::<Vec<_>>()), Some(11));
+    }
+
+    #[tokio::test]
+    async fn no_line_exceeds_the_limit_with_the_hash_added() {
+        let tmp = TempDir::new().unwrap();
+        let writer = AuditWriter::start(fast(tmp.path()));
+        let mut record = rec("");
+        record.seq = 1;
+        record.targets = Some(
+            (0..35)
+                .map(|_| Target {
+                    id: None,
+                    name: "t".repeat(MAX_NAME_CHARS),
+                })
+                .collect(),
+        );
+        let remaining = MAX_LINE - record.to_line().len();
+        assert!(remaining <= MAX_NOTE_CHARS);
+        record.text = Some("x".repeat(remaining));
+        assert_eq!(record.to_line().len(), MAX_LINE);
+
+        writer.write_acked(record, ACK_TIMEOUT).await.unwrap();
+        let raw = std::fs::read_to_string(tmp.path().join(AUDIT_LOG_FILE)).unwrap();
+        let line = raw.strip_suffix('\n').unwrap();
+        assert!(line.len() <= MAX_LINE, "{} bytes", line.len());
+        assert_eq!(prev(line), "0".repeat(32));
+        assert_eq!(
+            serde_json::from_str::<Record>(line).unwrap().targets_more,
+            Some(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_write_does_not_advance_the_hash() {
+        let tmp = TempDir::new().unwrap();
+        let writer = AuditWriter::start(WriterConfig {
+            max_bytes: 1,
+            max_files: 2,
+            retry: Duration::ZERO,
+            ..fast(tmp.path())
+        });
+        let path = tmp.path().join(AUDIT_LOG_FILE);
+        let rotated = tmp.path().join(rotated_name(AUDIT_LOG_FILE, 1));
+        write_all(&writer, 1).await;
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        std::fs::create_dir(&rotated).unwrap();
+        assert_eq!(
+            writer.write_acked(rec("lost"), ACK_TIMEOUT).await,
+            Err(WriteError::Failed)
+        );
+        std::fs::remove_dir(&rotated).unwrap();
+        write_all(&writer, 1).await;
+
+        let note = std::fs::read_to_string(rotated).unwrap();
+        let note = note.strip_suffix('\n').unwrap();
+        assert_eq!(
+            serde_json::from_str::<Record>(note).unwrap().dropped,
+            Some(1)
+        );
+        assert_eq!(prev(note), line_hash(before.strip_suffix('\n').unwrap()));
+        let after = std::fs::read_to_string(path).unwrap();
+        assert_eq!(prev(after.strip_suffix('\n').unwrap()), line_hash(note));
+    }
+
     /// Every line of every file of the series, oldest first.
     fn all_lines(dir: &Path, file: &str) -> Vec<serde_json::Value> {
         let mut names: Vec<String> = (1..MAX_FILES + 2)
@@ -1750,6 +1964,7 @@ mod tests {
     fn full_record() -> Record {
         let mut r = Record::new(Phase::Decision);
         r.seq = 99;
+        r.prev = Some(GENESIS.to_owned());
         r.req = Some("r1".into());
         r.client_req = Some("c".repeat(500));
         r.actor = Some(ActorView {

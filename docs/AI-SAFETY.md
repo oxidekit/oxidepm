@@ -239,7 +239,7 @@ A non-human actor is also rate limited: 50 requests a second (a burst of 100), a
 
 `oxidepm audit` reads the files directly, so it works with the daemon down: `--tail N` (the newest N lines, 50 by default), `--actor ai:example-agent` (or just `ai`, or just `example-agent`), `--op restart`, `--since 30m` (or an RFC 3339 time), `--security` for the second file, and the global `--json` for one JSON object per line. A request that matches keeps its result line. Every string an actor could have written (labels, reasons, notes) is printed with control characters replaced, so a label cannot move the cursor or paint over the lines around it.
 
-The files rotate at 10 MiB (5 MiB for the security file) and keep ten each. There is no tamper evidence beyond the file mode: a process with your rights can rewrite the files, as it can rewrite the database.
+The files rotate at 10 MiB (5 MiB for the security file) and keep ten each. Each newly written line carries a hash of the previous complete line in its own series, including across rotation.
 
 ---
 
