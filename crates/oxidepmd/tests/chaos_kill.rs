@@ -5,6 +5,8 @@ mod chaos;
 mod common;
 
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,7 +17,7 @@ use nix::sys::stat::Mode;
 use nix::unistd::mkfifo;
 use oxidepm_core::{AppInfo, AppSpec, AppStatus, HealthCheck, Paths, Runtime};
 use oxidepmd::supervisor::{start_ticks, PidRecord};
-use serde_json::json;
+use serde_json::{json, Value};
 use tempfile::TempDir;
 
 const POLL: Duration = Duration::from_millis(10);
@@ -58,6 +60,23 @@ fn pid_in(daemon: &DaemonProc, name: &str, state: AppStatus) -> Option<u32> {
         .into_iter()
         .find(|app| app.spec.name == name && app.state.status == state)
         .and_then(|app| app.state.pid)
+}
+
+fn selector(name: &str) -> Value {
+    json!({"by": "name", "value": name})
+}
+
+fn lifecycle(verb: &str, name: &str) -> Value {
+    json!({"type": verb, "selector": selector(name)})
+}
+
+fn expect_stopped(daemon: &DaemonProc, name: &str) {
+    let app = status(daemon)
+        .into_iter()
+        .find(|app| app.spec.name == name)
+        .expect("stopped app is still registered");
+    assert_eq!(app.state.status, AppStatus::Stopped, "{app:?}");
+    assert_eq!(app.state.pid, None, "{app:?}");
 }
 
 fn expect_running(daemon: &DaemonProc, name: &str) -> u32 {
@@ -124,6 +143,45 @@ fn open_gate(gate: &Path) {
     let open_gate = gate.with_extension("open");
     fs::write(&open_gate, "go\n").expect("write open gate");
     fs::rename(open_gate, gate).expect("open gate for the next child");
+}
+
+fn release_reader(gate: &Path) {
+    let mut writer = wait_for(
+        "the app to open its exit gate",
+        POLL,
+        || match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(gate)
+        {
+            Ok(writer) => Some(writer),
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => None,
+            Err(error) => panic!("open {}: {error}", gate.display()),
+        },
+    );
+    writer.write_all(b"go\n").expect("release the old process");
+}
+
+/// The first launch acknowledges SIGTERM and remains alive. The next SIGTERM (from the
+/// sweep) or a write to the optional exit gate lets it end.
+fn trap_app(case: &Case, marker: &Marker, exit_gate: bool) -> AppSpec {
+    let fifo = Mode::S_IRUSR | Mode::S_IWUSR;
+    mkfifo(&case.dir().join("idle"), fifo).expect("create idle FIFO");
+    if exit_gate {
+        mkfifo(&case.dir().join("exit-gate"), fifo).expect("create exit gate");
+    }
+    let mut spec = case.shell(
+        "app",
+        format!(
+            "if [ -f launched ]; then exec sleep {}; fi; \
+             trap ': > term-seen; trap \"exit 0\" TERM; \
+                 if [ -p exit-gate ]; then read -r go < exit-gate; exit 0; fi' TERM; \
+             exec 3<>idle; : > launched; while :; do read -r ignored <&3; done",
+            marker.duration()
+        ),
+    );
+    spec.kill_timeout_ms = 12_000;
+    spec
 }
 
 fn assert_swept_and_restored(daemon: &DaemonProc, marker: &Marker, old: &[(&str, u32, u64)]) {
@@ -250,6 +308,132 @@ fn kill_during_start_of_second_cluster_instance_sweeps_and_restores_both_once() 
         open_gate(&gate);
         let mut recovered = restart_on(&case.home);
         assert_swept_and_restored(&recovered, &marker, &old);
+        shutdown(&mut recovered);
+    }
+}
+
+#[test]
+fn kill_during_stop_sweeps_the_child_and_keeps_the_app_stopped() {
+    for seed in SEEDS {
+        let trigger = Trigger::new(seed);
+        let case = Case::new();
+        let marker = Marker::new();
+        let mut daemon = restart_on(&case.home);
+        start(&daemon, trap_app(&case, &marker, false));
+        wait_for("the app to install its TERM trap", POLL, || {
+            case.dir().join("launched").exists().then_some(())
+        });
+        let old_pid = expect_running(&daemon, "app");
+        let old_ticks = start_ticks(old_pid);
+        daemon.send_and_hang_up(lifecycle("stop", "app"));
+
+        trigger.at(&mut daemon, "the app to acknowledge SIGTERM", |_| {
+            case.dir().join("term-seen").exists().then_some(())
+        });
+        marker.assert_pids(&[old_pid]);
+        assert_pid_records(&daemon, &[("app", old_pid)]);
+
+        let mut recovered = restart_on(&case.home);
+        expect_stopped(&recovered, "app");
+        assert_reaped(old_pid, old_ticks);
+        marker.assert_pids(&[]);
+        assert_pid_records(&recovered, &[]);
+        shutdown(&mut recovered);
+    }
+}
+
+#[test]
+fn kill_during_restart_between_children_restores_one_instance() {
+    for seed in SEEDS {
+        let trigger = Trigger::new(seed);
+        let case = Case::new();
+        let marker = Marker::new();
+        let mut daemon = restart_on(&case.home);
+        start(&daemon, trap_app(&case, &marker, true));
+        wait_for("the app to install its TERM trap", POLL, || {
+            case.dir().join("launched").exists().then_some(())
+        });
+        let old_pid = expect_running(&daemon, "app");
+        let old_ticks = start_ticks(old_pid);
+        assert!(old_ticks > 0);
+        daemon.send_and_hang_up(lifecycle("restart", "app"));
+        wait_for("restart to send TERM to the old child", POLL, || {
+            case.dir().join("term-seen").exists().then_some(())
+        });
+        let reply = daemon.rpc(json!({
+            "type": "set_hold", "app": selector("app"), "reason": "Wait between launches"
+        }));
+        assert_eq!(reply["type"], "ok", "{reply}");
+        release_reader(&case.dir().join("exit-gate"));
+
+        trigger.at(
+            &mut daemon,
+            "the old child to exit and the next launch to wait",
+            |daemon| {
+                let waiting = status(daemon).iter().any(|app| {
+                    app.spec.name == "app"
+                        && app.state.status == AppStatus::Waiting
+                        && app.state.pid.is_none()
+                });
+                (waiting && start_ticks(old_pid) != old_ticks && marker.processes().is_empty())
+                    .then_some(())
+            },
+        );
+        assert_pid_records(&daemon, &[]);
+
+        let mut recovered = restart_on(&case.home);
+        let reply = recovered.rpc(json!({"type": "clear_hold", "app": selector("app")}));
+        assert_eq!(reply["type"], "ok", "{reply}");
+        assert_swept_and_restored(&recovered, &marker, &[("app", old_pid, old_ticks)]);
+        shutdown(&mut recovered);
+    }
+}
+
+#[test]
+fn kill_during_restart_sweeps_the_replacement_and_restores_one_instance() {
+    for seed in SEEDS {
+        let trigger = Trigger::new(seed);
+        let case = Case::new();
+        let marker = Marker::new();
+        let gate = case.dir().join("restart-gate");
+        mkfifo(&gate, Mode::S_IRUSR | Mode::S_IWUSR).expect("create restart gate");
+        let mut spec = case.shell(
+            "app",
+            format!(
+                "if [ -f launched ]; then \
+                     : > replacement-spawned; read -r go < restart-gate; \
+                 else : > launched; fi; echo ready > app.ready; exec sleep {}",
+                marker.duration()
+            ),
+        );
+        spec.health_check = Some(readiness("test -s app.ready"));
+        let mut daemon = restart_on(&case.home);
+        start(&daemon, spec);
+        let original = expect_running(&daemon, "app");
+        let original_ticks = start_ticks(original);
+        fs::remove_file(case.dir().join("app.ready")).expect("reset readiness before restart");
+        daemon.send_and_hang_up(lifecycle("restart", "app"));
+
+        let replacement = trigger.at(&mut daemon, "the replacement to spawn", |daemon| {
+            if case.dir().join("replacement-spawned").exists() {
+                pid_in(daemon, "app", AppStatus::Starting)
+            } else {
+                None
+            }
+        });
+        assert_ne!(replacement, original);
+        assert_reaped(original, original_ticks);
+        let replacement_ticks = start_ticks(replacement);
+        marker.assert_pids(&[replacement]);
+        assert_pid_records(&daemon, &[("app", replacement)]);
+
+        open_gate(&gate);
+        let mut recovered = restart_on(&case.home);
+        assert_swept_and_restored(
+            &recovered,
+            &marker,
+            &[("app", replacement, replacement_ticks)],
+        );
         shutdown(&mut recovered);
     }
 }
