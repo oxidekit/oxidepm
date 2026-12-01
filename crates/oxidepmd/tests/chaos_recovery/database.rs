@@ -224,7 +224,7 @@ fn database_missing_its_last_page_refuses_boot() {
         .open(case.home.join(DB))
         .unwrap();
     let len = db.metadata().unwrap().len();
-    assert!(len >= 2 * page && len % page == 0);
+    assert!(len >= 2 * page && len.is_multiple_of(page));
     db.set_len(len - page).unwrap();
     assert_refuses_boot(&case.home, "database disk image is malformed");
 }
