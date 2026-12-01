@@ -31,6 +31,7 @@ async fn list(client: &IpcClient) -> Result<()> {
         let request = Request::ApprovalList {
             state: None,
             offset,
+            handled_by_me: false,
         };
         match super::send(client, &request).await? {
             Response::Approvals {

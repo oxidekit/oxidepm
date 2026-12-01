@@ -7,7 +7,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use oxidepm_core::actor::{ActorClass, ActorId, Via};
 use oxidepm_core::approval::{
-    sanitize_text, valid_id, Approval, ApprovalState, DEFAULT_TTL_SECS, HARD_MAX_TTL_SECS,
+    payload_digest, sanitize_text, valid_id, Approval, ApprovalState, DEFAULT_TTL_SECS,
+    HARD_MAX_TTL_SECS,
 };
 use oxidepm_core::{Error, Result};
 use oxidepm_db::approvals::{ApprovalsRepository, PAGE_SIZE};
@@ -146,6 +147,25 @@ impl ApprovalInbox {
                         self.max_ttl_secs
                     )));
                 }
+                let handler = input.handler;
+                if handler.is_some() && actor.class == ActorClass::Adapter {
+                    return Err(Error::PolicyDenied(
+                        "adapters cannot address approval requests to other adapters".into(),
+                    ));
+                }
+                let payload = input.payload.map(|text| sanitize_text(&text));
+                let mut subject_sha256 = input.subject_sha256;
+                if let Some(payload) = &payload {
+                    let digest = payload_digest(payload);
+                    match &subject_sha256 {
+                        Some(given) if *given != digest => {
+                            return Err(Error::InvalidSpec(
+                                "subject_sha256 does not match the payload".into(),
+                            ))
+                        }
+                        _ => subject_sha256 = Some(digest),
+                    }
+                }
                 let mut random = [0u8; 16];
                 std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
                 let id = format!("apr_{:032x}", u128::from_be_bytes(random));
@@ -156,7 +176,7 @@ impl ApprovalInbox {
                     requester_via: actor.via.as_str().into(),
                     kind: input.kind,
                     subject,
-                    subject_sha256: input.subject_sha256,
+                    subject_sha256,
                     purpose: sanitize_text(&input.purpose),
                     state: ApprovalState::Pending,
                     created_at: wall,
@@ -165,6 +185,8 @@ impl ApprovalInbox {
                     decided_at: None,
                     decision_note: None,
                     consumed_at: None,
+                    handler,
+                    payload,
                 };
                 if let Err(error) = self.repo.create(&row, &actor_key(actor)).await {
                     if matches!(error, Error::RateLimited(_)) {
@@ -181,9 +203,22 @@ impl ApprovalInbox {
                 );
                 row
             }
-            Request::ApprovalList { state, offset } => {
-                let owner = (!is_human(actor)).then_some((wire.as_str(), requester_via(actor)));
-                let mut approvals = self.repo.list(owner, state, offset).await?;
+            Request::ApprovalList {
+                state,
+                offset,
+                handled_by_me,
+            } => {
+                let mut approvals = if handled_by_me {
+                    if actor.class != ActorClass::Adapter {
+                        return Err(Error::InvalidSpec(
+                            "handled_by_me is only for adapters".into(),
+                        ));
+                    }
+                    self.repo.list_handled(&actor.label, state, offset).await?
+                } else {
+                    let owner = (!is_human(actor)).then_some((wire.as_str(), requester_via(actor)));
+                    self.repo.list(owner, state, offset).await?
+                };
                 let next_offset = if approvals.len() > PAGE_SIZE as usize {
                     approvals.pop();
                     offset.checked_add(PAGE_SIZE)
@@ -196,7 +231,10 @@ impl ApprovalInbox {
                 });
             }
             Request::ApprovalShow { id } => {
-                let approval = self.find(ctx, &id, is_human(actor)).await?;
+                let approval = match self.find(ctx, &id, is_human(actor)).await {
+                    Err(Error::ApprovalNotFound) => self.find_handled(ctx, &id).await?,
+                    other => other?,
+                };
                 return Ok(Response::Approval { approval });
             }
             Request::ApprovalCancel { id } => {
@@ -235,7 +273,18 @@ impl ApprovalInbox {
                 row
             }
             Request::ApprovalConsume(binding) => {
-                let mut row = self.find(ctx, &binding.id, false).await?;
+                // A request with a handler is claimed by that adapter alone, else by its requester.
+                let mut row = match self.find_handled(ctx, &binding.id).await {
+                    Ok(row) => row,
+                    Err(Error::ApprovalNotFound) => {
+                        let row = self.find(ctx, &binding.id, false).await?;
+                        if row.handler.is_some() {
+                            return Err(Error::ApprovalNotFound);
+                        }
+                        row
+                    }
+                    Err(other) => return Err(other),
+                };
                 require_state(&row, ApprovalState::Approved)?;
                 if row.kind != binding.kind
                     || row.subject != binding.subject
@@ -271,6 +320,19 @@ impl ApprovalInbox {
                     || (row.requester == actor.wire()
                         && requester_via(actor).is_none_or(|via| row.requester_via == via))
             })
+            .ok_or(Error::ApprovalNotFound)
+    }
+
+    /// A row addressed to the calling adapter.
+    async fn find_handled(&self, ctx: &ReqCtx, id: &str) -> Result<Approval> {
+        let actor = &ctx.actor;
+        if !valid_id(id) || actor.class != ActorClass::Adapter {
+            return Err(Error::ApprovalNotFound);
+        }
+        self.repo
+            .get(id)
+            .await?
+            .filter(|row| row.handler.as_deref() == Some(&*actor.label))
             .ok_or(Error::ApprovalNotFound)
     }
 
@@ -414,6 +476,8 @@ mod tests {
             subject_sha256: Some("a".repeat(64)),
             purpose: "Publish the release notes".into(),
             ttl_secs: None,
+            handler: None,
+            payload: None,
         })
     }
 
@@ -715,6 +779,259 @@ mod tests {
                 .code(),
             ErrorCode::RateLimited
         );
+        rig.audit.close(Duration::from_secs(3)).await;
+    }
+
+    fn adapter(name: &str) -> ReqCtx {
+        let mut caller = ctx(Via::AdapterChannel, None);
+        caller.actor = ActorId::adapter(name, Via::AdapterChannel);
+        caller
+    }
+
+    fn addressed(handler: &str, payload: &str) -> Request {
+        Request::ApprovalRequest(ApprovalInput {
+            kind: "ledger.move".into(),
+            subject: "move row 7".into(),
+            subject_sha256: None,
+            purpose: "Move the row".into(),
+            ttl_secs: None,
+            handler: Some(handler.into()),
+            payload: Some(payload.into()),
+        })
+    }
+
+    fn list(handled_by_me: bool) -> Request {
+        Request::ApprovalList {
+            state: None,
+            offset: 0,
+            handled_by_me,
+        }
+    }
+
+    async fn listed(rig: &Rig, caller: &ReqCtx, handled_by_me: bool) -> Result<Vec<Approval>> {
+        match rig
+            .inbox
+            .handle(caller, list(handled_by_me), &rig.audit, None)
+            .await?
+        {
+            Response::Approvals { approvals, .. } => Ok(approvals),
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_payload_digest_is_set_and_must_match_when_given() {
+        let rig = Rig::new().await;
+        let agent = ctx(Via::Agent, Some("ai:planner"));
+        let payload = r#"{"row":"r7","to":"done"}"#;
+        let row = rig
+            .call(&agent, addressed("ledger", payload))
+            .await
+            .unwrap();
+        assert_eq!(row.payload.as_deref(), Some(payload));
+        assert_eq!(row.handler.as_deref(), Some("ledger"));
+        assert_eq!(
+            row.subject_sha256.as_deref(),
+            Some(payload_digest(payload).as_str())
+        );
+
+        let Request::ApprovalRequest(mut input) = addressed("ledger", payload) else {
+            unreachable!()
+        };
+        input.subject_sha256 = Some(payload_digest(payload));
+        rig.call(&agent, Request::ApprovalRequest(input.clone()))
+            .await
+            .unwrap();
+        input.subject_sha256 = Some("a".repeat(64));
+        let error = rig
+            .call(&agent, Request::ApprovalRequest(input))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::InvalidSpec);
+        assert!(error.to_string().contains("does not match the payload"));
+        // Control characters are removed before the digest is taken.
+        let cleaned = rig
+            .call(&agent, addressed("ledger", "a\nb\u{202e}c"))
+            .await
+            .unwrap();
+        assert_eq!(cleaned.payload.as_deref(), Some("abc"));
+        assert_eq!(
+            cleaned.subject_sha256.as_deref(),
+            Some(payload_digest("abc").as_str())
+        );
+        rig.audit.close(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn an_adapter_cannot_address_another_adapter() {
+        let rig = Rig::new().await;
+        let error = rig
+            .call(&adapter("notes"), addressed("ledger", "{}"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::PolicyDenied);
+        assert!(error.to_string().contains("cannot address"));
+        // Without a handler an adapter still files its own requests.
+        let own = rig.call(&adapter("notes"), create()).await.unwrap();
+        assert_eq!(own.handler, None);
+        for caller in [
+            ctx(Via::Main, Some("human:operator")),
+            ctx(Via::Main, Some("ai:planner")),
+            ctx(Via::Agent, Some("ai:planner")),
+        ] {
+            rig.call(&caller, addressed("ledger", "{}")).await.unwrap();
+        }
+        rig.audit.close(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn only_the_named_adapter_can_list_show_and_consume_a_handled_request() {
+        let rig = Rig::new().await;
+        let agent = ctx(Via::Agent, Some("ai:planner"));
+        let human = ctx(Via::Main, Some("human:operator"));
+        let (ledger, other) = (adapter("ledger"), adapter("notes"));
+        let row = rig.call(&agent, addressed("ledger", "{}")).await.unwrap();
+        let show = Request::ApprovalShow { id: row.id.clone() };
+
+        assert_eq!(
+            listed(&rig, &ledger, true).await.unwrap(),
+            vec![row.clone()]
+        );
+        assert_eq!(rig.call(&ledger, show.clone()).await.unwrap(), row);
+        // The label's own list is unchanged: the handler is not the requester.
+        assert!(listed(&rig, &ledger, false).await.unwrap().is_empty());
+        assert_eq!(
+            listed(&rig, &agent, false).await.unwrap(),
+            vec![row.clone()]
+        );
+        assert_eq!(
+            listed(&rig, &human, false).await.unwrap(),
+            vec![row.clone()]
+        );
+
+        // another adapter sees nothing of it
+        assert!(listed(&rig, &other, true).await.unwrap().is_empty());
+        assert!(listed(&rig, &other, false).await.unwrap().is_empty());
+        for request in [
+            show.clone(),
+            Request::ApprovalCancel { id: row.id.clone() },
+            Request::ApprovalConsume(binding(&row)),
+        ] {
+            assert_eq!(
+                rig.call(&other, request).await.unwrap_err().code(),
+                ErrorCode::ApprovalNotFound
+            );
+        }
+        // an adapter handler cannot cancel
+        assert_eq!(
+            rig.call(&ledger, Request::ApprovalCancel { id: row.id.clone() })
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::ApprovalNotFound
+        );
+
+        // still pending: a claim needs a decision first
+        assert_eq!(
+            rig.call(&ledger, Request::ApprovalConsume(binding(&row)))
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::ApprovalConflict
+        );
+        rig.call(&human, decide(&row)).await.unwrap();
+
+        // the requester cannot consume a handled request
+        assert_eq!(
+            rig.call(&agent, Request::ApprovalConsume(binding(&row)))
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::ApprovalNotFound
+        );
+        assert_eq!(
+            rig.call(&other, Request::ApprovalConsume(binding(&row)))
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::ApprovalNotFound
+        );
+        let mut wrong = binding(&row);
+        wrong.subject_sha256 = Some("b".repeat(64));
+        assert_eq!(
+            rig.call(&ledger, Request::ApprovalConsume(wrong))
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::ApprovalConflict
+        );
+        let consumed = rig
+            .call(&ledger, Request::ApprovalConsume(binding(&row)))
+            .await
+            .unwrap();
+        assert_eq!(consumed.state, ApprovalState::Consumed);
+        assert_eq!(
+            rig.call(&ledger, Request::ApprovalConsume(binding(&row)))
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::ApprovalConflict
+        );
+        // the state filter is honoured
+        let consumed_only = Request::ApprovalList {
+            state: Some(ApprovalState::Consumed),
+            offset: 0,
+            handled_by_me: true,
+        };
+        match rig
+            .inbox
+            .handle(&ledger, consumed_only, &rig.audit, None)
+            .await
+            .unwrap()
+        {
+            Response::Approvals { approvals, .. } => assert_eq!(approvals.len(), 1),
+            other => panic!("{other:?}"),
+        }
+        rig.audit.close(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn list_handled_by_me_is_refused_for_non_adapters() {
+        let rig = Rig::new().await;
+        for caller in [
+            ctx(Via::Main, Some("human:operator")),
+            ctx(Via::Main, Some("ai:planner")),
+            ctx(Via::Agent, None),
+        ] {
+            let error = listed(&rig, &caller, true).await.unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidSpec);
+        }
+        rig.audit.close(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn handler_pending_cap_is_enforced() {
+        let rig = Rig::new().await;
+        // Two ways in share the 16 places so that the requester caps are not reached first.
+        for n in 0..16 {
+            let caller = if n % 2 == 0 {
+                ctx(Via::Agent, Some("ai:planner"))
+            } else {
+                ctx(Via::Main, Some("ai:planner"))
+            };
+            rig.call(&caller, addressed("ledger", "{}")).await.unwrap();
+        }
+        let late = ctx(Via::Main, Some("human:operator"));
+        let error = rig
+            .call(&late, addressed("ledger", "{}"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::RateLimited);
+        assert!(error
+            .to_string()
+            .contains("the handler has too many pending approvals"));
+        rig.call(&late, addressed("notes", "{}")).await.unwrap();
+        rig.call(&late, create()).await.unwrap();
         rig.audit.close(Duration::from_secs(3)).await;
     }
 }

@@ -79,6 +79,12 @@ pub fn sanitize_text(text: &str) -> String {
         .collect()
 }
 
+/// The lower-case hex SHA-256 of a payload, as stored in `subject_sha256` and written to the audit log.
+pub fn payload_digest(payload: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(payload.as_bytes()))
+}
+
 /// An adapter name as it is written in an approval request: 1-64 characters of a-z, 0-9, `_`
 /// and `-`, not starting with `-` or `_`.
 pub fn valid_handler(name: &str) -> bool {

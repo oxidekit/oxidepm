@@ -865,6 +865,8 @@ mod tests {
                     purpose: "Publish the release notes".into(),
                     subject_sha256: None,
                     ttl_secs: None,
+                    handler: None,
+                    payload: None,
                 }),
                 Tier::Caution,
                 true,
@@ -873,6 +875,7 @@ mod tests {
                 Request::ApprovalList {
                     state: None,
                     offset: 0,
+                    handled_by_me: false,
                 },
                 Tier::Safe,
                 false,
