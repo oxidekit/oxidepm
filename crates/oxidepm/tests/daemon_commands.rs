@@ -234,6 +234,7 @@ fn describe_prints_what_the_daemon_returns() {
                 .into_iter()
                 .collect(),
             runtime: "cmd".into(),
+            reload: None,
         }),
         _ => None,
     });

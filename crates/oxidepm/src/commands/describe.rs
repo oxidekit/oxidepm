@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 use oxidepm_core::Selector;
 use oxidepm_ipc::{Request, Response};
 
-use crate::output::print_error;
+use crate::output::{print_error, reload_fields};
 
 pub async fn execute(target: &str) -> Result<()> {
     let client = super::get_client();
@@ -20,6 +20,7 @@ pub async fn execute(target: &str) -> Result<()> {
             cwd,
             env,
             runtime,
+            reload,
         } => {
             println!("Process: {}", name);
             println!("Runtime: {}", runtime);
@@ -44,6 +45,13 @@ pub async fn execute(target: &str) -> Result<()> {
                 sorted_env.sort_by(|a, b| a.0.cmp(b.0));
                 for (key, value) in sorted_env {
                     println!("  {}={}", key, value);
+                }
+            }
+
+            if let Some(reload) = reload {
+                println!();
+                for field in reload_fields(&reload) {
+                    println!("{}: {}", field.label, field.value);
                 }
             }
 

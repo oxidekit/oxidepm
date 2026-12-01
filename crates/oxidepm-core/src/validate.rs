@@ -10,7 +10,7 @@ use chrono::Utc;
 
 use crate::error::{Error, Result};
 use crate::graph;
-use crate::types::{AppSpec, HealthCheck};
+use crate::types::{AppSpec, HealthCheck, ReloadSpec};
 
 /// Longest accepted app name.
 pub const MAX_NAME_LEN: usize = 64;
@@ -300,6 +300,31 @@ fn check_http_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+impl ReloadSpec {
+    fn validate(&self) -> Result<()> {
+        const MAX_COMMAND_BYTES: usize = 4096;
+        for (key, command) in [
+            ("drain_cmd", &self.drain_cmd),
+            ("ready_cmd", &self.ready_cmd),
+        ] {
+            let Some(command) = command else { continue };
+            if command.trim().is_empty() {
+                return Err(invalid(format!("reload.{key} must not be empty")));
+            }
+            if command.len() > MAX_COMMAND_BYTES {
+                return Err(invalid(format!(
+                    "reload.{key} must be at most {MAX_COMMAND_BYTES} bytes"
+                )));
+            }
+            if command.contains('\0') {
+                return Err(invalid(format!("reload.{key} must not contain NUL")));
+            }
+        }
+        check_range("reload.drain_timeout_secs", self.drain_timeout_secs, 1, 600)?;
+        check_range("reload.ready_timeout_secs", self.ready_timeout_secs, 1, 600)
+    }
+}
+
 impl AppSpec {
     /// Reset the fields a client must not choose: `id`, `instance_id` and
     /// `created_at`.
@@ -330,6 +355,14 @@ impl AppSpec {
                 "cwd '{}' must be an absolute path",
                 self.cwd.display()
             )));
+        }
+        if let Some(reload) = &self.reload {
+            if self.instances < 2 {
+                return Err(invalid(
+                    "reload settings need a cluster with at least two instances",
+                ));
+            }
+            reload.validate()?;
         }
         if !(1..=MAX_INSTANCES).contains(&self.instances) {
             return Err(invalid(format!(

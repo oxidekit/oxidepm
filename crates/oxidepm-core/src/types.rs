@@ -220,10 +220,45 @@ impl HealthCheck {
     }
 }
 
+/// Settings for rolling reload of a cluster.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReloadSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drain_cmd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready_cmd: Option<String>,
+    pub drain_timeout_secs: u64,
+    pub ready_timeout_secs: u64,
+}
+
+impl Default for ReloadSpec {
+    fn default() -> Self {
+        Self {
+            drain_cmd: None,
+            ready_cmd: None,
+            drain_timeout_secs: 30,
+            ready_timeout_secs: 60,
+        }
+    }
+}
+
+impl std::fmt::Debug for ReloadSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let set = |command: &Option<String>| command.as_ref().map(|_| crate::redact::SET);
+        f.debug_struct("ReloadSpec")
+            .field("drain_cmd", &set(&self.drain_cmd))
+            .field("ready_cmd", &set(&self.ready_cmd))
+            .field("drain_timeout_secs", &self.drain_timeout_secs)
+            .field("ready_timeout_secs", &self.ready_timeout_secs)
+            .finish()
+    }
+}
+
 /// Application specification - defines how to run a process
 ///
 /// `Debug` is written by hand: it prints environment keys but never their values, and shows
-/// hook and probe scripts only as set or unset, so a `{:?}` in a log line cannot leak secrets.
+/// hook, probe and reload scripts only as set or unset.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppSpec {
@@ -249,6 +284,9 @@ pub struct AppSpec {
     pub instances: u32,
     #[serde(default)]
     pub instance_id: Option<u32>,
+    /// Reload settings belong to the cluster parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload: Option<ReloadSpec>,
     // Port management
     #[serde(default)]
     pub port: Option<u16>,
@@ -332,6 +370,7 @@ impl std::fmt::Debug for AppSpec {
             created_at,
             instances,
             instance_id,
+            reload,
             port,
             port_range,
             health_check,
@@ -370,6 +409,7 @@ impl std::fmt::Debug for AppSpec {
             .field("created_at", created_at)
             .field("instances", instances)
             .field("instance_id", instance_id)
+            .field("reload", reload)
             .field("port", port)
             .field("port_range", port_range)
             .field("health_check", health_check)
@@ -429,6 +469,7 @@ impl AppSpec {
             created_at: Utc::now(),
             instances: 1,
             instance_id: None,
+            reload: None,
             port: None,
             port_range: None,
             health_check: None,
@@ -494,6 +535,7 @@ impl AppSpec {
         let mut instance = self.clone();
         instance.instance_id = Some(instance_id);
         instance.instances = 1;
+        instance.reload = None;
         instance.name = format!("{}-{}", self.name, instance_id);
         if let Some(p) = port {
             instance.port = Some(p);
@@ -1027,6 +1069,28 @@ impl AppInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spec_without_reload_settings_serialises_exactly_as_before() {
+        let mut spec = AppSpec::new("web".into(), Runtime::CMD, "sleep".into(), "/srv".into());
+        spec.created_at = "2026-01-01T00:00:00Z".parse().unwrap();
+        let expected = concat!(
+            r#"{"id":0,"name":"web","mode":"cmd","command":"sleep","args":[],"cwd":"/srv","env":{},"#,
+            r#""restart_policy":{"auto_restart":true,"max_restarts":15,"restart_delay_ms":500,"#,
+            r#""crash_window_secs":600,"max_restart_delay_ms":60000,"stable_uptime_secs":60},"#,
+            r#""kill_timeout_ms":3000,"reap_on_exit":false,"created_at":"2026-01-01T00:00:00Z","#,
+            r#""instances":1,"instance_id":null,"port":null,"port_range":null,"health_check":null,"#,
+            r#""max_memory_mb":null,"startup_delay_ms":null,"env_inherit":false,"#,
+            r#""hooks":{"on_start":null,"on_stop":null,"on_restart":null,"on_crash":null,"on_error":null},"#,
+            r#""tags":[],"max_uptime_secs":null,"restart_mode":"on-crash","depends_on":[],"#,
+            r#""depends_timeout_secs":60,"depends_fail_open":false,"restart_cron":null,"#,
+            r#""log_max_size":null,"log_max_files":null,"log_compress":false,"adapters":{},"#,
+            r#""protected":false,"ai_control":false}"#,
+        );
+        assert_eq!(serde_json::to_string(&spec).unwrap(), expected);
+        let decoded: AppSpec = serde_json::from_str(expected).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), expected);
+    }
 
     #[test]
     fn debug_hides_secrets_in_config_and_its_nested_fields() {

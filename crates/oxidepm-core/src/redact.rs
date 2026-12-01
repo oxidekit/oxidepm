@@ -1,8 +1,8 @@
 //! What a client may see of an app spec.
 //!
 //! The daemon keeps the full spec (it needs every value to restart the app). Everything that
-//! goes to a client, and the daemon's own logs, shows environment values, hook scripts and
-//! probe scripts only as markers: keys stay visible so a user can see what is configured. The
+//! goes to a client, and the daemon's own logs, shows environment values and hook, probe and
+//! reload scripts only as markers: keys stay visible so a user can see what is configured. The
 //! same goes for the options an app gives an adapter (`adapters.<name>`): the option names stay,
 //! the values do not. Arguments and URLs are not rewritten; no rule can tell a secret from any
 //! other argument.
@@ -13,7 +13,7 @@ use std::ops::Range;
 /// Shown instead of every environment value.
 pub const REDACTED: &str = "<redacted>";
 
-/// Shown instead of a hook or probe script that is set.
+/// Shown instead of a hook, probe or reload script that is set.
 pub const SET: &str = "<set>";
 
 /// A copy of `spec` that is safe to send to a client. With `reveal` the copy is complete.
@@ -39,6 +39,14 @@ pub fn redact_spec(spec: &AppSpec, reveal: bool) -> AppSpec {
     if let Some(health) = out.health_check.as_mut() {
         if health.script.is_some() {
             health.script = Some(SET.to_string());
+        }
+    }
+    if let Some(reload) = out.reload.as_mut() {
+        for command in [&mut reload.drain_cmd, &mut reload.ready_cmd]
+            .into_iter()
+            .flatten()
+        {
+            *command = SET.to_string();
         }
     }
     for options in out.adapters.values_mut() {

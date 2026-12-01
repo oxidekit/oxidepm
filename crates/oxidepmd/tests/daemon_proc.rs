@@ -569,6 +569,76 @@ fn sleeper(name: &str, seconds: &str, workdir: &std::path::Path) -> oxidepm_core
 }
 
 #[test]
+fn reload_needs_a_cluster() {
+    let tmp = TempDir::new().expect("temp dir");
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    let mut spec = serde_json::to_value(sleeper("web", "302.6", tmp.path())).unwrap();
+    spec["reload"] = json!({});
+    let refused = daemon.rpc(json!({ "type": "start", "spec": spec }));
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(refused["code"], "E_INVALID_SPEC", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("reload settings need a cluster with at least two instances"),
+        "{refused}"
+    );
+    assert_eq!(daemon.rpc(json!({ "type": "status" }))["apps"], json!([]));
+}
+
+#[test]
+fn reload_commands_are_checked_on_admission() {
+    let tmp = TempDir::new().expect("temp dir");
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    let mut spec = serde_json::to_value(sleeper("web", "302.7", tmp.path())).unwrap();
+    spec["instances"] = json!(2);
+    for field in ["drain_cmd", "ready_cmd"] {
+        for (command, reason) in [("true\0".into(), "NUL"), ("é".repeat(2049), "4096 bytes")] {
+            spec["reload"] = json!({});
+            spec["reload"][field] = json!(command);
+            let refused = daemon.rpc(json!({ "type": "start", "spec": spec }));
+            assert_eq!(refused["code"], "E_INVALID_SPEC", "{refused}");
+            let message = refused["message"].as_str().unwrap();
+            assert!(
+                message.contains(field) && message.contains(reason),
+                "{refused}"
+            );
+        }
+    }
+    assert_eq!(daemon.rpc(json!({ "type": "status" }))["apps"], json!([]));
+}
+
+#[test]
+fn reload_commands_are_redacted_unless_revealed() {
+    let tmp = TempDir::new().expect("temp dir");
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    let mut spec = serde_json::to_value(sleeper("web", "302.8", tmp.path())).unwrap();
+    spec["instances"] = json!(2);
+    let command = format!("#{}", "x".repeat(4095));
+    spec["reload"] = json!({ "drain_cmd": command, "ready_cmd": "echo ready" });
+    let started = daemon.rpc(json!({ "type": "start", "spec": spec }));
+    assert_eq!(started["type"], "started", "{started}");
+
+    let selector = json!({ "by": "name", "value": "web" });
+    let show = json!({ "type": "show", "selector": selector });
+    let describe = json!({ "type": "describe", "selector": selector });
+    let hidden = json!({
+        "drain_cmd": "<set>", "ready_cmd": "<set>", "drain_timeout_secs": 30, "ready_timeout_secs": 60
+    });
+    let revealed = json!({
+        "drain_cmd": command, "ready_cmd": "echo ready", "drain_timeout_secs": 30, "ready_timeout_secs": 60
+    });
+    assert_eq!(daemon.rpc(show.clone())["app"]["spec"]["reload"], hidden);
+    assert_eq!(
+        daemon.rpc_with(show, true)["app"]["spec"]["reload"],
+        revealed
+    );
+    assert_eq!(daemon.rpc(describe.clone())["reload"], hidden);
+    assert_eq!(daemon.rpc_with(describe, true)["reload"], revealed);
+}
+
+#[test]
 fn show_reveal_returns_env_values() {
     let tmp = TempDir::new().expect("temp dir");
     let daemon = DaemonProc::spawn(&tmp.path().join("home"));

@@ -251,6 +251,59 @@ fn show_output() {
 }
 
 #[test]
+fn show_lists_reload_settings_only_when_set() {
+    let home = TestHome::new();
+    let mut apps = status_apps();
+    let mut cluster = serde_json::to_value(&apps[0].spec).unwrap();
+    cluster["instances"] = serde_json::json!(2);
+    let settings = serde_json::json!({
+        "drain_cmd": "<set>", "drain_timeout_secs": 12, "ready_timeout_secs": 24
+    });
+    cluster["reload"] = settings.clone();
+    apps[0].spec = serde_json::from_value(cluster).unwrap();
+    let _daemon = MockDaemon::start(&home, move |request| match request {
+        Request::Show { selector } => Some(Response::Show {
+            app: apps
+                .iter()
+                .find(|app| selector.matches(&app.spec))
+                .unwrap()
+                .clone(),
+        }),
+        _ => None,
+    });
+
+    for name in ["web", "report-worker"] {
+        let output = home.cmd().args(["show", name]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let labels: Vec<_> = stdout
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(label, _)| label.starts_with("Reload"))
+            .map(|(label, value)| (label, value.trim()))
+            .collect();
+        let output = home.cmd().args(["--json", "show", name]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+        if name == "web" {
+            assert_eq!(
+                labels,
+                vec![
+                    ("Reload Drain Command", "<set>"),
+                    ("Reload Drain Timeout", "12s"),
+                    ("Reload Ready Timeout", "24s"),
+                ]
+            );
+            assert_eq!(json["reload"], settings);
+        } else {
+            assert!(labels.is_empty(), "{stdout}");
+            assert!(json.get("reload").is_none(), "{json}");
+        }
+    }
+}
+
+#[test]
 fn nothing_plain_carries_an_escape_sequence() {
     let home = TestHome::new();
     let _daemon = status_daemon(&home);

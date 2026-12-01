@@ -18,7 +18,7 @@ use crate::constants::*;
 use crate::envfile;
 use crate::error::{Error, Result};
 use crate::types::{
-    AppSpec, HealthAction, HealthCheck, Hooks, RestartMode, RestartPolicy, Runtime,
+    AppSpec, HealthAction, HealthCheck, Hooks, ReloadSpec, RestartMode, RestartPolicy, Runtime,
 };
 use crate::validate::{parse_size, validate_set_allow_external};
 
@@ -179,6 +179,8 @@ pub struct AppConfig {
     /// Number of instances to run (default: 1)
     #[serde(default = "default_instances")]
     pub instances: u32,
+    /// Reload settings for the cluster.
+    pub reload: Option<ReloadSpec>,
     /// Port for the application
     pub port: Option<u16>,
     /// Port range for clustered instances (start, end)
@@ -250,6 +252,7 @@ impl std::fmt::Debug for AppConfig {
             .field("mode", &self.mode)
             .field("cwd", &self.cwd)
             .field("instances", &self.instances)
+            .field("reload", &self.reload)
             .field("env_keys", &env_keys)
             .field("hooks", &self.hooks)
             .field("health_check", &self.health_check)
@@ -605,6 +608,7 @@ impl AppConfig {
             created_at: chrono::Utc::now(),
             instances: self.instances,
             instance_id: None,
+            reload: self.reload,
             port: self.port,
             port_range,
             health_check,
@@ -1047,6 +1051,72 @@ mod strict_tests {
         let mut v = specs_toml(content, Path::new("/proj")).unwrap();
         assert_eq!(v.len(), 1);
         v.remove(0)
+    }
+
+    const RELOAD_CONFIG: &str =
+        "[[apps]]\nname = 'web'\nbinary = '/server'\ninstances = 2\n[apps.reload]\n";
+
+    #[test]
+    fn reload_settings_parse_with_defaults() {
+        let spec = one(RELOAD_CONFIG);
+        let value = serde_json::to_value(spec).unwrap();
+        assert_eq!(
+            value["reload"],
+            serde_json::json!({ "drain_timeout_secs": 30, "ready_timeout_secs": 60 })
+        );
+    }
+
+    #[test]
+    fn reload_settings_accept_all_keys() {
+        let spec = one(&format!(
+            "{RELOAD_CONFIG}drain_cmd = 'echo drain'\nready_cmd = 'echo ready'\n\
+             drain_timeout_secs = 1\nready_timeout_secs = 600\n"
+        ));
+        let debug = format!("{spec:?}");
+        assert!(!debug.contains("echo drain") && !debug.contains("echo ready"));
+        let value = serde_json::to_value(spec).unwrap();
+        assert_eq!(
+            value["reload"],
+            serde_json::json!({
+                "drain_cmd": "echo drain", "ready_cmd": "echo ready",
+                "drain_timeout_secs": 1, "ready_timeout_secs": 600
+            })
+        );
+    }
+
+    #[test]
+    fn reload_settings_with_unknown_keys_are_refused() {
+        let error = err_of(&format!("{RELOAD_CONFIG}drain_comand = 'true'\n"));
+        assert!(
+            error.contains("unknown field") && error.contains("drain_comand"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn reload_commands_must_not_be_blank() {
+        for key in ["drain_cmd", "ready_cmd"] {
+            for command in ["", "   "] {
+                let error = err_of(&format!("{RELOAD_CONFIG}{key} = '{command}'\n"));
+                assert!(
+                    error.contains(&format!("reload.{key} must not be empty")),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reload_timeouts_must_be_between_one_and_six_hundred_seconds() {
+        for key in ["drain_timeout_secs", "ready_timeout_secs"] {
+            for timeout in [0, 601] {
+                let error = err_of(&format!("{RELOAD_CONFIG}{key} = {timeout}\n"));
+                assert!(
+                    error.contains(&format!("reload.{key} must be between 1 and 600")),
+                    "{error}"
+                );
+            }
+        }
     }
 
     #[test]

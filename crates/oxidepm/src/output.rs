@@ -1,7 +1,7 @@
 //! Human output: tables, the detail view and message lines. JSON output is built here too and
 //! never touches the styling.
 
-use oxidepm_core::{AppInfo, AppStatus};
+use oxidepm_core::{AppInfo, AppStatus, ReloadSpec};
 use oxidepm_ipc::protocol::AppStatusSnapshot;
 use oxidepm_ipc::{DryRunPlan, PolicyDecision};
 use serde::Serialize;
@@ -347,6 +347,8 @@ pub struct AppDetailJson {
     pub env: Option<std::collections::BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hooks: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload: Option<ReloadSpec>,
 }
 
 /// The configured hook scripts as (name, script) pairs.
@@ -388,15 +390,17 @@ impl From<&AppInfo> for AppDetailJson {
             ai_control: info.spec.ai_control,
             env: None,
             hooks: None,
+            reload: None,
         }
     }
 }
 
-/// Print one app. `reveal` also prints the environment and hook scripts (the daemon only sends
-/// real values when asked, so without it these are markers and are left out).
+/// Print one app. `reveal` includes the environment and hooks, and asks the daemon for the
+/// actual reload commands in place of their markers.
 pub fn print_app_detail(info: &AppInfo, reveal: bool) {
     if is_json_mode() {
         let mut json_detail = AppDetailJson::from(info);
+        json_detail.reload = info.spec.reload.clone();
         if reveal {
             json_detail.env = Some(info.spec.env.clone().into_iter().collect());
             json_detail.hooks = Some(
@@ -423,6 +427,27 @@ pub struct Field {
     pub label: String,
     pub value: String,
     pub role: Option<Role>,
+}
+
+pub(crate) fn reload_fields(reload: &ReloadSpec) -> Vec<Field> {
+    let mut fields = Vec::new();
+    for (label, command) in [
+        ("Reload Drain Command", &reload.drain_cmd),
+        ("Reload Ready Command", &reload.ready_cmd),
+    ] {
+        if let Some(command) = command {
+            fields.push(Field::new(label, sanitize_terminal(command)));
+        }
+    }
+    fields.push(Field::new(
+        "Reload Drain Timeout",
+        format!("{}s", reload.drain_timeout_secs),
+    ));
+    fields.push(Field::new(
+        "Reload Ready Timeout",
+        format!("{}s", reload.ready_timeout_secs),
+    ));
+    fields
 }
 
 impl Field {
@@ -535,7 +560,12 @@ pub fn app_detail(theme: &Theme, info: &AppInfo, reveal: bool) -> Vec<String> {
             revealed.push(Field::new(format!("Hook {name}"), script.clone()));
         }
     }
-    field_lines(theme, &[state, command, limits, revealed])
+    let reload = info
+        .spec
+        .reload
+        .as_ref()
+        .map_or_else(Vec::new, reload_fields);
+    field_lines(theme, &[state, command, limits, reload, revealed])
 }
 
 pub fn format_bytes(bytes: u64) -> String {

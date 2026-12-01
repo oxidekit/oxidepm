@@ -1404,7 +1404,7 @@ impl RequestHandler {
             .ok_or_else(|| Error::AppNotFound(selector.to_string()))
     }
 
-    /// Handle show request. `reveal` returns the real env values and hook scripts.
+    /// Handle show request. `reveal` returns the full spec.
     async fn show(&self, selector: Selector, reveal: bool) -> Result<Response> {
         let app = self.one_app(&selector).await?;
         Ok(Response::Show {
@@ -1615,6 +1615,7 @@ impl RequestHandler {
             cwd: spec.cwd.to_string_lossy().to_string(),
             env: spec.env.into_iter().collect(),
             runtime: spec.mode.to_string(),
+            reload: spec.reload,
         })
     }
 }

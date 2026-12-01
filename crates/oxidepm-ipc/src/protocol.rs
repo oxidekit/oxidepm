@@ -2,7 +2,9 @@
 
 use chrono::{DateTime, Utc};
 use oxidepm_core::approval::{Approval, ApprovalState};
-use oxidepm_core::{AppInfo, AppSpec, AppStatus, Desired, ErrorCode, ProcessTreeStats, Selector};
+use oxidepm_core::{
+    AppInfo, AppSpec, AppStatus, Desired, ErrorCode, ProcessTreeStats, ReloadSpec, Selector,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ApprovalBinding, ApprovalDecision, ApprovalInput};
@@ -43,7 +45,7 @@ pub struct Envelope {
     /// decides the class of the caller from the connection and uses the claim to be stricter.
     #[serde(default)]
     pub actor: Option<String>,
-    /// Ask for environment values and hook scripts to be shown in `Show` and `Describe`.
+    /// Ask `Show` and `Describe` to return actual values for fields they normally redact.
     #[serde(default)]
     pub reveal: bool,
     /// Ask for a plan of what the request would do instead of doing it (`Response::DryRun`).
@@ -702,6 +704,8 @@ pub enum Response {
         /// The runtime of the app (an older daemon called this field `mode`).
         #[serde(alias = "mode")]
         runtime: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reload: Option<ReloadSpec>,
     },
 
     /// SetPolicy response: one item per app named (a cluster is one item), `changed` when a
@@ -981,6 +985,7 @@ mod tests {
             cwd: "/app".to_string(),
             env,
             runtime: "node".to_string(),
+            reload: None,
         };
         let json = serde_json::to_string(&resp).unwrap();
         assert!(json.contains("described"));

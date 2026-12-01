@@ -64,6 +64,66 @@ async fn resurrect_skips_apps_already_active() {
     assert_eq!(h.status().await.len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reload_settings_survive_save_and_resurrect() {
+    let mut h = Harness::new().await;
+    let settings = serde_json::json!({
+        "drain_cmd": "touch drain-marker",
+        "ready_cmd": "touch ready-marker",
+        "drain_timeout_secs": 12,
+        "ready_timeout_secs": 24
+    });
+    let spec = h.cmd_with(
+        "web",
+        &format!("exec sleep {}", h.marker()),
+        serde_json::json!({ "instances": 2, "reload": settings }),
+    );
+    h.start(spec).await.expect("start cluster");
+    assert_eq!(h.save(false).await.expect("save"), 1);
+    let saved = std::fs::read_to_string(h.paths.saved()).expect("saved.json");
+    let entries = saved_entries(&saved);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["reload"], settings);
+
+    h.restart_daemon().await;
+    let selector = oxidepm_core::Selector::parse("web");
+    let stored = h.sup.show(&selector).await.unwrap().expect("stored group");
+    assert_eq!(
+        serde_json::to_value(stored.spec).unwrap()["reload"],
+        settings
+    );
+    assert_eq!(h.delete("web").await.expect("delete cluster"), 1);
+    std::fs::write(h.paths.saved(), saved).expect("restore saved file");
+    assert_eq!(h.resurrect().await.expect("resurrect"), 1);
+    let group = h
+        .sup
+        .show(&selector)
+        .await
+        .unwrap()
+        .expect("resurrected group");
+    assert_eq!(
+        serde_json::to_value(group.spec).unwrap()["reload"],
+        settings
+    );
+    for name in ["web-0", "web-1"] {
+        let child = h
+            .sup
+            .show(&oxidepm_core::Selector::parse(name))
+            .await
+            .unwrap()
+            .expect("instance");
+        assert!(serde_json::to_value(child.spec)
+            .unwrap()
+            .get("reload")
+            .is_none());
+    }
+
+    assert_eq!(h.reload("web").await.expect("reload cluster"), 1);
+    assert!(!h.file("drain-marker").exists());
+    assert!(!h.file("ready-marker").exists());
+    h.stop("web").await.expect("stop cluster");
+}
+
 /// An entry with a key the spec does not have is that entry's problem, reported by name; the
 /// file and the other entries are fine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -389,6 +389,7 @@ fn build_app_spec(args: &StartArgs) -> Result<AppSpec> {
         // Clustering
         instances: args.instances.unwrap_or(1),
         instance_id: None,
+        reload: None,
         // Port management
         port: args.port,
         port_range: None,

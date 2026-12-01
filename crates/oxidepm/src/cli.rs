@@ -520,7 +520,7 @@ pub enum Commands {
         /// Process name or id
         selector: String,
 
-        /// Show environment values and hook scripts instead of markers
+        /// Reveal environment values, hook scripts and reload commands
         #[arg(long)]
         reveal: bool,
     },

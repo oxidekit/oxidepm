@@ -562,6 +562,18 @@ oxidepm start ./server -i 4 --port 3000
 
 A cluster is a parent (`web`, no process) and one app per instance (`web-0`, `web-1`, ...); at most 256 instances and a cluster name of at most 59 characters. Instance `i` gets port `port + i`, or `port_range` start `+ i` (the range must hold every instance, and `port` and `port_range` together are refused). The cluster is created all at once: a name that is already taken (`web-1` included) refuses the start with `E_APP_EXISTS` and writes nothing, and if an instance cannot launch on that first start the whole cluster is deleted again and the instance's error is returned. Starting a cluster that exists starts only the instances that are at rest (`stop web-1`, then `start web` brings back `web-1` and leaves the others running); if one of them fails to launch it stays `errored` and the others are not touched. The number of instances cannot change (`E_INVALID_SPEC`: delete and recreate), and that includes starting an existing single app with `-i` greater than 1, or an existing cluster with one instance: the start is refused before anything else is looked at, whether the app is up or at rest. `delete` of a cluster removes the parent and all instance rows in one transaction before any instance is stopped. A tag or `all` that matches a cluster and its instances acts on the cluster once; `web-1` by name acts on that instance only.
 
+#### Reload
+
+Clusters with at least two instances can set `[apps.reload]`. The optional
+`drain_cmd` and `ready_cmd` are owner-written commands for `sh -c`, like health
+scripts and hooks. Each command must be nonblank, at most 4096 bytes and free of
+NUL bytes. `drain_timeout_secs` defaults to 30 and `ready_timeout_secs` defaults
+to 60. Both timeouts accept values from 1 to 600 seconds. Use `oxidepm show <app>`
+to see the stored settings and `--reveal` to see the command text.
+
+OxidePM stores these settings today, and `reload` continues to restart the
+cluster until rolling reload is available.
+
 ### Process states
 
 `status` shows one of: `waiting` (a start is accepted and waits for a hold, `depends_on` or `startup_delay_ms`), `building`, `starting` (spawned, health check not yet passed), `online` (`running`), `unhealthy` (alive, health check failing), `backoff` (crashed, an automatic restart is scheduled), `stopping`, `stopped` and `errored` (crash loop, launch failure or an exit that is not restarted). A stop acts on every state except `stopped` and `errored`: it also cancels a pending start, a build and a pending restart. `reload` is a restart; there is no zero-downtime reload. `start` of an app that is not at rest (anything but `stopped` and `errored`, `backoff` and `waiting` included) is refused with `E_APP_EXISTS` and changes nothing.
@@ -706,8 +718,9 @@ The keys of an app are `name`, `runtime` (alias `mode`), `script`, `bin`, `binar
 `log_max_size`, `log_max_files`, `log_compress`, `protected`, `ai_control` (see
 [AI-SAFETY](docs/AI-SAFETY.md)), the tables `health_check` (`http_url`,
 `tcp` or `script`, plus `expected_status`, `interval_secs`, `timeout_secs`, `retries`,
-`start_period_secs`, `action`) and `hooks` (`on_start`, `on_stop`, `on_restart`,
-`on_crash`, `on_error`), and per-app adapter options such as `[apps.adapters.watch]`.
+`start_period_secs`, `action`), `hooks` (`on_start`, `on_stop`, `on_restart`,
+`on_crash`, `on_error`) and `reload` (`drain_cmd`, `ready_cmd`, `drain_timeout_secs`,
+`ready_timeout_secs`), and per-app adapter options such as `[apps.adapters.watch]`.
 Use a single-app `start` for `--delay` and `--env-inherit`. The top-level
 `adapters` and `policy` tables are reserved and must be empty. Move legacy
 `watch`, `ignore` and `ignore_patterns` to the watch adapter, and use `git-start`
