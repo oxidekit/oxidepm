@@ -57,3 +57,24 @@ Ending survivors still sends signals to individual checked processes after
 recording the audit entry.
 
 For a failed build example, see [Check processes, hold a start and approve an agent request](recipes/core-status-hold-approve.md).
+
+## Recovery after a crash
+
+After `SIGKILL`, the next daemon sweeps recorded survivors before starting apps.
+With an intact database, apps marked to run come back with their configured
+instance count. Stopped apps stay stopped. Holds keep their expiry time, and
+holds that expired while the daemon was down are cleared. A new daemon starts
+with fresh crash counters and applies the configured restart delays. An
+explicit `oxidepm resurrect` after startup leaves the restored apps running
+without starting duplicates.
+
+The reboot tests kill the daemon and its children while leaving the filesystem
+intact. Durability across a power loss remains unverified.
+
+If the SQLite write-ahead log is missing, the checkpointed registry can still
+load. With a truncated log, SQLite replays complete transactions before the
+truncation. A database with a damaged header or missing final page causes the
+daemon to exit with an error. An exclusive SQLite lock also prevents startup
+until it is released. A zero-byte database can repopulate the running apps
+listed in `saved.json`. If the lost registry contained only stopped apps, the
+saved list is empty and the daemon can start with an empty registry.
