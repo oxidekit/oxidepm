@@ -4,19 +4,21 @@
 mod chaos;
 mod common;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::Duration;
 
-use chaos::{restart_on, wait_for, Marker, Trigger, SEEDS};
+use chaos::{kill9, restart_on, wait_for, Marker, Trigger, SEEDS};
 use common::daemon::{DaemonProc, Signal};
 use common::Harness;
 use nix::sys::stat::Mode;
 use nix::unistd::mkfifo;
 use oxidepm_core::{AppInfo, AppSpec, AppStatus, HealthCheck, Paths, Runtime};
-use oxidepmd::supervisor::{start_ticks, PidRecord};
+use oxidepmd::supervisor::{check_saved_file, start_ticks, PidRecord};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -500,5 +502,120 @@ fn pids_json_has_no_dead_entries_after_recovery() {
         let mut recovered = restart_on(&case.home);
         assert_swept_and_restored(&recovered, &marker, &[("app", old_pid, old_ticks)]);
         shutdown(&mut recovered);
+    }
+}
+
+struct SaveCase {
+    case: Case,
+    marker: Marker,
+    names: BTreeSet<String>,
+}
+
+impl SaveCase {
+    fn new() -> (Self, DaemonProc) {
+        let case = Case::new();
+        let marker = Marker::new();
+        let daemon = restart_on(&case.home);
+        let sleeper = |name: &str| case.shell(name, format!("exec sleep {}", marker.duration()));
+        start(&daemon, sleeper("app-0"));
+        let saved = daemon.rpc(json!({"type": "save"}));
+        assert_eq!(saved["type"], "saved", "{saved}");
+
+        let specs: Vec<_> = (1..20).map(|i| sleeper(&format!("app-{i}"))).collect();
+        let reply = daemon.rpc(json!({"type": "start_batch", "specs": specs}));
+        assert_eq!(reply["type"], "started_batch", "{reply}");
+        assert!(
+            reply["items"]
+                .as_array()
+                .expect("batch items")
+                .iter()
+                .all(|item| item["result"]["outcome"] == "ok"),
+            "{reply}"
+        );
+        let names = (0..20).map(|i| format!("app-{i}")).collect();
+        let save_case = Self {
+            case,
+            marker,
+            names,
+        };
+        assert_running_set(&daemon, &save_case.marker, &save_case.names);
+        (save_case, daemon)
+    }
+
+    fn saved(&self) -> PathBuf {
+        Paths::new(self.case.home.clone()).saved()
+    }
+
+    fn saved_names(&self) -> BTreeSet<String> {
+        let path = self.saved();
+        check_saved_file(&path).expect("the daemon's loader can read the saved file");
+        let document: Value = serde_json::from_slice(&fs::read(path).expect("read saved file"))
+            .expect("parse saved file");
+        let apps = document["apps"].as_array().expect("saved app list");
+        let names: BTreeSet<_> = apps
+            .iter()
+            .map(|app| app["name"].as_str().expect("saved app name").to_owned())
+            .collect();
+        assert_eq!(names.len(), apps.len(), "duplicate names in saved file");
+        assert!(
+            names == BTreeSet::from(["app-0".into()]) || names == self.names,
+            "incomplete saved app set: {names:?}"
+        );
+        names
+    }
+
+    fn verify_recovery(&self, old: &[PidRecord]) {
+        let saved = self.saved_names();
+        let backup = self.case.dir().join("backup");
+        let backup_paths = Paths::new(backup.clone());
+        backup_paths.ensure_home().expect("create backup home");
+        fs::copy(self.saved(), backup_paths.saved()).expect("copy the saved file");
+
+        let mut recovered = restart_on(&self.case.home);
+        assert_running_set(&recovered, &self.marker, &self.names);
+        for record in old {
+            assert_reaped(record.pid, record.start_ticks);
+        }
+        assert_eq!(self.saved_names(), saved);
+        shutdown(&mut recovered);
+
+        // On the original home the registry can supply every app. With an empty database
+        // only the saved file can provide the specs, so this boot checks the backup itself.
+        let mut restored_backup = restart_on(&backup);
+        assert_running_set(&restored_backup, &self.marker, &saved);
+        shutdown(&mut restored_backup);
+    }
+}
+
+fn assert_running_set(daemon: &DaemonProc, marker: &Marker, expected: &BTreeSet<String>) {
+    let apps = status(daemon);
+    let pids: Vec<_> = apps
+        .iter()
+        .map(|app| {
+            assert_eq!(app.state.status, AppStatus::Running, "{app:?}");
+            (
+                app.spec.name.as_str(),
+                app.state.pid.expect("running app pid"),
+            )
+        })
+        .collect();
+    let names: BTreeSet<_> = apps.iter().map(|app| app.spec.name.clone()).collect();
+    assert_eq!(&names, expected);
+    marker.assert_pids(&pids.iter().map(|&(_, pid)| pid).collect::<Vec<_>>());
+    assert_pid_records(daemon, &pids);
+}
+
+#[test]
+fn kill_during_save_never_leaves_a_torn_file() {
+    for seed in SEEDS {
+        for round in 0..6 {
+            let trigger = Trigger::new(seed * 6 + round);
+            let (save_case, mut daemon) = SaveCase::new();
+            let old = pids(daemon.home());
+            daemon.send_and_hang_up(json!({"type": "save"}));
+            thread::sleep(trigger.delay(40));
+            kill9(&mut daemon);
+            save_case.verify_recovery(&old);
+        }
     }
 }
