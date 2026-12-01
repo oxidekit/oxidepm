@@ -100,11 +100,7 @@ sudo dpkg -i oxidepm_0.4.0_arm64.deb
 
 ### Arch Linux
 
-OxidePM is not in the AUR yet. The repository carries a PKGBUILD that builds from source and uses the Rust toolchain listed under [Requirements](#requirements).
-
-```bash
-git clone https://github.com/oxidekit/oxidepm.git && cd oxidepm/dist/aur && makepkg -si
-```
+OxidePM is not in the AUR yet, and there is no pacman repository. A PKGBUILD is generated for each release by `scripts/render-pkgbuild.sh`; none is published for the stable v0.4.0. The file under `dist/aur` is a template with placeholders and does not build from a clone. On Arch, use the [install script](#quick-install) or the release tarball, or build from source as described below.
 
 ### From Source
 
@@ -165,8 +161,9 @@ Releases before 0.4.0-rc.4 are unsigned and their `oxidepm update` does not veri
 signatures, so upgrade from them with the manual install and verification steps above.
 
 Use `oxidepm update` for standalone installs, including the install script’s default
-`/usr/local/bin` location. For a package-managed install, use `sudo pacman -Syu oxidepm`
-or your AUR helper on Arch, or `sudo apt upgrade oxidepm` on Debian.
+`/usr/local/bin` location. If you installed a locally built package with `makepkg`, rebuild and reinstall it.
+On Debian, `sudo apt upgrade oxidepm` applies only if the .deb came from an apt repository;
+a .deb installed with `dpkg -i` is upgraded by installing the newer file.
 
 After `oxidepm update`, restart the daemon and run `oxidepm adapter update --all`
 to update your installed bundled adapters from the new release.
