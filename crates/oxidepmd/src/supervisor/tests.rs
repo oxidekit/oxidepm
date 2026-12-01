@@ -1158,6 +1158,7 @@ async fn waiting_dependent_does_not_hold_the_only_launch_slot() {
         Some(fake.clone()),
         super::SupervisorConfig {
             launch_concurrency: 1,
+            ..Default::default()
         },
     )
     .await;
@@ -1993,6 +1994,7 @@ async fn hold_blocks_preparation_and_leaves_inflight_step_alone() {
         Some(fake.clone()),
         super::SupervisorConfig {
             launch_concurrency: 1,
+            ..Default::default()
         },
     )
     .await;

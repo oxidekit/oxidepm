@@ -1,13 +1,14 @@
 mod common;
 
-use common::Harness;
+use common::{daemon::DaemonProc, Harness};
 use oxidepm_core::actor::Via;
-use oxidepm_core::{AppStatus, Error, Selector};
+use oxidepm_core::{AppSpec, AppStatus, Error, Runtime, Selector};
 use oxidepm_ipc::{Envelope, Request, Response};
 use oxidepmd::handlers::RequestHandler;
 use oxidepmd::policy::{PeerCred, ReqCtx};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 fn context(via: Via, request: &Request) -> ReqCtx {
     ReqCtx::new(
@@ -27,6 +28,106 @@ async fn request(
 
 fn reap(selector: Selector, list: bool) -> Request {
     Request::Reap { selector, list }
+}
+
+fn daemon_with_cgroup(root: &Path, mode: &str, env: &[(&str, &str)]) -> DaemonProc {
+    let home = root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        home.join("daemon.toml"),
+        format!("reaper_cgroup = {mode:?}\n"),
+    )
+    .unwrap();
+    let daemon = DaemonProc::spawn_with_env(&home, env);
+    daemon.wait_for_boot();
+    daemon
+}
+
+fn daemon_start(daemon: &DaemonProc, dir: &Path, script: &str) {
+    let mut spec = AppSpec::new("worker".into(), Runtime::CMD, "sh".into(), dir.to_owned());
+    spec.args = vec!["-c".into(), script.into()];
+    spec.restart_policy.auto_restart = false;
+    spec.kill_timeout_ms = 100;
+    let response = daemon.rpc(json!({"type": "start", "spec": spec}));
+    assert_eq!(response["type"], "started", "{response}");
+}
+
+fn daemon_reap(daemon: &DaemonProc, list: bool) -> Value {
+    let request = serde_json::to_value(reap(Selector::All, list)).unwrap();
+    let response = daemon.rpc(request);
+    assert_eq!(response["type"], "reaped", "{response}");
+    response
+}
+
+fn wait_for(description: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + common::WAIT_CAP;
+    while !done() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {description}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn read_pid(path: PathBuf) -> u32 {
+    wait_for("a complete PID file", || {
+        std::fs::read_to_string(&path).is_ok_and(|text| text.ends_with('\n'))
+    });
+    std::fs::read_to_string(path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn cgroup_mode_auto_without_delegation_falls_back_and_says_so() {
+    let root = tempfile::tempdir().unwrap();
+    let daemon = daemon_with_cgroup(
+        root.path(),
+        "auto",
+        &[
+            ("OXIDEPM_TEST_REAPER_CGROUP_UNAVAILABLE", "1"),
+            ("RUST_LOG", "oxidepmd=info"),
+        ],
+    );
+    assert_eq!(
+        daemon
+            .stderr()
+            .matches("Reaper cgroup discovery unavailable")
+            .count(),
+        1
+    );
+
+    // The launcher provides a verifiable parent link while the grandchild is in another session.
+    let hold = root.path().join("release");
+    let script = "setsid sh -c 'sleep 300 & echo $! > escaped.pid; read -r _ < release' \
+         </dev/null >/dev/null 2>&1 & wait $!; exit 1";
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&hold)
+        .status()
+        .unwrap()
+        .success());
+    daemon_start(&daemon, root.path(), script);
+    let escaped = read_pid(root.path().join("escaped.pid"));
+    // Keep the parent link through the next regular observation before ending the launcher.
+    std::thread::sleep(Duration::from_millis(750));
+    std::fs::write(hold, b"\n").unwrap();
+    wait_for("the detached sleeper to be listed", || {
+        let response = daemon_reap(&daemon, true);
+        response["method"] == "pgid/session scan" && response["jobs"][0]["pids"] == json!([escaped])
+    });
+    let ended = daemon_reap(&daemon, false);
+    assert_eq!(ended["jobs"][0]["pids"], json!([escaped]));
+    assert_eq!(ended["jobs"][0]["remaining"], json!([]));
+    assert_eq!(
+        daemon
+            .stderr()
+            .matches("Reaper cgroup discovery unavailable")
+            .count(),
+        1
+    );
 }
 
 async fn spawn_escaped(h: &Harness, marker: &str, auto: bool) -> (u32, u32) {

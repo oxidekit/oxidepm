@@ -482,6 +482,22 @@ pub struct ReapJob {
     pub session: i32,
     pub pids: Vec<u32>,
     pub remaining: Vec<u32>,
+    /// Discovery source for each PID. Older daemons may omit this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<ReapProcess>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReapProcess {
+    pub pid: u32,
+    pub via: ReapVia,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReapVia {
+    Scan,
+    Cgroup,
 }
 
 impl PlannedItem {

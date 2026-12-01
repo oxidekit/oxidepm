@@ -16,6 +16,7 @@ use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -65,7 +66,8 @@ pub trait JobWatch: Send + Sync {
     fn finish(&self) -> Option<tokio::task::JoinHandle<()>>;
 }
 
-type JobObserver = Arc<dyn Fn(u32) -> Option<Box<dyn JobWatch>> + Send + Sync>;
+/// Supplies the watch for a newly spawned job leader.
+pub type JobObserver = Arc<dyn Fn(u32) -> Option<Box<dyn JobWatch>> + Send + Sync>;
 
 /// Supplies a writable cgroup.procs descriptor for each job spawned in this scope.
 pub type JobCgroupSupplier = Arc<dyn Fn() -> Option<OwnedFd> + Send + Sync>;
@@ -413,18 +415,31 @@ impl GroupChild {
 
     /// Spawn a session leader and record the job before anyone can wait for it.
     pub fn spawn_job(cmd: &mut Command) -> io::Result<Self> {
-        if let Some(procs) = JOB_CGROUP.try_with(|supply| supply()).ok().flatten() {
+        let procs = JOB_CGROUP.try_with(|supply| supply()).ok().flatten();
+        let join_fd = procs.as_ref().map(|procs| {
+            let join_fd = Arc::new(AtomicI32::new(procs.as_raw_fd()));
+            let child_fd = Arc::clone(&join_fd);
             // SAFETY: this pre_exec must stay async-signal-safe. The owned descriptor is
             // already open and libc::write is the only syscall. A failed join leaves the job
             // in its inherited cgroup and ordinary session tracking still applies.
             unsafe {
                 cmd.pre_exec(move || {
-                    let _ = libc::write(procs.as_raw_fd(), b"0".as_ptr().cast(), 1);
+                    let fd = child_fd.load(Ordering::Relaxed);
+                    if fd >= 0 {
+                        let _ = libc::write(fd, b"0".as_ptr().cast(), 1);
+                    }
                     Ok(())
                 });
             }
+            join_fd
+        });
+        let spawned = Self::spawn(cmd);
+        // Command keeps its callbacks if reused. Disarm this one before releasing its fd.
+        if let Some(fd) = join_fd {
+            fd.store(-1, Ordering::Relaxed);
         }
-        let mut child = Self::spawn(cmd)?;
+        drop(procs);
+        let mut child = spawned?;
         child.watch = JOB_OBSERVER
             .try_with(|observe| observe(child.pid()))
             .ok()

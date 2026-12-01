@@ -20,6 +20,7 @@
 use chrono::{SecondsFormat, Utc};
 use oxidepm_core::actor::{ActorClass, ActorId};
 use oxidepm_core::{Error, Paths, Tier};
+use oxidepm_ipc::protocol::ReapVia;
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -217,6 +218,9 @@ impl ApprovalAudit {
 pub struct ReapAudit {
     pub method: String,
     pub pids: Vec<u32>,
+    /// Discovery sources in the same order as `pids`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<ReapVia>,
     pub list: bool,
 }
 
@@ -1492,7 +1496,6 @@ impl Audit {
         &self,
         caller: &crate::supervisor::ReapCaller,
         entries: &[oxidepm_ipc::protocol::ReapJob],
-        method: &str,
     ) -> Result<(), Error> {
         let tier = if caller.list {
             Tier::Safe
@@ -1526,8 +1529,12 @@ impl Audit {
                 }]
             });
             record.reap = Some(ReapAudit {
-                method: method.to_string(),
+                method: crate::supervisor::reap_method(entry.map_or(&[], std::slice::from_ref))
+                    .into(),
                 pids: entry.map_or_else(Vec::new, |job| job.pids.clone()),
+                via: entry.map_or_else(Vec::new, |job| {
+                    job.processes.iter().map(|p| p.via).collect()
+                }),
                 list: caller.list,
             });
             self.decision(record, lanes, !caller.list).await?;
@@ -1793,6 +1800,7 @@ mod tests {
         r.reap = Some(ReapAudit {
             method: "pgid/session scan".into(),
             pids: vec![123],
+            via: vec![ReapVia::Scan],
             list: false,
         });
         r.approval_id = Some(format!("apr_{}", "a".repeat(32)));

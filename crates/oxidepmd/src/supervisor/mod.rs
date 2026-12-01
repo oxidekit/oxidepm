@@ -6,6 +6,9 @@
 //! with launches. Reads (`status`, `show`) come from published snapshots.
 
 mod actor;
+mod cgroup;
+#[cfg(feature = "test-hooks")]
+pub use cgroup::probe_for_tests as probe_reaper_cgroup;
 mod deps;
 mod events;
 mod group;
@@ -19,7 +22,7 @@ mod persist;
 mod pids;
 mod plan;
 mod reaper;
-pub(crate) use reaper::{ReapCaller, METHOD as REAP_METHOD};
+pub(crate) use reaper::{reap_method, ReapCaller};
 mod registry;
 mod sampler;
 pub use self::sampler::{group_usage, GroupUsage};
@@ -50,6 +53,7 @@ use self::registry::{NameGuard, Registry};
 use self::stats::Stats;
 use self::store::AppStore;
 use nix::sys::signal::Signal;
+use oxidepm_core::daemon_config::CgroupMode;
 use oxidepm_core::graph::{topo_layers, Node};
 use oxidepm_core::redact::{env_value_lines, scrub_ranges, REDACTED};
 use oxidepm_core::{AppInfo, AppSpec, AppStatus, Desired, Error, Paths, Result, Runtime, Selector};
@@ -87,12 +91,15 @@ const LOG_LINE_BYTES: usize = 64 * 1024;
 pub struct SupervisorConfig {
     /// How many apps may be building and spawning at once.
     pub launch_concurrency: usize,
+    /// Whether to try using cgroups for job discovery.
+    pub reaper_cgroup: CgroupMode,
 }
 
 impl Default for SupervisorConfig {
     fn default() -> Self {
         Self {
             launch_concurrency: oxidepm_core::daemon_config::DEFAULT_LAUNCH_CONCURRENCY,
+            reaper_cgroup: CgroupMode::Off,
         }
     }
 }
@@ -347,7 +354,7 @@ impl Supervisor {
             registry: Arc::downgrade(&registry),
             stats: Arc::new(Stats::default()),
             pids: PidTable::new(paths.pids()),
-            reaper: reaper::Reaper::new(),
+            reaper: reaper::Reaper::new(config.reaper_cgroup),
             runtimes,
             launch_slots: Arc::new(tokio::sync::Semaphore::new(
                 config.launch_concurrency.max(1),

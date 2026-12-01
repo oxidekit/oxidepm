@@ -472,6 +472,7 @@ impl Daemon {
                 Arc::clone(&paths),
                 SupervisorConfig {
                     launch_concurrency: config.launch_concurrency,
+                    reaper_cgroup: config.reaper_cgroup,
                 },
                 Arc::clone(&adapter_sink) as Arc<dyn EventSink>,
                 Arc::clone(&runtimes) as RuntimeSourceRef,

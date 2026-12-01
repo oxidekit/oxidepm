@@ -1,16 +1,19 @@
-//! Track a job's session and the descendants we can still tie to it through /proc.
+//! Track a job's session and discover descendants through /proc and optional cgroups.
 
+use super::cgroup::{self, CgroupHandle, JobCgroup};
 use super::pids::stat_fields;
 use crate::audit::{ActorView, Audit};
 use nix::libc;
 use nix::sys::signal::Signal;
 use nix::unistd::{geteuid, getpgrp, getsid};
 use oxidepm_core::actor::{ActorClass, ActorId};
+use oxidepm_core::daemon_config::CgroupMode;
 use oxidepm_core::{AppSpec, Error, Result, Selector};
-use oxidepm_ipc::protocol::ReapJob;
-use oxidepm_runtime::spawn::JobWatch;
+use oxidepm_ipc::protocol::{ReapJob, ReapProcess, ReapVia};
+use oxidepm_runtime::spawn::{JobCgroupSupplier, JobObserver, JobWatch, JOB_CGROUP, JOB_OBSERVER};
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +22,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use tracing::warn;
 
-pub(crate) const METHOD: &str = "pgid/session scan";
 const SCAN_INTERVAL: Duration = Duration::from_millis(50);
 // Full /proc reads: quick after a change, then every half second, then every two seconds
 // once a live job has produced no new member for a long time.
@@ -30,6 +32,18 @@ const SLOW_AFTER: Duration = Duration::from_secs(30);
 const MAX_MEMBERS: usize = 128;
 const MAX_GRACE: Duration = Duration::from_secs(5);
 const KILL_WAIT: Duration = Duration::from_secs(1);
+
+pub(crate) fn reap_method(jobs: &[ReapJob]) -> &'static str {
+    if jobs
+        .iter()
+        .flat_map(|job| &job.processes)
+        .any(|p| p.via == ReapVia::Cgroup)
+    {
+        "pgid/session scan + cgroup"
+    } else {
+        "pgid/session scan"
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Stat {
@@ -251,12 +265,18 @@ struct App {
     grace: Duration,
 }
 
+struct Member {
+    process: Arc<Process>,
+    via: ReapVia,
+}
+
 struct Job {
     app: App,
     leader: Arc<Process>,
     group: i32,
     session: i32,
-    members: BTreeMap<u32, Arc<Process>>,
+    members: BTreeMap<u32, Member>,
+    cgroup: Option<JobCgroup>,
     finished: bool,
     /// Set once a full read has covered this job.
     scanned: bool,
@@ -294,14 +314,14 @@ impl Job {
     }
 
     fn observe(&mut self, index: &ProcIndex) {
-        self.members.retain(|_, member| member.live());
+        self.members.retain(|_, member| member.process.live());
         let still_in_session = |process: &Process| {
             process
                 .stat()
                 .is_some_and(|stat| stat.session == self.session)
         };
         let anchor = std::iter::once(&self.leader)
-            .chain(self.members.values())
+            .chain(self.members.values().map(|member| &member.process))
             .find(|p| still_in_session(p))
             .cloned();
         if let Some(anchor) = anchor {
@@ -315,17 +335,24 @@ impl Job {
                 // Validate the anchor after reading the candidate. A live session cannot
                 // admit an outside process or be reused while the anchor still belongs to it.
                 if stat.session == self.session && still_in_session(&anchor) {
-                    self.members.insert(pid, Arc::new(member));
+                    self.members.insert(
+                        pid,
+                        Member {
+                            process: Arc::new(member),
+                            via: ReapVia::Scan,
+                        },
+                    );
                 }
             }
         }
 
         self.discover(&|pid| index.children.get(&pid).cloned().unwrap_or_default());
+        self.discover_cgroup();
     }
 
     fn discover(&mut self, children_of: &dyn Fn(u32) -> Vec<u32>) {
         let mut parents: VecDeque<_> = std::iter::once(&self.leader)
-            .chain(self.members.values())
+            .chain(self.members.values().map(|member| &member.process))
             .cloned()
             .collect();
         while let Some(parent) = parents.pop_front() {
@@ -344,8 +371,47 @@ impl Job {
                 {
                     let member = Arc::new(member);
                     parents.push_back(Arc::clone(&member));
-                    self.members.insert(pid, member);
+                    self.members.insert(
+                        pid,
+                        Member {
+                            process: member,
+                            via: ReapVia::Scan,
+                        },
+                    );
                 }
+            }
+        }
+    }
+
+    fn discover_cgroup(&mut self) {
+        let remaining = MAX_MEMBERS - self.members.len();
+        let Some(cgroup) = self.cgroup.as_ref().filter(|_| remaining > 0) else {
+            return;
+        };
+        let Ok(pids) = cgroup.pids() else { return };
+        let mut seen = HashSet::new();
+        let candidates: Vec<_> = pids
+            .into_iter()
+            .filter(|&pid| seen.insert(pid))
+            .filter_map(|pid| self.open_candidate(pid).map(|(process, _)| process))
+            .take(remaining)
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        // A PID from the first read could have been reused before pidfd_open. Read membership
+        // again, then verify that each pidfd still pins the process we just saw.
+        let Ok(pids) = cgroup.pids() else { return };
+        let confirmed: HashSet<_> = pids.into_iter().collect();
+        for process in candidates {
+            if confirmed.contains(&process.pid) && process.stat().is_some() {
+                self.members.insert(
+                    process.pid,
+                    Member {
+                        process: Arc::new(process),
+                        via: ReapVia::Cgroup,
+                    },
+                );
             }
         }
     }
@@ -363,12 +429,20 @@ impl Job {
         if !self.finished || self.leader.live() {
             return None;
         }
-        let processes: Vec<_> = self
+        let (processes, discovery): (Vec<_>, Vec<_>) = self
             .members
             .values()
-            .filter(|process| process.eligible().is_some())
-            .cloned()
-            .collect();
+            .filter(|member| member.process.eligible().is_some())
+            .map(|member| {
+                (
+                    Arc::clone(&member.process),
+                    ReapProcess {
+                        pid: member.process.pid,
+                        via: member.via,
+                    },
+                )
+            })
+            .unzip();
         (!processes.is_empty()).then(|| Targets {
             entry: ReapJob {
                 id: self.app.id,
@@ -377,6 +451,7 @@ impl Job {
                 session: self.session,
                 pids: processes.iter().map(|p| p.pid).collect(),
                 remaining: Vec::new(),
+                processes: discovery,
             },
             processes,
             grace: self.app.grace,
@@ -437,6 +512,8 @@ async fn wait_for_exit(grace: Duration, live: impl Fn() -> bool) {
 #[derive(Default)]
 pub(super) struct Reaper {
     jobs: Mutex<BTreeMap<u64, Job>>,
+    cgroup: Option<CgroupHandle>,
+    retiring: Mutex<Vec<JobCgroup>>,
     next: AtomicU64,
     actions: tokio::sync::Mutex<()>,
     audit: OnceLock<Arc<Audit>>,
@@ -486,8 +563,25 @@ impl Cadence {
 }
 
 impl Reaper {
-    pub(super) fn new() -> Arc<Self> {
-        let reaper = Arc::new(Self::default());
+    pub(super) fn new(mode: CgroupMode) -> Arc<Self> {
+        let cgroup = match mode {
+            CgroupMode::Off => None,
+            CgroupMode::Auto => match cgroup::probe() {
+                Ok(handle) => {
+                    handle.sweep_leftovers();
+                    Some(handle)
+                }
+                Err(error) => {
+                    warn!("Reaper cgroup discovery unavailable ({error}); using the pgid/session scan");
+                    None
+                }
+            },
+        };
+        let reaper = Arc::new(Self {
+            cgroup,
+            next: AtomicU64::new(u64::from(std::process::id()) << 32),
+            ..Self::default()
+        });
         tokio::spawn(scan_jobs(Arc::downgrade(&reaper), Arc::clone(&reaper.wake)));
         reaper
     }
@@ -507,11 +601,7 @@ impl Reaper {
         let _ = self.audit.set(audit);
     }
 
-    pub(super) fn observer(
-        self: &Arc<Self>,
-        id: u32,
-        spec: &AppSpec,
-    ) -> impl Fn(u32) -> Option<Box<dyn JobWatch>> + Send + Sync + 'static {
+    pub(super) fn observer(self: &Arc<Self>, id: u32, spec: &AppSpec) -> JobScope {
         let reaper = Arc::clone(self);
         let app = App {
             id,
@@ -519,16 +609,39 @@ impl Reaper {
             auto: spec.reap_on_exit,
             grace: Duration::from_millis(spec.kill_timeout_ms).min(MAX_GRACE),
         };
-        move |pid| reaper.track(app.clone(), pid)
+        let pending = self.cgroup.as_ref().map(|_| {
+            Arc::new(PendingCgroup {
+                reaper: Arc::clone(self),
+                group: Mutex::new(None),
+            })
+        });
+        let supply = pending.as_ref().map(|pending| {
+            let pending = Arc::clone(pending);
+            Arc::new(move || pending.supply()) as JobCgroupSupplier
+        });
+        JobScope {
+            observe: Arc::new(move |pid| reaper.track(app.clone(), pid, pending.as_deref())),
+            supply,
+        }
     }
 
-    fn track(self: &Arc<Self>, app: App, pid: u32) -> Option<Box<dyn JobWatch>> {
+    fn track(
+        self: &Arc<Self>,
+        app: App,
+        pid: u32,
+        pending: Option<&PendingCgroup>,
+    ) -> Option<Box<dyn JobWatch>> {
         let (leader, stat) = Process::open(pid)?;
         let group = i32::try_from(pid).ok()?;
         if pid <= 1 || stat.group != group || stat.session != group {
             return None;
         }
-        let key = self.next.fetch_add(1, Ordering::Relaxed);
+        let (key, cgroup) = pending
+            .and_then(|pending| pending.group.lock().take())
+            .map_or_else(
+                || (self.next.fetch_add(1, Ordering::Relaxed), None),
+                |(key, group)| (key, Some(group)),
+            );
         self.jobs.lock().insert(
             key,
             Job {
@@ -537,6 +650,7 @@ impl Reaper {
                 group: stat.group,
                 session: stat.session,
                 members: BTreeMap::new(),
+                cgroup,
                 finished: false,
                 scanned: false,
                 newest: Instant::now(),
@@ -562,6 +676,7 @@ impl Reaper {
 
     /// Read the whole process table now and update every job.
     pub(super) fn scan(&self) {
+        self.retiring.lock().retain(JobCgroup::retry_removal);
         if self.jobs.lock().is_empty() {
             return;
         }
@@ -571,7 +686,9 @@ impl Reaper {
             let mut jobs = self.jobs.lock();
             jobs.retain(|_, job| {
                 changed |= job.observe_all(&index, now);
-                !job.finished || !job.members.is_empty()
+                !job.finished
+                    || !job.members.is_empty()
+                    || job.cgroup.as_ref().is_some_and(JobCgroup::retry_removal)
             });
             let mut cadence = self.cadence.lock();
             cadence.last_read = now;
@@ -589,6 +706,7 @@ impl Reaper {
         let due = {
             let mut jobs = self.jobs.lock();
             if jobs.is_empty() {
+                self.retiring.lock().retain(JobCgroup::retry_removal);
                 return;
             }
             if lists {
@@ -611,7 +729,18 @@ impl Reaper {
 
     /// How long the loop sleeps before the next tick, or none while nothing is tracked.
     fn next_tick(&self) -> Option<Duration> {
-        (!self.jobs.lock().is_empty()).then_some(SCAN_INTERVAL)
+        if !self.jobs.lock().is_empty() {
+            Some(SCAN_INTERVAL)
+        } else {
+            (!self.retiring.lock().is_empty()).then_some(QUIET_INTERVAL)
+        }
+    }
+
+    fn retire(&self, group: JobCgroup) {
+        if group.retry_removal() {
+            self.retiring.lock().push(group);
+            self.wake.notify_one();
+        }
     }
 
     pub(super) fn recorded_apps(&self, selector: &Selector) -> Vec<(u32, String)> {
@@ -669,7 +798,7 @@ impl Reaper {
             .audit
             .get()
             .ok_or_else(|| Error::AuditUnavailable("The reaper audit log is unavailable".into()))?;
-        audit.reap_targets(caller, entries, METHOD).await
+        audit.reap_targets(caller, entries).await
     }
 
     async fn automatic(&self, key: u64) {
@@ -700,6 +829,63 @@ impl Reaper {
         };
         if let Err(error) = self.act(caller, targets).await {
             warn!("Automatic reap did not run: {error}");
+        }
+    }
+}
+
+pub(super) struct JobScope {
+    observe: JobObserver,
+    supply: Option<JobCgroupSupplier>,
+}
+
+impl JobScope {
+    pub(super) fn sync_scope<T>(self, launch: impl FnOnce() -> T) -> T {
+        JOB_OBSERVER.sync_scope(self.observe, || match self.supply {
+            Some(supply) => JOB_CGROUP.sync_scope(supply, launch),
+            None => launch(),
+        })
+    }
+
+    pub(super) async fn scope<T>(self, prepare: impl Future<Output = T>) -> T {
+        JOB_OBSERVER
+            .scope(self.observe, async {
+                match self.supply {
+                    Some(supply) => JOB_CGROUP.scope(supply, prepare).await,
+                    None => prepare.await,
+                }
+            })
+            .await
+    }
+}
+
+/// A spawn hands the cgroup to its observer synchronously. If the spawn or observation fails,
+/// the scope still owns the directory and will retire it on exit or before the next spawn.
+struct PendingCgroup {
+    reaper: Arc<Reaper>,
+    group: Mutex<Option<(u64, JobCgroup)>>,
+}
+
+impl PendingCgroup {
+    fn supply(&self) -> Option<OwnedFd> {
+        if let Some((_, previous)) = self.group.lock().take() {
+            self.reaper.retire(previous);
+        }
+        let key = self.reaper.next.fetch_add(1, Ordering::Relaxed);
+        let group = self.reaper.cgroup.as_ref()?.create(key).ok()?;
+        let fd = group.spawn_fd().ok();
+        if fd.is_some() {
+            *self.group.lock() = Some((key, group));
+        } else {
+            self.reaper.retire(group);
+        }
+        fd
+    }
+}
+
+impl Drop for PendingCgroup {
+    fn drop(&mut self) {
+        if let Some((_, group)) = self.group.get_mut().take() {
+            self.reaper.retire(group);
         }
     }
 }
@@ -799,6 +985,7 @@ mod tests {
             group: stat.group,
             session: stat.session,
             members: BTreeMap::new(),
+            cgroup: None,
             finished: false,
             scanned,
             newest,

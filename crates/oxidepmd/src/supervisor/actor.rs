@@ -30,7 +30,6 @@ use oxidepm_core::validate::{MAX_APP_TIMER_MS, MAX_APP_TIMER_SECS};
 use oxidepm_core::{AppSpec, AppStatus, Desired, Error, HealthAction, Paths, Result, RunState};
 use oxidepm_health::ScriptContext;
 use oxidepm_logs::{LogCapture, LogControl, RotationConfig};
-use oxidepm_runtime::spawn::JOB_OBSERVER;
 use oxidepm_runtime::{
     build_env, group_exists, kill_group, script_env, spawn_group, terminate_group, BuiltinRuntimes,
     GroupChild, LaunchPlan, Origin, Runner, RuntimeSource, Terminated,
@@ -1572,14 +1571,16 @@ impl ProcessActor {
             if admission(hold.as_deref(), self.launch_kind.cause(), Utc::now()).is_some() {
                 return Ok(LaunchCommit::Deferred);
             }
-            let observe = Arc::new(self.ctx.reaper.observer(self.id, &self.spec));
-            JOB_OBSERVER.sync_scope(observe, || {
-                if launch.adapter {
-                    spawn_runtime(plan, launch.invocation.as_deref(), &self.spec)
-                } else {
-                    spawn_group(plan, &build_env(&self.spec, &plan.extra_env))
-                }
-            })?
+            self.ctx
+                .reaper
+                .observer(self.id, &self.spec)
+                .sync_scope(|| {
+                    if launch.adapter {
+                        spawn_runtime(plan, launch.invocation.as_deref(), &self.spec)
+                    } else {
+                        spawn_group(plan, &build_env(&self.spec, &plan.extra_env))
+                    }
+                })?
         };
         let pid = child.pid();
         let pgid = child.pgid();
@@ -2259,8 +2260,11 @@ async fn run_pipeline(
     admission.report_wait(None);
 
     info!("Preparing {} ({})...", spec.name, spec.mode);
-    let observe = Arc::new(ctx.reaper.observer(id, &spec));
-    let result = JOB_OBSERVER.scope(observe, runner.prepare(&spec)).await;
+    let result = ctx
+        .reaper
+        .observer(id, &spec)
+        .scope(runner.prepare(&spec))
+        .await;
     // A preparation that already began can finish. Free its slot before waiting.
     if admission.current().is_some() {
         slot = None;

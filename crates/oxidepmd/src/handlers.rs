@@ -31,7 +31,7 @@ use crate::adapters::invoke::{InvokeRun, ResolvedVerb};
 use crate::adapters::session::SessionRun;
 use crate::audit::{self, ActorView, Audit, Lanes, Phase, Record, Target};
 use crate::policy::{self, log_field, Authorized, ReqCtx, RestartLimiter};
-use crate::supervisor::{ReapCaller, Supervisor, REAP_METHOD};
+use crate::supervisor::{reap_method, ReapCaller, Supervisor};
 
 /// Test hook: holds the next request between its authorization and its execution.
 #[cfg(feature = "test-hooks")]
@@ -263,7 +263,7 @@ impl RequestHandler {
                 return tokio::spawn(async move {
                     let result = supervisor.reap(&auth.reap_ids, caller).await.map(|jobs| {
                         Response::Reaped {
-                            method: REAP_METHOD.into(),
+                            method: reap_method(&jobs).into(),
                             list,
                             jobs,
                         }
@@ -842,8 +842,9 @@ impl RequestHandler {
                     .list_reap(&auth.reap_ids)
                     .into_iter()
                     .map(|job| {
+                        let method = reap_method(std::slice::from_ref(&job));
                         oxidepm_ipc::protocol::PlannedItem::new(Some(job.id), job.name, "reap")
-                            .detail(format!("{REAP_METHOD}, PIDs {:?}", job.pids))
+                            .detail(format!("{method}, PIDs {:?}", job.pids))
                     })
                     .collect(),
                 Vec::new(),
