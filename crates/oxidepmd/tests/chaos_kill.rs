@@ -7,7 +7,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{symlink, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -621,7 +621,6 @@ fn kill_during_save_never_leaves_a_torn_file() {
 }
 
 #[test]
-#[ignore = "interrupted saves leave temporary files behind"]
 fn save_temp_files_do_not_accumulate() {
     let (save_case, mut daemon) = SaveCase::new();
     let home = &save_case.case.home;
@@ -664,4 +663,49 @@ fn save_temp_files_do_not_accumulate() {
         "save temp files remained after daemon restart and a successful save: {remaining:?}; \
          captured after SIGKILL (seed, file, bytes): {interrupted:?}"
     );
+}
+
+#[test]
+fn startup_cleans_only_daemon_write_temps() {
+    let case = Case::new();
+    fs::create_dir(&case.home).unwrap();
+    let abandoned = [
+        ".saved.json.123.0.tmp",
+        ".pids.json.123.1.tmp",
+        ".adapter-pids.json.123.2.tmp",
+    ];
+    let other_files = [
+        ".saved.json.0.0.tmp",
+        ".saved.json.0123.0.tmp",
+        ".saved.json.123.01.tmp",
+        ".saved.json.123.18446744073709551616.tmp",
+        ".saved.json.123.0.1.tmp",
+        ".saved.json.123.tmp",
+        ".saved.json.123.0.tmp.bak",
+        ".other.json.123.0.tmp",
+    ];
+    for name in abandoned.iter().chain(&other_files) {
+        fs::write(case.home.join(name), b"contents").unwrap();
+    }
+    let directory = case.home.join(".saved.json.123.3.tmp");
+    fs::create_dir(&directory).unwrap();
+    let fifo = case.home.join(".saved.json.123.4.tmp");
+    mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+    let target = case.dir().join("outside");
+    fs::write(&target, b"contents").unwrap();
+    let link = case.home.join(".saved.json.123.5.tmp");
+    symlink(&target, &link).unwrap();
+
+    let mut daemon = restart_on(&case.home);
+    for name in abandoned {
+        assert!(!case.home.join(name).exists(), "found {name} after startup");
+    }
+    for name in other_files {
+        assert_eq!(fs::read(case.home.join(name)).unwrap(), b"contents");
+    }
+    assert!(directory.is_dir());
+    assert!(fifo.exists());
+    assert_eq!(fs::read_link(link).unwrap(), target);
+    assert_eq!(fs::read(target).unwrap(), b"contents");
+    shutdown(&mut daemon);
 }

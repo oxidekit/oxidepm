@@ -427,6 +427,12 @@ impl Daemon {
 
         home.verify_path()?;
         let config = DaemonConfig::load(&paths.daemon_config())?;
+        if let Err(error) = home.clean_daemon_write_temps() {
+            warn!(
+                "Could not clean temporary files in {}: {error}",
+                paths.home().display()
+            );
+        }
 
         // Children do not survive the daemon: whatever a daemon that was SIGKILLed left running
         // is killed before anything is started (3.9). The lock is ours, so nobody else owns

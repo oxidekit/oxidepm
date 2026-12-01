@@ -311,6 +311,15 @@ impl HomeDir {
         descriptor_path(&self.file)
     }
 
+    /// Remove abandoned daemon write temps. The caller must hold the daemon lock.
+    pub fn clean_daemon_write_temps(&self) -> io::Result<()> {
+        crate::fsutil::remove_atomic_temps(
+            &self.descriptor_path(),
+            self.uid,
+            &[SAVED_FILE, PIDS_FILE, ADAPTER_PIDS_FILE],
+        )
+    }
+
     /// Check that the configured pathname still names this directory before using a path-based API.
     pub fn verify_path(&self) -> Result<()> {
         let current = open_dir(&self.path)?.metadata()?;

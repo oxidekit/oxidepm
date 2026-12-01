@@ -1,10 +1,55 @@
 //! File helpers shared by the daemon and the adapters.
 
-use std::io::Write;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Remove abandoned temporaries while holding the lock that excludes all writers of `names`.
+pub(crate) fn remove_atomic_temps(dir: &Path, uid: u32, names: &[&str]) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_name().to_str().is_some_and(|name| {
+            atomic_temp_target(name).is_some_and(|target| names.contains(&target))
+        }) {
+            continue;
+        }
+
+        // DirEntry::metadata does not follow symlinks, and remove_file only unlinks the entry.
+        let result = match entry.metadata() {
+            Ok(meta) if meta.is_file() && meta.uid() == uid => fs::remove_file(entry.path()),
+            Ok(_) => continue,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            if error.kind() != io::ErrorKind::NotFound {
+                tracing::warn!(
+                    "Could not remove temporary file {:?}: {error}",
+                    entry.file_name()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn atomic_temp_target(name: &str) -> Option<&str> {
+    let (stem, suffix) = name
+        .strip_prefix('.')?
+        .strip_suffix(".tmp")?
+        .rsplit_once('.')?;
+    let (target, pid) = stem.rsplit_once('.')?;
+    let decimal =
+        |s: &str| (s == "0" || !s.starts_with('0')) && s.bytes().all(|b| b.is_ascii_digit());
+    (decimal(pid)
+        && pid.parse::<i32>().is_ok_and(|pid| pid > 0)
+        && decimal(suffix)
+        && suffix.parse::<u64>().is_ok())
+    .then_some(target)
+}
 
 /// Replace `path` with `bytes` so that a crash leaves either the old file or the new one, and
 /// never a file anybody else could read half way: the parent directory of `path` is created if it
