@@ -258,6 +258,18 @@ fn zero_length_database_restores_the_saved_apps() {
     shutdown(&mut daemon);
 }
 
+#[test]
+#[ignore = "an empty database currently starts with an empty registry when the saved list is empty"]
+fn zero_length_database_does_not_silently_drop_a_stopped_registry() {
+    let case = clean_shutdown_fixture(false, true);
+    OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(case.home.join(DB))
+        .unwrap();
+    assert_refuses_boot(&case.home, "empty");
+}
+
 struct LockHolder(Child);
 
 impl Drop for LockHolder {
