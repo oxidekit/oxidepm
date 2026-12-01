@@ -13,6 +13,7 @@ use oxidepm_core::{Error, Result};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::ops::{Deref, DerefMut};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
@@ -66,9 +67,13 @@ pub trait JobWatch: Send + Sync {
 
 type JobObserver = Arc<dyn Fn(u32) -> Option<Box<dyn JobWatch>> + Send + Sync>;
 
+/// Supplies a writable cgroup.procs descriptor for each job spawned in this scope.
+pub type JobCgroupSupplier = Arc<dyn Fn() -> Option<OwnedFd> + Send + Sync>;
+
 tokio::task_local! {
     /// Supplies job ownership to app and build spawns made in this scope.
     pub static JOB_OBSERVER: JobObserver;
+    pub static JOB_CGROUP: JobCgroupSupplier;
 }
 
 /// The environment an app process gets: the daemon's own, or a clean one, plus `vars`.
@@ -408,6 +413,17 @@ impl GroupChild {
 
     /// Spawn a session leader and record the job before anyone can wait for it.
     pub fn spawn_job(cmd: &mut Command) -> io::Result<Self> {
+        if let Some(procs) = JOB_CGROUP.try_with(|supply| supply()).ok().flatten() {
+            // SAFETY: this pre_exec must stay async-signal-safe. The owned descriptor is
+            // already open and libc::write is the only syscall. A failed join leaves the job
+            // in its inherited cgroup and ordinary session tracking still applies.
+            unsafe {
+                cmd.pre_exec(move || {
+                    let _ = libc::write(procs.as_raw_fd(), b"0".as_ptr().cast(), 1);
+                    Ok(())
+                });
+            }
+        }
         let mut child = Self::spawn(cmd)?;
         child.watch = JOB_OBSERVER
             .try_with(|observe| observe(child.pid()))
@@ -834,6 +850,39 @@ mod tests {
             exit.success(),
             "the managed process inherited descriptor {fd}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_job_writes_to_its_cgroup_before_exec() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("procs");
+        let procs = std::fs::File::create(&path).unwrap();
+        let mut command = job_command("sh");
+        command
+            .args(["-c", "test \"$(cat \"$1\")\" = 0", "sh"])
+            .arg(path);
+        let mut child = JOB_CGROUP
+            .sync_scope(
+                Arc::new(move || Some(procs.try_clone().unwrap().into())),
+                || GroupChild::spawn_job(&mut command),
+            )
+            .unwrap();
+        assert!(child.wait().await.unwrap().success());
+    }
+
+    #[tokio::test]
+    async fn a_failed_cgroup_write_does_not_prevent_spawn() {
+        let procs = tempfile::tempfile().unwrap();
+        let procs = std::fs::File::open(format!("/proc/self/fd/{}", procs.as_raw_fd())).unwrap();
+        let mut command = job_command("sh");
+        command.args(["-c", "exit 0"]);
+        let mut child = JOB_CGROUP
+            .sync_scope(
+                Arc::new(move || Some(procs.try_clone().unwrap().into())),
+                || GroupChild::spawn_job(&mut command),
+            )
+            .unwrap();
+        assert!(child.wait().await.unwrap().success());
     }
 
     #[tokio::test]
