@@ -280,6 +280,18 @@ async fn end_job_and_list(h: &Harness, id: u32, release: &std::path::Path, pid: 
     assert!(jobs[0].remaining.is_empty());
 }
 
+/// True once `pid` has exited. Some shells (dash) reap a finished background child only later,
+/// so an exited process can stay visible as a zombie for a while; a zombie parents nothing.
+fn has_exited(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .is_some_and(|state| state == "Z"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_started_just_after_a_quiet_period_is_still_tracked() {
     let h = Harness::new().await;
@@ -338,7 +350,7 @@ async fn a_child_started_just_after_a_quiet_period_is_still_tracked() {
         .unwrap();
     std::fs::write(&detach_hold, b"\n").unwrap();
     h.eventually("the launcher has left", Duration::from_secs(5), || {
-        !std::path::Path::new(&format!("/proc/{parent}")).exists()
+        has_exited(parent)
     })
     .await;
     end_job_and_list(&h, id, &release, pid).await;
@@ -393,7 +405,7 @@ async fn a_child_that_forks_calls_setsid_and_loses_its_parent_inside_the_slow_wi
         .parse()
         .unwrap();
     h.eventually("the member has left", Duration::from_secs(5), || {
-        !std::path::Path::new(&format!("/proc/{member_pid}")).exists()
+        has_exited(member_pid)
     })
     .await;
     end_job_and_list(&h, id, &release, pid).await;
