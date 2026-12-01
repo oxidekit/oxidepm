@@ -437,3 +437,68 @@ fn kill_during_restart_sweeps_the_replacement_and_restores_one_instance() {
         shutdown(&mut recovered);
     }
 }
+
+#[test]
+fn stopped_app_stays_stopped_after_a_kill_even_when_listed_in_the_saved_file() {
+    for seed in SEEDS {
+        let trigger = Trigger::new(seed);
+        let case = Case::new();
+        let marker = Marker::new();
+        let spec = case.shell("app", format!("exec sleep {}", marker.duration()));
+        let mut daemon = restart_on(&case.home);
+        start(&daemon, spec);
+        let old_pid = expect_running(&daemon, "app");
+        let old_ticks = start_ticks(old_pid);
+        let saved = daemon.rpc(json!({"type": "save"}));
+        assert_eq!(saved["type"], "saved", "{saved}");
+        let stopped = daemon.rpc(lifecycle("stop", "app"));
+        assert_eq!(stopped["type"], "stopped", "{stopped}");
+        trigger.at(&mut daemon, "the app to be stopped and reaped", |daemon| {
+            expect_stopped(daemon, "app");
+            (start_ticks(old_pid) != old_ticks).then_some(())
+        });
+
+        let mut recovered = restart_on(&case.home);
+        expect_stopped(&recovered, "app");
+        marker.assert_pids(&[]);
+        assert_pid_records(&recovered, &[]);
+        shutdown(&mut recovered);
+    }
+}
+
+#[test]
+fn pids_json_has_no_dead_entries_after_recovery() {
+    for seed in SEEDS {
+        let trigger = Trigger::new(seed);
+        let case = Case::new();
+        let gate = case.dir().join("exit-gate");
+        mkfifo(&gate, Mode::S_IRUSR | Mode::S_IWUSR).expect("create exit gate");
+        let marker = Marker::new();
+        let spec = case.shell(
+            "app",
+            format!(
+                "if [ -f launched ]; then exec sleep {}; fi; \
+                 : > launched; read -r go < exit-gate",
+                marker.duration()
+            ),
+        );
+        let mut daemon = restart_on(&case.home);
+        start(&daemon, spec);
+        let old_pid = trigger.at(&mut daemon, "the first launch to be recorded", |daemon| {
+            if case.dir().join("launched").exists() {
+                pid_in(daemon, "app", AppStatus::Running)
+            } else {
+                None
+            }
+        });
+        let old_ticks = start_ticks(old_pid);
+        assert_pid_records(&daemon, &[("app", old_pid)]);
+        release_reader(&gate);
+        assert_reaped(old_pid, old_ticks);
+        assert!(pids(&case.home).iter().any(|record| record.pid == old_pid));
+
+        let mut recovered = restart_on(&case.home);
+        assert_swept_and_restored(&recovered, &marker, &[("app", old_pid, old_ticks)]);
+        shutdown(&mut recovered);
+    }
+}
