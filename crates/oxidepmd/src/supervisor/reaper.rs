@@ -509,7 +509,6 @@ async fn wait_for_exit(grace: Duration, live: impl Fn() -> bool) {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Reaper {
     jobs: Mutex<BTreeMap<u64, Job>>,
     cgroup: Option<CgroupHandle>,
@@ -568,7 +567,7 @@ impl Reaper {
             CgroupMode::Off => None,
             CgroupMode::Auto => match cgroup::probe() {
                 Ok(handle) => {
-                    handle.sweep_leftovers();
+                    handle.sweep_empty_jobs();
                     Some(handle)
                 }
                 Err(error) => {
@@ -578,9 +577,15 @@ impl Reaper {
             },
         };
         let reaper = Arc::new(Self {
+            jobs: Mutex::default(),
             cgroup,
+            retiring: Mutex::default(),
             next: AtomicU64::new(u64::from(std::process::id()) << 32),
-            ..Self::default()
+            actions: tokio::sync::Mutex::default(),
+            audit: OnceLock::new(),
+            cadence: Mutex::default(),
+            wake: Arc::new(Notify::new()),
+            index_reads: AtomicU64::new(0),
         });
         tokio::spawn(scan_jobs(Arc::downgrade(&reaper), Arc::clone(&reaper.wake)));
         reaper
@@ -829,6 +834,22 @@ impl Reaper {
         };
         if let Err(error) = self.act(caller, targets).await {
             warn!("Automatic reap did not run: {error}");
+        }
+    }
+}
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        for group in self
+            .jobs
+            .get_mut()
+            .values()
+            .filter_map(|job| job.cgroup.as_ref())
+        {
+            let _ = group.remove();
+        }
+        for group in self.retiring.get_mut() {
+            let _ = group.remove();
         }
     }
 }

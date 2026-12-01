@@ -7,7 +7,12 @@ use oxidepm_ipc::{Envelope, Request, Response};
 use oxidepmd::handlers::RequestHandler;
 use oxidepmd::policy::{PeerCred, ReqCtx};
 use serde_json::{json, Value};
+use std::fs;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn context(via: Via, request: &Request) -> ReqCtx {
@@ -81,6 +86,109 @@ fn read_pid(path: PathBuf) -> u32 {
         .unwrap()
 }
 
+fn membership(pid: u32) -> io::Result<String> {
+    fs::read_to_string(format!("/proc/{pid}/cgroup"))
+}
+
+fn cgroup_path(pid: u32) -> Option<PathBuf> {
+    let text = membership(pid).ok()?;
+    let path = text.lines().find_map(|line| line.strip_prefix("0::/"))?;
+    let path = Path::new(path);
+    path.components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+        .then(|| Path::new("/sys/fs/cgroup").join(path))
+}
+
+fn assert_job_keeps_inherited_cgroup(mode: &str, env: &[(&str, &str)]) {
+    let root = tempfile::tempdir().unwrap();
+    let daemon = daemon_with_cgroup(root.path(), mode, env);
+    daemon_start(&daemon, root.path(), "echo $$ > leader.pid; exec sleep 300");
+    let leader = read_pid(root.path().join("leader.pid"));
+    assert_eq!(
+        membership(leader).unwrap(),
+        membership(daemon.pid()).unwrap()
+    );
+}
+
+#[test]
+fn with_cgroup_mode_off_nothing_is_created_under_cgroup() {
+    let jobs_dir = cgroup_path(std::process::id()).map(|base| base.join("oxidepm-jobs"));
+    let existed = jobs_dir.as_ref().is_some_and(|path| path.exists());
+    assert_job_keeps_inherited_cgroup("off", &[]);
+    assert_eq!(jobs_dir.as_ref().is_some_and(|path| path.exists()), existed);
+}
+
+const PRIVATE_CGROUP: &str = "OXIDEPM_TEST_REAPER_PRIVATE_CGROUP";
+
+fn in_cgroup(command: &mut Command, dir: &Path) -> io::Result<Child> {
+    let procs = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("cgroup.procs"))?;
+    // SAFETY: only a write to the open fd and retrieval of errno can run before exec.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::write(procs.as_raw_fd(), b"0".as_ptr().cast(), 1) == 1 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+    }
+    command.spawn()
+}
+
+fn check_fallback(error: impl std::fmt::Display) {
+    eprintln!("SKIPPED (no delegated cgroup): {error}");
+    assert_job_keeps_inherited_cgroup("auto", &[("OXIDEPM_TEST_REAPER_CGROUP_UNAVAILABLE", "1")]);
+}
+
+fn delegated_case(name: &str, check: impl FnOnce(&Path)) {
+    if std::env::var_os(PRIVATE_CGROUP).is_some() {
+        match oxidepmd::supervisor::probe_reaper_cgroup() {
+            Ok(jobs_dir) => check(&jobs_dir),
+            Err(error) => check_fallback(error),
+        }
+        return;
+    }
+
+    // Run this case in a private base so its startup sweep only sees its own job directories.
+    let Some(base) = cgroup_path(std::process::id()) else {
+        check_fallback("no cgroup v2 membership");
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let scope = base.join(format!(
+        "oxidepm-test-{}-{}",
+        std::process::id(),
+        root.path().file_name().unwrap().to_str().unwrap()
+    ));
+    if let Err(error) = fs::create_dir(&scope) {
+        check_fallback(error);
+        return;
+    }
+    let child = in_cgroup(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(PRIVATE_CGROUP, "1")
+            .stdout(Stdio::null()),
+        &scope,
+    );
+    match child {
+        Ok(mut child) => {
+            let status = child.wait().unwrap();
+            // The child can exit a moment after its daemon and sleepers have been reaped.
+            let _ = fs::remove_dir(scope.join("oxidepm-jobs"));
+            let removed = fs::remove_dir(scope);
+            assert!(status.success(), "{status}");
+            removed.unwrap();
+        }
+        Err(error) => {
+            fs::remove_dir(scope).unwrap();
+            check_fallback(error);
+        }
+    }
+}
+
 #[test]
 fn cgroup_mode_auto_without_delegation_falls_back_and_says_so() {
     let root = tempfile::tempdir().unwrap();
@@ -127,6 +235,186 @@ fn cgroup_mode_auto_without_delegation_falls_back_and_says_so() {
             .matches("Reaper cgroup discovery unavailable")
             .count(),
         1
+    );
+}
+
+const CGROUP_ORPHAN: &str =
+    "a_descendant_that_changed_session_and_lost_its_parent_is_listed_and_ended_with_cgroups";
+
+#[test]
+fn a_descendant_that_changed_session_and_lost_its_parent_is_listed_and_ended_with_cgroups() {
+    delegated_case(CGROUP_ORPHAN, |jobs_dir| {
+        use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
+        use nix::unistd::Pid;
+
+        let root = tempfile::tempdir().unwrap();
+        let daemon = daemon_with_cgroup(root.path(), "auto", &[]);
+        let marker = format!("300.{}", std::process::id());
+        let mut unrelated = Command::new("sleep")
+            .arg(&marker)
+            .current_dir(root.path())
+            .spawn()
+            .unwrap();
+        let script = format!(
+            "echo $$ > leader.pid\n\
+             while [ ! -e go ]; do sleep 0.02; done\n\
+             setsid sh -c 'echo $$ > launcher.pid; sleep {marker} & echo $! > escaped.pid' \
+             </dev/null >/dev/null 2>&1 & wait $!\n\
+             exit 1"
+        );
+        daemon_start(&daemon, root.path(), &script);
+        let leader = read_pid(root.path().join("leader.pid"));
+        let group = cgroup_path(leader).unwrap();
+        assert_eq!(group.parent(), Some(jobs_dir));
+
+        // Keep the daemon from observing a parent link until the new session is orphaned.
+        daemon.signal(common::daemon::Signal::SIGSTOP);
+        wait_for("the daemon to stop", || {
+            match waitpid(
+                Pid::from_raw(daemon.pid() as i32),
+                Some(WaitPidFlag::WUNTRACED | WaitPidFlag::WNOHANG),
+            )
+            .unwrap()
+            {
+                WaitStatus::StillAlive => false,
+                WaitStatus::Stopped(_, common::daemon::Signal::SIGSTOP) => true,
+                status => panic!("unexpected daemon status: {status:?}"),
+            }
+        });
+        fs::write(root.path().join("go"), b"").unwrap();
+        let escaped = read_pid(root.path().join("escaped.pid"));
+        let launcher = read_pid(root.path().join("launcher.pid"));
+        wait_for("the launcher and leader to exit", || {
+            has_exited(launcher) && has_exited(leader)
+        });
+        assert_eq!(cgroup_path(escaped).unwrap(), group);
+        let stat = fs::read_to_string(format!("/proc/{escaped}/stat")).unwrap();
+        let fields: Vec<_> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect();
+        assert_ne!(fields[1].parse::<u32>().unwrap(), launcher);
+        assert_ne!(fields[3].parse::<u32>().unwrap(), leader);
+        daemon.signal(common::daemon::Signal::SIGCONT);
+
+        wait_for("the orphan to be listed through its cgroup", || {
+            let listed = daemon_reap(&daemon, true);
+            listed["method"] == "pgid/session scan + cgroup"
+                && listed["jobs"][0]["pids"] == json!([escaped])
+                && listed["jobs"][0]["processes"] == json!([{ "pid": escaped, "via": "cgroup" }])
+        });
+        let ended = daemon_reap(&daemon, false);
+        assert_eq!(ended["jobs"][0]["pids"], json!([escaped]));
+        assert_eq!(ended["jobs"][0]["remaining"], json!([]));
+        assert!(unrelated.try_wait().unwrap().is_none());
+        unrelated.kill().unwrap();
+        unrelated.wait().unwrap();
+        let audit = fs::read_to_string(daemon.home().join("audit/audit.jsonl")).unwrap();
+        assert!(audit
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|line| {
+                line["op"] == "reap"
+                    && line["reap"]["list"] == false
+                    && line["reap"]["pids"] == json!([escaped])
+                    && line["reap"]["via"] == json!(["cgroup"])
+            }));
+        wait_for("the app cgroup to be removed", || !group.exists());
+    });
+}
+
+#[test]
+fn the_job_cgroup_is_removed_after_the_job_and_its_survivors_end() {
+    delegated_case(
+        "the_job_cgroup_is_removed_after_the_job_and_its_survivors_end",
+        |jobs_dir| {
+            let root = tempfile::tempdir().unwrap();
+            let stale = jobs_dir.join("j0");
+            let occupied = jobs_dir.join("j1");
+            fs::create_dir(&stale).unwrap();
+            fs::create_dir(&occupied).unwrap();
+            let mut outside = in_cgroup(
+                Command::new("sleep").arg("300").current_dir(root.path()),
+                &occupied,
+            )
+            .unwrap();
+            let daemon = daemon_with_cgroup(root.path(), "auto", &[]);
+            assert!(!stale.exists());
+            assert!(occupied.exists());
+            let script = "echo $$ > leader.pid; setsid sh -c 'echo $$ > child.pid; exec sleep 300' </dev/null >/dev/null 2>&1 & \
+            while [ ! -e finish ]; do sleep 0.02; done; exit 1";
+            daemon_start(&daemon, root.path(), script);
+            let leader = read_pid(root.path().join("leader.pid"));
+            let child = read_pid(root.path().join("child.pid"));
+            let group = cgroup_path(child).unwrap();
+            assert_eq!(cgroup_path(leader).unwrap(), group);
+            assert_eq!(group.parent(), Some(jobs_dir));
+            fs::write(root.path().join("finish"), b"").unwrap();
+            wait_for("the survivor to be listed", || {
+                daemon_reap(&daemon, true)["jobs"][0]["pids"] == json!([child])
+            });
+            assert!(group.exists());
+            assert_eq!(
+                daemon_reap(&daemon, false)["jobs"][0]["remaining"],
+                json!([])
+            );
+            wait_for("the empty job cgroup to be removed", || !group.exists());
+            assert!(outside.try_wait().unwrap().is_none());
+            outside.kill().unwrap();
+            outside.wait().unwrap();
+            fs::remove_dir(occupied).unwrap();
+        },
+    );
+}
+
+fn kernel_files(cgroup: &Path) -> Vec<std::ffi::OsString> {
+    let mut files = fs::read_dir(cgroup)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            assert!(entry.file_type().unwrap().is_file());
+            entry.file_name()
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    files
+}
+
+#[test]
+fn cgroup_files_other_than_procs_are_never_written() {
+    delegated_case(
+        "cgroup_files_other_than_procs_are_never_written",
+        |jobs_dir| {
+            let root = tempfile::tempdir().unwrap();
+            let template = jobs_dir.join("template");
+            fs::create_dir(&template).unwrap();
+            let daemon = daemon_with_cgroup(root.path(), "auto", &[]);
+            daemon_start(&daemon, root.path(), "echo $$ > leader.pid; exec sleep 300");
+            let group = cgroup_path(read_pid(root.path().join("leader.pid"))).unwrap();
+            assert_eq!(group.parent(), Some(jobs_dir));
+            assert_eq!(kernel_files(&group), kernel_files(&template));
+            for file in [
+                "cgroup.freeze",
+                "cgroup.subtree_control",
+                "cgroup.max.depth",
+                "cgroup.max.descendants",
+                "memory.max",
+                "cpu.max",
+            ] {
+                if let Ok(expected) = fs::read(template.join(file)) {
+                    assert_eq!(fs::read(group.join(file)).unwrap(), expected, "{file}");
+                }
+            }
+            fs::remove_dir(template).unwrap();
+            let request = serde_json::to_value(Request::Stop {
+                selector: Selector::All,
+            })
+            .unwrap();
+            assert_eq!(daemon.rpc(request)["type"], "stopped");
+            wait_for("the empty job cgroup to be removed", || !group.exists());
+        },
     );
 }
 

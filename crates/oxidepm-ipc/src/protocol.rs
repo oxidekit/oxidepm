@@ -795,6 +795,16 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn reap_job_accepts_an_older_response_without_discovery_sources() {
+        let job: ReapJob = serde_json::from_value(serde_json::json!({
+            "id": 1, "name": "worker", "pgid": 12, "session": 12, "pids": [13], "remaining": []
+        }))
+        .unwrap();
+        assert_eq!(job.pids, [13]);
+        assert!(job.processes.is_empty());
+    }
+
+    #[test]
     fn test_request_serialize() {
         let req = Request::Start {
             spec: AppSpec::new(

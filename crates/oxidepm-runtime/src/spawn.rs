@@ -875,7 +875,7 @@ mod tests {
         let mut command = job_command("sh");
         command
             .args(["-c", "test \"$(cat \"$1\")\" = 0", "sh"])
-            .arg(path);
+            .arg(&path);
         let mut child = JOB_CGROUP
             .sync_scope(
                 Arc::new(move || Some(procs.try_clone().unwrap().into())),
@@ -883,6 +883,13 @@ mod tests {
             )
             .unwrap();
         assert!(child.wait().await.unwrap().success());
+        child.disarm();
+
+        std::fs::write(&path, b"").unwrap();
+        let mut child = GroupChild::spawn_job(&mut command).unwrap();
+        assert!(!child.wait().await.unwrap().success());
+        child.disarm();
+        assert!(std::fs::read(path).unwrap().is_empty());
     }
 
     #[tokio::test]

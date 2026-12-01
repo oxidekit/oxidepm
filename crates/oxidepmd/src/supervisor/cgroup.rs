@@ -82,7 +82,7 @@ impl CgroupHandle {
         JobCgroup::open(self.jobs_dir.join(format!("j{key}")))
     }
 
-    pub(super) fn sweep_leftovers(&self) {
+    pub(super) fn sweep_empty_jobs(&self) {
         if let Ok(entries) = fs::read_dir(&self.jobs_dir) {
             for entry in entries.flatten() {
                 if entry.file_name().to_str().is_some_and(|name| {
