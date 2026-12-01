@@ -6,6 +6,8 @@ mod chaos;
 mod common;
 #[path = "chaos_recovery/database.rs"]
 mod database;
+#[path = "chaos_recovery/reboot.rs"]
+mod reboot;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
