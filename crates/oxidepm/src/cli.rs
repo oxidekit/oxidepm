@@ -939,6 +939,14 @@ pub struct AuditArgs {
     /// Read the security file (denials, dangerous requests, what non-humans changed)
     #[arg(long)]
     pub security: bool,
+
+    /// Check the hash chain across the retained audit files
+    #[arg(long, conflicts_with_all = ["tail", "actor", "op", "since"])]
+    pub verify: bool,
+
+    /// Require the current audit head to match this hash or its prefix (12 to 32 hex digits)
+    #[arg(long, requires = "verify")]
+    pub expect_head: Option<String>,
 }
 
 #[derive(Args)]

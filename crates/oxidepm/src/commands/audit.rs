@@ -3,12 +3,16 @@
 //! The files are read directly, like `logs` does, so the command works with the daemon down.
 //! Every string that came from an actor goes through the terminal sanitizer before it is printed.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
+use oxidepm_core::audit_chain::{self, Break, Location};
 use oxidepm_core::constants::{AUDIT_LOG_FILE, AUDIT_SECURITY_FILE};
 use oxidepm_core::Paths;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use crate::cli::{parse_duration, AuditArgs};
@@ -73,17 +77,19 @@ pub fn parse_since(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
     }
 }
 
+fn series_names(file: &str) -> impl Iterator<Item = String> + '_ {
+    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
+    (1..MAX_FILES)
+        .rev()
+        .map(move |i| format!("{stem}.{i}.{ext}"))
+        .chain(std::iter::once(file.to_owned()))
+}
+
 /// Every parsable line of the series of `file` (`audit.jsonl`, `audit.1.jsonl`, ...), oldest
 /// first. A line that does not parse (a torn last line) is skipped.
 pub fn read_series(dir: &Path, file: &str) -> Vec<Value> {
-    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
-    let mut names: Vec<String> = (1..MAX_FILES)
-        .rev()
-        .map(|i| format!("{stem}.{i}.{ext}"))
-        .collect();
-    names.push(file.to_string());
     let mut out = Vec::new();
-    for name in names {
+    for name in series_names(file) {
         if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
             out.extend(
                 text.lines()
@@ -92,6 +98,181 @@ pub fn read_series(dir: &Path, file: &str) -> Vec<Value> {
         }
     }
     out
+}
+
+fn absent_if_missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+type RawLine = (String, usize, String);
+
+/// Read retained files oldest first, keeping their line numbers and exact UTF-8 text.
+fn read_series_raw(dir: &Path, file: &str) -> Result<Vec<RawLine>> {
+    let paths: Vec<_> = series_names(file).map(|name| dir.join(name)).collect();
+    for _ in 0..3 {
+        let mut opened = Vec::new();
+        for path in &paths {
+            let file = absent_if_missing(
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                    .open(path),
+            )
+            .with_context(|| {
+                format!("cannot open {}", sanitize_terminal(&path.to_string_lossy()))
+            })?;
+            opened.push(file);
+        }
+        // Keep these descriptors even if the daemon rotates after this check. Retry if a
+        // rotation moved a file between opens and left the descriptors in a mixed order.
+        let mut stable = true;
+        for (path, file) in paths.iter().zip(&opened) {
+            let current = absent_if_missing(path.symlink_metadata()).with_context(|| {
+                format!(
+                    "cannot check {}",
+                    sanitize_terminal(&path.to_string_lossy())
+                )
+            })?;
+            let original = file
+                .as_ref()
+                .map(File::metadata)
+                .transpose()
+                .with_context(|| {
+                    format!(
+                        "cannot check {}",
+                        sanitize_terminal(&path.to_string_lossy())
+                    )
+                })?;
+            if original.as_ref().is_some_and(|meta| !meta.is_file()) {
+                bail!(
+                    "{} is not a regular audit file",
+                    sanitize_terminal(&path.to_string_lossy())
+                );
+            }
+            let identity = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+            if original.map(identity) != current.map(identity) {
+                stable = false;
+                break;
+            }
+        }
+        if !stable {
+            continue;
+        }
+        let mut lines = Vec::new();
+        for ((name, path), file) in series_names(file).zip(&paths).zip(opened) {
+            let Some(file) = file else { continue };
+            for (index, bytes) in BufReader::new(file).split(b'\n').enumerate() {
+                let bytes = bytes.with_context(|| {
+                    format!("cannot read {}", sanitize_terminal(&path.to_string_lossy()))
+                })?;
+                // Invalid UTF-8 cannot be an audit record. Leave a bad line at its original
+                // position so an interrupted character at EOF can be reported as a torn write.
+                lines.push((
+                    name.clone(),
+                    index + 1,
+                    String::from_utf8(bytes).unwrap_or_default(),
+                ));
+            }
+        }
+        return Ok(lines);
+    }
+    bail!("audit files rotated during verification; try again")
+}
+
+fn verify_series(dir: &Path, file: &str, expected: Option<&str>) -> Result<bool> {
+    if expected.is_some_and(|head| {
+        !(12..=audit_chain::GENESIS.len()).contains(&head.len())
+            || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        bail!("--expect-head requires 12 to 32 hex digits");
+    }
+    let mut verdict = audit_chain::verify(&read_series_raw(dir, file)?);
+    if let Some(expected) = expected {
+        let prefix = expected.to_ascii_lowercase();
+        if verdict.broken.is_none()
+            && !verdict
+                .head
+                .as_ref()
+                .is_some_and(|head| head.starts_with(&prefix))
+        {
+            verdict.broken = Some(Break {
+                at: verdict.last_record.take().unwrap_or_else(|| Location {
+                    file: file.to_owned(),
+                    line: 0,
+                    seq: None,
+                }),
+                reason: "expected head does not match",
+            });
+        }
+    }
+
+    let first_ts = verdict.first_ts.as_deref().map(sanitize_terminal);
+    let last_ts = verdict.last_ts.as_deref().map(sanitize_terminal);
+    let head = verdict.head.as_deref().map(sanitize_terminal);
+    let ok = verdict.broken.is_none();
+    if is_json_mode() {
+        let broken = verdict.broken.as_ref().map(|broken| {
+            json!({
+                "file": sanitize_terminal(&broken.at.file),
+                "line": broken.at.line,
+                "seq": broken.at.seq,
+                "reason": sanitize_terminal(broken.reason),
+            })
+        });
+        println!(
+            "{}",
+            json!({
+                "file": sanitize_terminal(file),
+                "ok": ok,
+                "lines": verdict.lines,
+                "first_ts": first_ts,
+                "last_ts": last_ts,
+                "head": head,
+                "break": broken,
+            })
+        );
+    } else if let Some(broken) = &verdict.broken {
+        let file = sanitize_terminal(&broken.at.file);
+        let reason = sanitize_terminal(broken.reason);
+        if broken.at.line == 0 {
+            println!("audit chain BROKEN in {file}: {reason} (series is empty)");
+        } else {
+            println!(
+                "audit chain BROKEN at line {} of {file}: {reason}",
+                broken.at.line
+            );
+        }
+    } else if let Some(head) = head {
+        println!(
+            "audit chain ok: {} lines from {} to {}, head {}",
+            verdict.lines,
+            first_ts.as_deref().unwrap_or("unknown"),
+            last_ts.as_deref().unwrap_or("unknown"),
+            &head[..12],
+        );
+    } else {
+        println!("audit chain ok: 0 lines");
+    }
+    if verdict.window_starts_after_rotation {
+        let warning =
+            "window starts after rotation; earlier lines were rotated away and are not covered";
+        if is_json_mode() {
+            eprintln!("{warning}");
+        } else {
+            println!("{warning}");
+        }
+    }
+    for (file, line) in verdict.torn_last_lines {
+        eprintln!(
+            "{}:{line}: torn last line skipped",
+            sanitize_terminal(&file)
+        );
+    }
+    Ok(ok)
 }
 
 /// The lines to show: those that pass the filters, the result lines of the requests that do, and
@@ -252,7 +433,18 @@ pub fn format_line(line: &Value) -> String {
     }
 }
 
-pub fn execute(args: AuditArgs) -> Result<()> {
+/// Return false if verification found a break.
+pub fn execute(args: AuditArgs) -> Result<bool> {
+    let paths = Paths::from_env()?;
+    let file = if args.security {
+        AUDIT_SECURITY_FILE
+    } else {
+        AUDIT_LOG_FILE
+    };
+    if args.verify {
+        return verify_series(&paths.audit_dir(), file, args.expect_head.as_deref());
+    }
+
     let filter = Filter {
         actor: args.actor.filter(|a| !a.is_empty()),
         op: args.op.filter(|o| !o.is_empty()),
@@ -262,12 +454,6 @@ pub fn execute(args: AuditArgs) -> Result<()> {
             .map(|s| parse_since(s, Utc::now()))
             .transpose()?,
     };
-    let paths = Paths::from_env()?;
-    let file = if args.security {
-        AUDIT_SECURITY_FILE
-    } else {
-        AUDIT_LOG_FILE
-    };
     let lines = read_series(&paths.audit_dir(), file);
     let shown = select(lines, &filter, args.tail);
 
@@ -276,20 +462,20 @@ pub fn execute(args: AuditArgs) -> Result<()> {
         for line in &shown {
             println!("{}", serde_json::to_string(line)?);
         }
-        return Ok(());
+        return Ok(true);
     }
     if shown.is_empty() {
         print_info(&format!(
             "No audit records in {}",
             paths.audit_dir().join(file).display()
         ));
-        return Ok(());
+        return Ok(true);
     }
     let theme = style::out();
     for line in &shown {
         println!("{}", paint_line(&theme, line, &format_line(line)));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// A formatted record as a terminal shows it: the time and sequence number recede, and a denial,

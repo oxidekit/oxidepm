@@ -123,7 +123,11 @@ async fn main() -> Result<()> {
         },
         Commands::Show { selector, reveal } => show::execute(&selector, reveal).await,
         Commands::Logs(args) => logs::execute(args).await,
-        Commands::Audit(args) => audit::execute(args),
+        Commands::Audit(args) => audit::execute(args).map(|ok| {
+            if !ok {
+                std::process::exit(3);
+            }
+        }),
         Commands::Approvals { command } => approvals::execute(command).await,
         Commands::Ping => ping::execute().await,
         Commands::Save { force } => save::execute(force).await,
