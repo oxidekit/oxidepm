@@ -496,6 +496,53 @@ async fn second_restart_while_pending_resolves_all_replies() {
     assert_eq!(procs_with(&format!("sleep {m}")), 1, "one child");
 }
 
+#[tokio::test]
+async fn lifecycle_commands_on_a_deleted_app_return_not_found() {
+    let fx = fixture().await;
+    let (spec, _) = fx.sleeper("ut-deleted");
+    let id = fx.sup.start(spec).await.unwrap();
+
+    // A client can take a handle before another client deletes the app and send after it exits.
+    let handle = fx.handle("ut-deleted");
+    let mut snapshots = handle.subscribe();
+    assert!(fx.sup.delete(id).await.unwrap());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while snapshots.changed().await.is_ok() {}
+    })
+    .await
+    .expect("the app's task did not exit");
+
+    let delete = handle
+        .request(|reply| Command::Delete {
+            row_removed: false,
+            ctx: CmdCtx::user(),
+            reply,
+        })
+        .await
+        .unwrap_err();
+    let stop = handle
+        .request(|reply| Command::Stop {
+            ctx: CmdCtx::user(),
+            reply,
+        })
+        .await
+        .unwrap_err();
+    let restart = handle
+        .request(|reply| Command::Restart {
+            cause: RestartCause::User,
+            ctx: CmdCtx::user(),
+            reply,
+        })
+        .await
+        .unwrap_err();
+    for error in [delete, stop, restart] {
+        assert!(
+            matches!(&error, Error::AppNotFound(name) if name == "ut-deleted"),
+            "{error}"
+        );
+    }
+}
+
 /// A delete whose row cannot be removed changes nothing: the actor stays, the app runs on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_db_failure_keeps_actor_and_registry_entry() {

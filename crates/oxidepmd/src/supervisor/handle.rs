@@ -399,6 +399,7 @@ pub struct ProcessHandle {
     markers: Arc<Markers>,
     kill: CancellationToken,
     closed: Arc<AtomicBool>,
+    removed: Arc<AtomicBool>,
     abort: Option<AbortHandle>,
 }
 
@@ -434,6 +435,7 @@ impl ProcessHandle {
             markers,
             kill: kill.clone(),
             closed: Arc::clone(&closed),
+            removed: Arc::new(AtomicBool::new(false)),
             abort: None,
         };
         let parts = HandleParts {
@@ -508,8 +510,13 @@ impl ProcessHandle {
         self.closed.load(Ordering::SeqCst)
     }
 
+    pub(super) fn mark_removed(&self) {
+        self.removed.store(true, Ordering::Release);
+    }
+
     /// Send a command and wait for its answer. Refuses with `ShuttingDown` once the handle is
-    /// closed, `Busy` when the mailbox stays full, `Internal` when the actor died.
+    /// closed, `Busy` when the mailbox stays full, and `AppNotFound` when the actor has exited
+    /// after removal. An unexpected actor failure is reported as `Internal`.
     pub async fn request<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Result<T> {
         if self.is_closed() {
             return Err(Error::ShuttingDown);
@@ -523,7 +530,7 @@ impl ProcessHandle {
         self.send(make(reply)).await?;
         match answer.await {
             Ok(result) => result,
-            Err(_) => Err(Error::Internal("the app's task died".to_string())),
+            Err(_) => Err(self.actor_unavailable("the app's task died")),
         }
     }
 
@@ -535,8 +542,16 @@ impl ProcessHandle {
                 self.id
             ))),
             Err(mpsc::error::SendTimeoutError::Closed(_)) => {
-                Err(Error::Internal("the app's task is gone".to_string()))
+                Err(self.actor_unavailable("the app's task is gone"))
             }
+        }
+    }
+
+    fn actor_unavailable(&self, message: &str) -> Error {
+        if self.removed.load(Ordering::Acquire) {
+            Error::AppNotFound(self.snapshot().spec.name.clone())
+        } else {
+            Error::Internal(message.to_string())
         }
     }
 

@@ -116,7 +116,9 @@ impl Registry {
 
     pub fn remove(&self, id: AppId) {
         let mut inner = self.inner.write();
-        if inner.by_id.remove(&id).is_some() {
+        if let Some(handle) = inner.by_id.remove(&id) {
+            // A request may already hold a clone when the actor removes itself and exits.
+            handle.mark_removed();
             inner.by_name.retain(|_, v| *v != id);
         }
     }
