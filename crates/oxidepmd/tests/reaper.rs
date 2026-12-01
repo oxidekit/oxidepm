@@ -211,3 +211,190 @@ async fn reap_refuses_to_signal_when_the_audit_write_fails() {
     assert!(matches!(error, Error::AuditUnavailable(_)));
     assert!(Harness::procs_with_cmdline(&format!("sleep {marker}")).contains(&escaped));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_running_job_is_not_scanned_every_50_ms() {
+    let h = Harness::new().await;
+    let before = h.sup.reap_index_reads();
+    let started = std::time::Instant::now();
+    h.start(h.cmd_with(
+        "worker",
+        "exec sleep 300",
+        json!({"restart_policy": {"auto_restart": false}}),
+    ))
+    .await
+    .unwrap();
+    h.eventually(
+        "the first full read of the job",
+        Duration::from_millis(100),
+        || h.sup.reap_index_reads() > before,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(2).saturating_sub(started.elapsed())).await;
+    let reads = h.sup.reap_index_reads() - before;
+    assert!(reads <= 6, "{reads} full reads in two seconds");
+    h.stop("worker").await.unwrap();
+}
+
+fn fifo(h: &Harness, name: &str) -> std::path::PathBuf {
+    let path = h.file(name);
+    let status = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    path
+}
+
+/// Let the job sit idle until the reaper has settled into its slower cadence. The extra
+/// fraction of a second varies the moment of the next step against the scan schedule.
+async fn stay_quiet() {
+    let extra = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_millis()
+        % 500;
+    tokio::time::sleep(Duration::from_millis(3000 + u64::from(extra))).await;
+}
+
+async fn end_job_and_list(h: &Harness, id: u32, release: &std::path::Path, pid: u32) {
+    let handler = RequestHandler::new(h.sup.clone());
+    std::fs::write(release, b"\n").unwrap();
+    h.wait_status("worker", AppStatus::Errored).await;
+    let selected = Selector::ById(id);
+    let listed = request(&handler, Via::Main, reap(selected.clone(), true))
+        .await
+        .unwrap();
+    let Response::Reaped { jobs, .. } = listed else {
+        panic!("unexpected response: {listed:?}");
+    };
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].pids, [pid]);
+    let ended = request(&handler, Via::Main, reap(selected, false))
+        .await
+        .unwrap();
+    let Response::Reaped { jobs, .. } = ended else {
+        panic!("unexpected response: {ended:?}");
+    };
+    assert_eq!(jobs[0].pids, [pid]);
+    assert!(jobs[0].remaining.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_started_just_after_a_quiet_period_is_still_tracked() {
+    let h = Harness::new().await;
+    let marker = h.marker();
+    let go = fifo(&h, "go");
+    let release = fifo(&h, "hold");
+    let detach_hold = fifo(&h, "detach-hold");
+    let detach = h.script(
+        "detach",
+        &format!(
+            "sh -c 'trap \"\" TERM; echo $$ > escaped.pid; exec sleep \"$1\"' sh \"$1\" &\n\
+             read -r _ < '{}'",
+            detach_hold.display()
+        ),
+    );
+    let app = format!(
+        "read -r _ < '{}'\nsetsid '{}' {marker} </dev/null >/dev/null 2>&1 &\n\
+         read -r _ < '{}'\nexit 1",
+        go.display(),
+        detach.display(),
+        release.display()
+    );
+    let id = h
+        .start(h.cmd_with(
+            "worker",
+            &app,
+            json!({"restart_policy": {"auto_restart": false}, "kill_timeout_ms": 100}),
+        ))
+        .await
+        .unwrap();
+    stay_quiet().await;
+    std::fs::write(&go, b"\n").unwrap();
+    let ready = h.file("escaped.pid");
+    h.wait_file(&ready).await;
+    let pid: u32 = std::fs::read_to_string(ready)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    h.eventually(
+        "the detached sleeper has started",
+        Duration::from_secs(3),
+        || Harness::procs_with_cmdline(&format!("sleep {marker}")).contains(&pid),
+    )
+    .await;
+    // Let the launcher leave, so the sleeper has no parent in the job when the leader exits.
+    let parent: u32 = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .unwrap()
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    std::fs::write(&detach_hold, b"\n").unwrap();
+    h.eventually("the launcher has left", Duration::from_secs(5), || {
+        !std::path::Path::new(&format!("/proc/{parent}")).exists()
+    })
+    .await;
+    end_job_and_list(&h, id, &release, pid).await;
+    h.eventually("the sleeper has ended", Duration::from_secs(3), || {
+        !Harness::procs_with_cmdline(&format!("sleep {marker}")).contains(&pid)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_that_forks_calls_setsid_and_loses_its_parent_inside_the_slow_window_is_found() {
+    let h = Harness::new().await;
+    let marker = h.marker();
+    let go = fifo(&h, "go");
+    let release = fifo(&h, "hold");
+    // The member forks a child that starts its own session, then leaves a quarter of a second
+    // later: the child is an orphan in a new session before a half-second scan could see it.
+    let member = format!(
+        "echo $$ > member.pid\nread -r _ < '{}'\n\
+         setsid sh -c 'trap \"\" TERM; echo $$ > escaped.pid; exec sleep {marker}' \
+         </dev/null >/dev/null 2>&1 &\n\
+         sleep 0.25\nexit 0",
+        go.display()
+    );
+    let member = h.script("member", &member);
+    let app = format!(
+        "'{}' &\nwait $!\nread -r _ < '{}'\nexit 1",
+        member.display(),
+        release.display()
+    );
+    let id = h
+        .start(h.cmd_with(
+            "worker",
+            &app,
+            json!({"restart_policy": {"auto_restart": false}, "kill_timeout_ms": 100}),
+        ))
+        .await
+        .unwrap();
+    stay_quiet().await;
+    std::fs::write(&go, b"\n").unwrap();
+    let ready = h.file("escaped.pid");
+    h.wait_file(&ready).await;
+    let pid: u32 = std::fs::read_to_string(ready)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Wait until the member is gone, so the child really has lost its parent.
+    let member_pid: u32 = std::fs::read_to_string(h.file("member.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    h.eventually("the member has left", Duration::from_secs(5), || {
+        !std::path::Path::new(&format!("/proc/{member_pid}")).exists()
+    })
+    .await;
+    end_job_and_list(&h, id, &release, pid).await;
+}

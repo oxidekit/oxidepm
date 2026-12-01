@@ -409,6 +409,11 @@ impl Supervisor {
         self.ctx.reaper.scan();
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub fn reap_index_reads(&self) -> u64 {
+        self.ctx.reaper.index_reads()
+    }
+
     pub(crate) async fn reap(
         &self,
         ids: &[u32],

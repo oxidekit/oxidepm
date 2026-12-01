@@ -15,11 +15,18 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 use tracing::warn;
 
 pub(crate) const METHOD: &str = "pgid/session scan";
 const SCAN_INTERVAL: Duration = Duration::from_millis(50);
+// Full /proc reads: quick after a change, then every half second, then every two seconds
+// once a live job has produced no new member for a long time.
+const QUIET_INTERVAL: Duration = Duration::from_millis(500);
+const SLOW_INTERVAL: Duration = Duration::from_secs(2);
+const CHANGE_WINDOW: Duration = Duration::from_secs(2);
+const SLOW_AFTER: Duration = Duration::from_secs(30);
 const MAX_MEMBERS: usize = 128;
 const MAX_GRACE: Duration = Duration::from_secs(5);
 const KILL_WAIT: Duration = Duration::from_secs(1);
@@ -175,15 +182,29 @@ struct ProcIndex {
 
 impl ProcIndex {
     fn read() -> Option<Self> {
+        use std::io::Read;
         let mut index = Self::default();
+        let mut path = String::with_capacity(32);
+        let mut bytes = vec![0u8; 4096];
         for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Ok(pid) = name.parse::<u32>() else {
                 continue;
             };
-            let Ok(bytes) = std::fs::read(entry.path().join("stat")) else {
+            path.clear();
+            path.push_str("/proc/");
+            path.push_str(name);
+            path.push_str("/stat");
+            let Ok(mut file) = std::fs::File::open(&path) else {
                 continue;
             };
-            let Some(stat) = Stat::parse(&bytes) else {
+            // The kernel fills a stat file in one read; a line longer than the buffer is
+            // skipped like any other unparsable entry.
+            let Ok(len) = file.read(&mut bytes) else {
+                continue;
+            };
+            let Some(stat) = Stat::parse(&bytes[..len]) else {
                 continue;
             };
             index.sessions.entry(stat.session).or_default().push(pid);
@@ -191,6 +212,35 @@ impl ProcIndex {
         }
         Some(index)
     }
+}
+
+/// Direct children of a process, read from the kernel's per-thread child lists. The cost
+/// depends on the process's thread count, not on how many processes the machine runs.
+fn task_children(pid: u32) -> Vec<u32> {
+    let mut found = Vec::new();
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return found;
+    };
+    for task in tasks.flatten() {
+        let Ok(list) = std::fs::read_to_string(task.path().join("children")) else {
+            continue;
+        };
+        found.extend(
+            list.split_whitespace()
+                .filter_map(|child| child.parse::<u32>().ok()),
+        );
+    }
+    found
+}
+
+/// Whether this kernel exposes child lists. Without them the full read keeps its short
+/// interval, because it is then the only way to see a child before its parent exits.
+fn child_lists_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let me = std::process::id();
+        std::fs::read_to_string(format!("/proc/{me}/task/{me}/children")).is_ok()
+    })
 }
 
 #[derive(Clone)]
@@ -208,9 +258,41 @@ struct Job {
     session: i32,
     members: BTreeMap<u32, Arc<Process>>,
     finished: bool,
+    /// Set once a full read has covered this job.
+    scanned: bool,
+    /// When the job last gained a member (or was first tracked).
+    newest: Instant,
 }
 
 impl Job {
+    /// Run a full read for this job. Returns whether the member set changed.
+    fn observe_all(&mut self, index: &ProcIndex, now: Instant) -> bool {
+        let before: Vec<u32> = self.members.keys().copied().collect();
+        self.observe(index);
+        self.scanned = true;
+        if self
+            .members
+            .keys()
+            .any(|pid| before.binary_search(pid).is_err())
+        {
+            self.newest = now;
+        }
+        self.members.len() != before.len()
+            || !before.iter().all(|pid| self.members.contains_key(pid))
+    }
+
+    /// Add direct children of known processes without reading every process on the machine.
+    /// Returns whether a member was added.
+    fn poll_children(&mut self, now: Instant) -> bool {
+        let before = self.members.len();
+        self.discover(&task_children);
+        let added = self.members.len() > before;
+        if added {
+            self.newest = now;
+        }
+        added
+    }
+
     fn observe(&mut self, index: &ProcIndex) {
         self.members.retain(|_, member| member.live());
         let still_in_session = |process: &Process| {
@@ -238,12 +320,16 @@ impl Job {
             }
         }
 
+        self.discover(&|pid| index.children.get(&pid).cloned().unwrap_or_default());
+    }
+
+    fn discover(&mut self, children_of: &dyn Fn(u32) -> Vec<u32>) {
         let mut parents: VecDeque<_> = std::iter::once(&self.leader)
             .chain(self.members.values())
             .cloned()
             .collect();
         while let Some(parent) = parents.pop_front() {
-            for &pid in index.children.get(&parent.pid).into_iter().flatten() {
+            for pid in children_of(parent.pid) {
                 if self.members.len() == MAX_MEMBERS {
                     return;
                 }
@@ -354,13 +440,67 @@ pub(super) struct Reaper {
     next: AtomicU64,
     actions: tokio::sync::Mutex<()>,
     audit: OnceLock<Arc<Audit>>,
+    cadence: Mutex<Cadence>,
+    wake: Arc<Notify>,
+    index_reads: AtomicU64,
+}
+
+/// When the last full read ran and when any tracked job last changed.
+struct Cadence {
+    last_read: Instant,
+    last_change: Instant,
+}
+
+impl Default for Cadence {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            last_read: now,
+            last_change: now - CHANGE_WINDOW,
+        }
+    }
+}
+
+impl Cadence {
+    /// How long to wait between full reads. A job that is not yet covered, a finished job that
+    /// still has members and a recent change all keep the short interval.
+    fn read_interval(&self, jobs: &BTreeMap<u64, Job>, now: Instant, lists: bool) -> Duration {
+        let recent = now.saturating_duration_since(self.last_change) < CHANGE_WINDOW;
+        let busy = jobs
+            .values()
+            .any(|job| !job.scanned || (job.finished && !job.members.is_empty()));
+        if !lists || recent || busy {
+            return SCAN_INTERVAL;
+        }
+        let quiet = jobs.values().all(|job| {
+            !job.finished
+                && job.leader.live()
+                && now.saturating_duration_since(job.newest) >= SLOW_AFTER
+        });
+        if quiet {
+            SLOW_INTERVAL
+        } else {
+            QUIET_INTERVAL
+        }
+    }
 }
 
 impl Reaper {
     pub(super) fn new() -> Arc<Self> {
         let reaper = Arc::new(Self::default());
-        tokio::spawn(scan_jobs(Arc::downgrade(&reaper)));
+        tokio::spawn(scan_jobs(Arc::downgrade(&reaper), Arc::clone(&reaper.wake)));
         reaper
+    }
+
+    /// How many times the whole process table has been read.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn index_reads(&self) -> u64 {
+        self.index_reads.load(Ordering::Relaxed)
+    }
+
+    fn read_index(&self) -> Option<ProcIndex> {
+        self.index_reads.fetch_add(1, Ordering::Relaxed);
+        ProcIndex::read()
     }
 
     pub(super) fn bind_audit(&self, audit: Arc<Audit>) {
@@ -398,8 +538,11 @@ impl Reaper {
                 session: stat.session,
                 members: BTreeMap::new(),
                 finished: false,
+                scanned: false,
+                newest: Instant::now(),
             },
         );
+        self.wake.notify_one();
         Some(Box::new(TrackedJob {
             reaper: Arc::clone(self),
             key,
@@ -407,24 +550,68 @@ impl Reaper {
     }
 
     fn checkpoint(&self, key: u64) {
-        if let Some(index) = ProcIndex::read() {
+        if let Some(index) = self.read_index() {
+            let now = Instant::now();
             if let Some(job) = self.jobs.lock().get_mut(&key) {
-                job.observe(&index);
+                if job.observe_all(&index, now) {
+                    self.cadence.lock().last_change = now;
+                }
             }
         }
     }
 
+    /// Read the whole process table now and update every job.
     pub(super) fn scan(&self) {
         if self.jobs.lock().is_empty() {
             return;
         }
-        if let Some(index) = ProcIndex::read() {
+        if let Some(index) = self.read_index() {
+            let now = Instant::now();
+            let mut changed = false;
             let mut jobs = self.jobs.lock();
             jobs.retain(|_, job| {
-                job.observe(&index);
+                changed |= job.observe_all(&index, now);
                 !job.finished || !job.members.is_empty()
             });
+            let mut cadence = self.cadence.lock();
+            cadence.last_read = now;
+            if changed {
+                cadence.last_change = now;
+            }
         }
+    }
+
+    /// One wake-up of the tracking loop: look at the children of known processes, and read
+    /// the whole process table when the cadence says it is due.
+    fn tick(&self) {
+        let now = Instant::now();
+        let lists = child_lists_available();
+        let due = {
+            let mut jobs = self.jobs.lock();
+            if jobs.is_empty() {
+                return;
+            }
+            if lists {
+                let mut added = false;
+                for job in jobs.values_mut() {
+                    added |= job.poll_children(now);
+                }
+                if added {
+                    self.cadence.lock().last_change = now;
+                }
+            }
+            let cadence = self.cadence.lock();
+            now.saturating_duration_since(cadence.last_read)
+                >= cadence.read_interval(&jobs, now, lists)
+        };
+        if due {
+            self.scan();
+        }
+    }
+
+    /// How long the loop sleeps before the next tick, or none while nothing is tracked.
+    fn next_tick(&self) -> Option<Duration> {
+        (!self.jobs.lock().is_empty()).then_some(SCAN_INTERVAL)
     }
 
     pub(super) fn recorded_apps(&self, selector: &Selector) -> Vec<(u32, String)> {
@@ -555,16 +742,19 @@ impl Drop for TrackedJob {
     }
 }
 
-async fn scan_jobs(reaper: Weak<Reaper>) {
+async fn scan_jobs(reaper: Weak<Reaper>, wake: Arc<Notify>) {
     loop {
-        tokio::time::sleep(SCAN_INTERVAL).await;
+        let Some(delay) = reaper.upgrade().map(|reaper| reaper.next_tick()) else {
+            break;
+        };
+        tokio::select! {
+            () = tokio::time::sleep(delay.unwrap_or(SLOW_INTERVAL)) => {}
+            () = wake.notified() => {}
+        }
         let Some(reaper) = reaper.upgrade() else {
             break;
         };
-        if reaper.jobs.lock().is_empty() {
-            continue;
-        }
-        if let Err(error) = tokio::task::spawn_blocking(move || reaper.scan()).await {
+        if let Err(error) = tokio::task::spawn_blocking(move || reaper.tick()).await {
             warn!("Job scan failed: {error}");
         }
     }
@@ -597,5 +787,55 @@ mod tests {
         child.wait().unwrap();
         assert!(!sent);
         assert!(!exited);
+    }
+
+    fn idle_job(child: &std::process::Child, scanned: bool, newest: Instant) -> Job {
+        let (leader, stat) = Process::open(child.id()).unwrap();
+        Job {
+            app: App {
+                id: 1,
+                name: "idle".into(),
+                auto: false,
+                grace: Duration::from_millis(100),
+            },
+            leader: Arc::new(leader),
+            group: stat.group,
+            session: stat.session,
+            members: BTreeMap::new(),
+            finished: false,
+            scanned,
+            newest,
+        }
+    }
+
+    #[test]
+    fn the_full_read_interval_follows_how_long_a_job_has_been_quiet() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let cadence = Cadence::default();
+        let now = Instant::now() + Duration::from_millis(10);
+        let jobs = |scanned: bool, newest: Instant| {
+            BTreeMap::from([(1, idle_job(&child, scanned, newest))])
+        };
+        let interval = |cadence: &Cadence, jobs: &BTreeMap<u64, Job>, lists: bool| {
+            cadence.read_interval(jobs, now, lists)
+        };
+        assert_eq!(interval(&cadence, &jobs(false, now), true), SCAN_INTERVAL);
+        assert_eq!(interval(&cadence, &jobs(true, now), true), QUIET_INTERVAL);
+        let old = now - SLOW_AFTER;
+        assert_eq!(interval(&cadence, &jobs(true, old), true), SLOW_INTERVAL);
+        assert_eq!(interval(&cadence, &jobs(true, old), false), SCAN_INTERVAL);
+        let changed = Cadence {
+            last_change: now,
+            ..Cadence::default()
+        };
+        assert_eq!(interval(&changed, &jobs(true, old), true), SCAN_INTERVAL);
+        let mut finished = jobs(true, old);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        finished.get_mut(&1).unwrap().finished = true;
+        assert_ne!(interval(&cadence, &finished, true), SLOW_INTERVAL);
     }
 }
