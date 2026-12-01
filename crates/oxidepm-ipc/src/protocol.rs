@@ -302,6 +302,10 @@ pub enum Request {
         state: Option<ApprovalState>,
         #[serde(default)]
         offset: u32,
+        /// Only the requests addressed to the calling adapter. Needs a daemon of this release or
+        /// newer, and is left out of the frame when false.
+        #[serde(default, skip_serializing_if = "is_false")]
+        handled_by_me: bool,
     },
     #[serde(rename = "approval.show")]
     ApprovalShow { id: String },

@@ -79,6 +79,17 @@ pub fn sanitize_text(text: &str) -> String {
         .collect()
 }
 
+/// An adapter name as it is written in an approval request: 1-64 characters of a-z, 0-9, `_`
+/// and `-`, not starting with `-` or `_`.
+pub fn valid_handler(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && !matches!(bytes[0], b'-' | b'_')
+        && bytes
+            .iter()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
 pub fn valid_id(id: &str) -> bool {
     id.strip_prefix("apr_").is_some_and(|hex| {
         hex.len() == 32
@@ -86,4 +97,19 @@ pub fn valid_id(id: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_handler;
+
+    #[test]
+    fn handler_names_follow_the_adapter_name_syntax() {
+        for good in ["ledger", "a", "my-adapter_2", &"a".repeat(64)] {
+            assert!(valid_handler(good), "{good}");
+        }
+        for bad in ["", "-a", "_a", "Ledger", "a b", "a.b", "é", &"a".repeat(65)] {
+            assert!(!valid_handler(bad), "{bad}");
+        }
+    }
 }
