@@ -239,3 +239,120 @@ fn terminal_decisions_display_the_request_and_require_confirmation() {
         assert_eq!(decision_note.as_deref(), Some("checked"));
     }
 }
+
+fn handled_row() -> Approval {
+    let mut approval = row();
+    approval.handler = Some("ledg\u{202e}er".into());
+    approval.payload = Some(format!(
+        "{{\"row\":\"r\u{1b}[31m7\",\"note\":\"a\u{2066}b\u{9d}\",\"text\":\"{}\"}}",
+        "x".repeat(150)
+    ));
+    approval
+}
+
+#[test]
+fn human_cli_shows_handler_and_payload_and_strips_control_characters() {
+    let home = TestHome::new();
+    let daemon = MockDaemon::start(&home, |request| match request {
+        Request::ApprovalList { .. } => Some(Response::Approvals {
+            approvals: vec![handled_row(), row()],
+            next_offset: None,
+        }),
+        Request::ApprovalShow { id } if id == ID => Some(Response::Approval {
+            approval: handled_row(),
+        }),
+        _ => None,
+    });
+    let list = home.cmd().args(["approvals", "list"]).output().unwrap();
+    assert!(list.status.success(), "{list:?}");
+    let list = String::from_utf8(list.stdout).unwrap();
+    assert!(list.contains("repo.publish  ledger  release"), "{list:?}");
+    assert!(list.contains("repo.publish  -  release"), "{list:?}");
+
+    let show = home.cmd().args(["approvals", "show", ID]).output().unwrap();
+    assert!(show.status.success(), "{show:?}");
+    let show = String::from_utf8(show.stdout).unwrap();
+    assert!(show.contains("Handler:     ledger\n"), "{show:?}");
+    let payload = sanitized_payload();
+    let digest = oxidepm_core::approval::payload_digest(&payload);
+    let header = format!(
+        "Payload ({} characters, sha256 {}):",
+        payload.chars().count(),
+        &digest[..12]
+    );
+    assert!(show.contains(&header), "{show:?}");
+    assert!(
+        show.contains("> {\"row\":\"r[31m7\",\"note\":\"ab\""),
+        "{show:?}"
+    );
+    let block: Vec<&str> = show
+        .lines()
+        .skip_while(|line| !line.starts_with("Payload ("))
+        .skip(1)
+        .collect();
+    assert_eq!(block.len(), 2, "{block:?}");
+    assert!(block.iter().all(|line| line.starts_with("> ")));
+    assert_eq!(
+        block.iter().map(|line| &line[2..]).collect::<String>(),
+        payload
+    );
+    assert!(
+        !show.chars().any(|c| c != '\n' && c.is_control()),
+        "{show:?}"
+    );
+    assert!(!show.contains(['\u{2066}', '\u{202e}']), "{show:?}");
+
+    let json = home
+        .cmd()
+        .args(["--json", "approvals", "show", ID])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(json["handler"], "ledger");
+    assert_eq!(json["payload"], payload);
+    assert_eq!(daemon.request_count(), 3);
+}
+
+fn sanitized_payload() -> String {
+    oxidepm_core::approval::sanitize_text(&handled_row().payload.unwrap())
+}
+
+#[test]
+fn the_confirmation_screen_shows_the_payload_being_approved() {
+    let home = TestHome::new();
+    let _daemon = MockDaemon::start(&home, |_| {
+        Some(Response::Approval {
+            approval: handled_row(),
+        })
+    });
+    let (mut master, slave) = terminal();
+    let mut child = cli(&home)
+        .args(["approvals", "approve", ID])
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline
+        && !String::from_utf8_lossy(&seen).contains("Type 'approve' to confirm")
+    {
+        let mut buf = [0; 2048];
+        match master.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => seen.extend_from_slice(&buf[..n]),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = writeln!(master, "no");
+    assert!(!wait(&mut child).success());
+    let seen = String::from_utf8(seen).unwrap();
+    for detail in ["Handler:     ledger", "Payload (", "> {\"row\":\"r[31m7\""] {
+        assert!(seen.contains(detail), "{seen:?}");
+    }
+    assert!(!seen.contains(['\x1b', '\u{2066}', '\u{202e}']), "{seen:?}");
+}

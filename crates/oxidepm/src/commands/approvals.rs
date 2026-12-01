@@ -4,7 +4,7 @@ use std::io::{self, IsTerminal, Write};
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
-use oxidepm_core::approval::{sanitize_text, Approval, ApprovalState};
+use oxidepm_core::approval::{payload_digest, sanitize_text, Approval, ApprovalState};
 use oxidepm_ipc::approval::ApprovalDecision;
 use oxidepm_ipc::{IpcClient, Request, Response};
 
@@ -54,14 +54,26 @@ async fn list(client: &IpcClient) -> Result<()> {
     } else if rows.is_empty() {
         println!("No approval requests");
     } else {
+        let show_handler = rows.iter().any(|row| row.handler.is_some());
         for row in rows {
-            println!(
-                "{}  {}  {}  {}",
-                row.id,
-                row.state.as_str(),
-                row.kind,
-                row.subject
-            );
+            if show_handler {
+                println!(
+                    "{}  {}  {}  {}  {}",
+                    row.id,
+                    row.state.as_str(),
+                    row.kind,
+                    row.handler.as_deref().unwrap_or("-"),
+                    row.subject
+                );
+            } else {
+                println!(
+                    "{}  {}  {}  {}",
+                    row.id,
+                    row.state.as_str(),
+                    row.kind,
+                    row.subject
+                );
+            }
         }
     }
     Ok(())
@@ -131,6 +143,8 @@ fn sanitize_approval(mut approval: Approval) -> Approval {
     approval.requester_via = sanitize_text(&approval.requester_via);
     approval.decider = approval.decider.as_deref().map(sanitize_text);
     approval.decision_note = approval.decision_note.as_deref().map(sanitize_text);
+    approval.handler = approval.handler.as_deref().map(sanitize_text);
+    approval.payload = approval.payload.as_deref().map(sanitize_text);
     approval
 }
 
@@ -163,6 +177,9 @@ fn write_approval(out: &mut impl Write, row: &Approval) -> io::Result<()> {
         row.subject_sha256.as_deref().unwrap_or("(none)")
     )?;
     writeln!(out, "Purpose:     {}", row.purpose)?;
+    if let Some(handler) = &row.handler {
+        writeln!(out, "Handler:     {handler}")?;
+    }
     writeln!(out, "Created:     {}", timestamp(row.created_at))?;
     writeln!(out, "Expires:     {}", timestamp(row.expires_at))?;
     if let Some(decider) = &row.decider {
@@ -176,6 +193,30 @@ fn write_approval(out: &mut impl Write, row: &Approval) -> io::Result<()> {
     }
     if let Some(time) = row.consumed_at {
         writeln!(out, "Consumed:    {}", timestamp(time))?;
+    }
+    if let Some(payload) = &row.payload {
+        write_payload(out, payload)?;
+    }
+    Ok(())
+}
+
+/// The payload as a quoted block, so a person sees the text they approve.
+fn write_payload(out: &mut impl Write, payload: &str) -> io::Result<()> {
+    const WIDTH: usize = 96;
+    let text = sanitize_text(payload);
+    let digest = payload_digest(payload);
+    writeln!(
+        out,
+        "Payload ({} characters, sha256 {}):",
+        text.chars().count(),
+        &digest[..12]
+    )?;
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        writeln!(out, "> ")?;
+    }
+    for line in chars.chunks(WIDTH) {
+        writeln!(out, "> {}", line.iter().collect::<String>())?;
     }
     Ok(())
 }
