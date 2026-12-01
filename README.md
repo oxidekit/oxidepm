@@ -61,13 +61,11 @@ sudo dpkg -i oxidepm_0.4.0_amd64.deb
 sudo dpkg -i oxidepm_0.4.0_arm64.deb
 ```
 
-### Arch Linux (AUR)
+### Arch Linux
 
-The AUR package builds from source and uses the Rust toolchain listed under [Requirements](#requirements).
+OxidePM is not in the AUR yet. The repository carries a PKGBUILD that builds from source and uses the Rust toolchain listed under [Requirements](#requirements).
 
 ```bash
-yay -S oxidepm
-# or
 git clone https://github.com/oxidekit/oxidepm.git && cd oxidepm/dist/aur && makepkg -si
 ```
 
