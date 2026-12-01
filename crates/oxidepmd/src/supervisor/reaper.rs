@@ -743,10 +743,7 @@ impl Drop for TrackedJob {
 }
 
 async fn scan_jobs(reaper: Weak<Reaper>, wake: Arc<Notify>) {
-    loop {
-        let Some(delay) = reaper.upgrade().map(|reaper| reaper.next_tick()) else {
-            break;
-        };
+    while let Some(delay) = reaper.upgrade().map(|reaper| reaper.next_tick()) {
         tokio::select! {
             () = tokio::time::sleep(delay.unwrap_or(SLOW_INTERVAL)) => {}
             () = wake.notified() => {}
