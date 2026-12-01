@@ -592,7 +592,8 @@ The reason appears in status for every reader. Use a short operational reason wi
 `oxidepm reap worker --list` shows recorded processes still alive after an app or build job
 ends. Run `oxidepm reap worker` to end them, or use `--all` to select every app. Set
 `reap_on_exit = true` in an app's configuration to clean up automatically. Holds allow
-cleanup to proceed. See [Reaping job survivors](docs/REAPER.md) for targeting and permissions.
+cleanup to proceed. Set `reaper_cgroup = "auto"` in `daemon.toml` to discover detached
+descendants through a delegated Linux cgroup. See [Reaping job survivors](docs/REAPER.md).
 
 ### Crash restarts
 
