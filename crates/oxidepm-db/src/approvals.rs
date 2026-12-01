@@ -5,13 +5,18 @@ use oxidepm_core::approval::{Approval, ApprovalState};
 use oxidepm_core::{Error, Result};
 use sqlx::{
     sqlite::{SqlitePool, SqliteRow},
-    QueryBuilder, Row, Sqlite,
+    AssertSqlSafe, QueryBuilder, Row, Sqlite,
 };
 
 // A page of maximum-length rows fits in an adapter host reply.
 pub const PAGE_SIZE: u32 = 32;
 const MAX_PENDING_PER_ACTOR: i64 = 16;
 const MAX_PENDING: i64 = 64;
+const MAX_PENDING_PER_HANDLER: i64 = 16;
+// Named columns keep a row the same shape for a connection that opened before a migration added one.
+const COLUMNS: &str =
+    "id, requester, requester_via, kind, subject, subject_sha256, purpose, state, \
+     created_at, expires_at, decider, decided_at, decision_note, consumed_at, handler, payload";
 
 pub struct ApprovalsRepository {
     pool: SqlitePool,
@@ -27,11 +32,12 @@ impl ApprovalsRepository {
         let inserted = sqlx::query(
             "INSERT INTO approvals (
                 id, requester, requester_via, requester_key, kind, subject, subject_sha256,
-                purpose, state, created_at, expires_at
+                purpose, state, created_at, expires_at, handler, payload
              )
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?
              WHERE (SELECT COUNT(*) FROM approvals WHERE state = 'pending') < ?
-               AND (SELECT COUNT(*) FROM approvals WHERE state = 'pending' AND requester_key = ?) < ?",
+               AND (SELECT COUNT(*) FROM approvals WHERE state = 'pending' AND requester_key = ?) < ?
+               AND (? IS NULL OR (SELECT COUNT(*) FROM approvals WHERE state = 'pending' AND handler = ?) < ?)",
         )
         .bind(&row.id)
         .bind(&row.requester)
@@ -43,13 +49,32 @@ impl ApprovalsRepository {
         .bind(&row.purpose)
         .bind(stamp(row.created_at))
         .bind(stamp(row.expires_at))
+        .bind(&row.handler)
+        .bind(&row.payload)
         .bind(MAX_PENDING)
         .bind(requester_key)
         .bind(MAX_PENDING_PER_ACTOR)
+        .bind(&row.handler)
+        .bind(&row.handler)
+        .bind(MAX_PENDING_PER_HANDLER)
         .execute(&self.pool)
         .await
         .map_err(db_error)?;
         if inserted.rows_affected() == 0 {
+            if let Some(handler) = &row.handler {
+                let pending: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM approvals WHERE state = 'pending' AND handler = ?",
+                )
+                .bind(handler)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db_error)?;
+                if pending >= MAX_PENDING_PER_HANDLER {
+                    return Err(Error::RateLimited(
+                        "the handler has too many pending approvals".into(),
+                    ));
+                }
+            }
             return Err(Error::RateLimited(
                 "the pending approval limit was reached".into(),
             ));
@@ -58,24 +83,28 @@ impl ApprovalsRepository {
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Approval>> {
-        sqlx::query("SELECT * FROM approvals WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(db_error)?
-            .as_ref()
-            .map(decode)
-            .transpose()
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM approvals WHERE id = ?"
+        )))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?
+        .as_ref()
+        .map(decode)
+        .transpose()
     }
 
     pub async fn active(&self) -> Result<Vec<Approval>> {
-        sqlx::query("SELECT * FROM approvals WHERE state = 'pending' OR state = 'approved'")
-            .fetch_all(&self.pool)
-            .await
-            .map_err(db_error)?
-            .iter()
-            .map(decode)
-            .collect()
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM approvals WHERE state = 'pending' OR state = 'approved'"
+        )))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?
+        .iter()
+        .map(decode)
+        .collect()
     }
 
     pub async fn list(
@@ -84,8 +113,31 @@ impl ApprovalsRepository {
         state: Option<ApprovalState>,
         offset: u32,
     ) -> Result<Vec<Approval>> {
+        self.page(owner, None, state, offset).await
+    }
+
+    /// The rows addressed to one adapter, newest first.
+    pub async fn list_handled(
+        &self,
+        handler: &str,
+        state: Option<ApprovalState>,
+        offset: u32,
+    ) -> Result<Vec<Approval>> {
+        self.page(None, Some(handler), state, offset).await
+    }
+
+    async fn page(
+        &self,
+        owner: Option<(&str, Option<&str>)>,
+        handler: Option<&str>,
+        state: Option<ApprovalState>,
+        offset: u32,
+    ) -> Result<Vec<Approval>> {
         let mut sql: QueryBuilder<Sqlite> =
-            QueryBuilder::new("SELECT * FROM approvals WHERE 1 = 1");
+            QueryBuilder::new(format!("SELECT {COLUMNS} FROM approvals WHERE 1 = 1"));
+        if let Some(handler) = handler {
+            sql.push(" AND handler = ").push_bind(handler);
+        }
         if let Some((requester, via)) = owner {
             sql.push(" AND requester = ").push_bind(requester);
             if let Some(via) = via {
@@ -188,6 +240,8 @@ fn decode(row: &SqliteRow) -> Result<Approval> {
             .map_err(db_error)?
             .map(date)
             .transpose()?,
+        handler: row.try_get("handler").map_err(db_error)?,
+        payload: row.try_get("payload").map_err(db_error)?,
     })
 }
 

@@ -88,7 +88,7 @@ async fn wal_and_busy_timeout_pragmas_set() {
     assert_eq!(pragma_text(&db, "PRAGMA busy_timeout").await, "5000");
     assert_eq!(pragma_text(&db, "PRAGMA foreign_keys").await, "1");
     assert_eq!(pragma_text(&db, "PRAGMA synchronous").await, "1", "NORMAL");
-    assert_eq!(pragma_text(&db, "PRAGMA user_version").await, "5");
+    assert_eq!(pragma_text(&db, "PRAGMA user_version").await, "6");
     db.close().await;
 }
 
@@ -516,7 +516,7 @@ async fn migration2_adds_marker_columns_and_keeps_rows() {
     db.close().await;
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 5);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 6);
     assert!(
         backup_path(&path, 2).exists(),
         "the v1 file is copied before it is migrated"
@@ -557,7 +557,7 @@ async fn migrates_state_file_written_by_older_sqlite() {
     std::fs::write(&path, include_bytes!("fixtures/state-v1.db")).unwrap();
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 5);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 6);
     let app = db.apps().record_by_name("web").await.unwrap().unwrap();
     let AppRecord::Ok {
         spec,
@@ -594,17 +594,17 @@ async fn opens_and_migrates_released_state_file() {
     std::fs::write(&path, include_bytes!("fixtures/state-v2.db")).unwrap();
 
     let db = Database::new(&path).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 5);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 6);
     assert_eq!(names(&db).await, ["web"]);
     db.close().await;
 
     let mut migrations = oxidepm_db::schema::MIGRATIONS.to_vec();
     migrations.push(Migration {
-        version: 6,
+        version: 7,
         up: "ALTER TABLE apps ADD COLUMN extra TEXT NOT NULL DEFAULT 'preserved';",
     });
     let db = Database::open(&path, &migrations).await.unwrap();
-    assert_eq!(user_version(db.pool()).await.unwrap(), 6);
+    assert_eq!(user_version(db.pool()).await.unwrap(), 7);
     assert_eq!(names(&db).await, ["web"]);
     let row = sqlx::query("SELECT protected, extra FROM apps WHERE name = 'web'")
         .fetch_one(db.pool())
@@ -614,8 +614,8 @@ async fn opens_and_migrates_released_state_file() {
     assert_eq!(row.get::<String, _>("extra"), "preserved");
     db.close().await;
 
-    let backup = Database::new(&backup_path(&path, 6)).await.unwrap();
-    assert_eq!(user_version(backup.pool()).await.unwrap(), 5);
+    let backup = Database::new(&backup_path(&path, 7)).await.unwrap();
+    assert_eq!(user_version(backup.pool()).await.unwrap(), 6);
     assert_eq!(names(&backup).await, ["web"]);
     backup.close().await;
 }
@@ -817,7 +817,7 @@ async fn approvals_migration_preserves_existing_apps_and_holds() {
             .fetch_one(db.pool())
             .await
             .unwrap(),
-        5
+        6
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM approvals")
@@ -825,6 +825,49 @@ async fn approvals_migration_preserves_existing_apps_and_holds() {
             .await
             .unwrap(),
         0
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn the_v6_migration_keeps_existing_approvals() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("state.db");
+    let db = Database::open(&path, &oxidepm_db::schema::MIGRATIONS[..5])
+        .await
+        .unwrap();
+    insert(&db.apps(), &spec("web")).await.unwrap();
+    let id = format!("apr_{:032x}", 7);
+    sqlx::query(
+        "INSERT INTO approvals (id, requester, requester_via, requester_key, kind, subject, \
+         subject_sha256, purpose, state, created_at, expires_at) \
+         VALUES (?, 'ai:publisher', 'agent', 'publisher', 'repo.publish', 'notes', NULL, \
+         'Publish', 'pending', '2030-01-01T00:00:00Z', '2030-01-01T00:10:00Z')",
+    )
+    .bind(&id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    db.close().await;
+
+    let db = Database::new(&path).await.unwrap();
+    assert_eq!(user_version(db.pool()).await.unwrap(), 6);
+    assert!(
+        backup_path(&path, 6).exists(),
+        "the v5 file is copied before it is migrated"
+    );
+    assert_eq!(names(&db).await, ["web"]);
+    let row = db.approvals().get(&id).await.unwrap().unwrap();
+    assert_eq!(row.subject, "notes");
+    assert_eq!((row.handler, row.payload), (None, None));
+    let indexes: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_index_list('approvals') ORDER BY name")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert!(
+        indexes.contains(&"idx_approvals_handler".to_string()),
+        "{indexes:?}"
     );
     db.close().await;
 }

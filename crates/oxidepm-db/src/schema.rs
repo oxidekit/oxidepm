@@ -70,6 +70,15 @@ CREATE INDEX idx_approvals_requester ON approvals(requester, requester_via, crea
 /// Operator approval is stored separately from the app's requested adapter options.
 const V5: &str = "ALTER TABLE apps ADD COLUMN log_subscriptions TEXT NOT NULL DEFAULT '{}';";
 
+/// An approval can name the adapter that acts on it and carry a bounded payload for that adapter.
+/// Old rows have neither.
+const V6: &str = r#"
+ALTER TABLE approvals ADD COLUMN handler TEXT;
+ALTER TABLE approvals ADD COLUMN payload TEXT;
+CREATE INDEX idx_approvals_handler ON approvals(handler, state, created_at)
+    WHERE handler IS NOT NULL;
+"#;
+
 /// Every migration, oldest first. Versions are consecutive from 1.
 pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 1, up: V1 },
@@ -77,6 +86,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 3, up: V3 },
     Migration { version: 4, up: V4 },
     Migration { version: 5, up: V5 },
+    Migration { version: 6, up: V6 },
 ];
 
 /// `adapters.db`, migration 1: the installed adapters (with one rollback step in the `prev_*`

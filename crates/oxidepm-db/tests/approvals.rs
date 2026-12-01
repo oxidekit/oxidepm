@@ -24,6 +24,8 @@ fn pending(index: u32) -> Approval {
         decided_at: None,
         decision_note: None,
         consumed_at: None,
+        handler: None,
+        payload: None,
     }
 }
 
@@ -173,5 +175,72 @@ async fn concurrent_approval_transitions_commit_at_most_once() {
             Err(Error::ApprovalConflict(_))
         ));
     }
+    db.close().await;
+}
+
+fn handled(index: u32, handler: &str) -> Approval {
+    let mut row = pending(index);
+    row.handler = Some(handler.into());
+    row.payload = Some(format!("{{\"n\":{index}}}"));
+    row
+}
+
+#[tokio::test]
+async fn handler_and_payload_are_stored_and_listed_for_the_handler_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::new(&dir.path().join("state.db")).await.unwrap();
+    let repo = db.approvals();
+    let plain = pending(1);
+    let mine = handled(2, "ledger");
+    let other = handled(3, "other");
+    for row in [&plain, &mine, &other] {
+        repo.create(row, "publisher").await.unwrap();
+    }
+    assert_eq!(repo.get(&mine.id).await.unwrap(), Some(mine.clone()));
+    assert_eq!(repo.get(&plain.id).await.unwrap(), Some(plain.clone()));
+    let listed = repo.list_handled("ledger", None, 0).await.unwrap();
+    assert_eq!(listed, vec![mine.clone()]);
+    assert!(repo
+        .list_handled("ledger", Some(Approved), 0)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(repo
+        .list_handled("nobody", None, 0)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(repo.list(None, None, 0).await.unwrap().len(), 3);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn handler_pending_cap_is_enforced_in_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::new(&dir.path().join("state.db")).await.unwrap();
+    let repo = db.approvals();
+    for index in 0..16 {
+        repo.create(&handled(index, "ledger"), &format!("actor{index}"))
+            .await
+            .unwrap();
+    }
+    match repo.create(&handled(99, "ledger"), "someone").await {
+        Err(Error::RateLimited(text)) => {
+            assert_eq!(text, "the handler has too many pending approvals")
+        }
+        other => panic!("{other:?}"),
+    }
+    repo.create(&handled(100, "other"), "someone")
+        .await
+        .unwrap();
+    repo.create(&pending(101), "someone").await.unwrap();
+    // A row that is no longer pending frees a place.
+    let first = handled(0, "ledger");
+    let mut cancelled = first.clone();
+    cancelled.state = Cancelled;
+    repo.transition(&cancelled, Pending, || true).await.unwrap();
+    repo.create(&handled(102, "ledger"), "someone")
+        .await
+        .unwrap();
     db.close().await;
 }

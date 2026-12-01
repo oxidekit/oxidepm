@@ -58,6 +58,12 @@ pub struct Approval {
     pub decided_at: Option<DateTime<Utc>>,
     pub decision_note: Option<String>,
     pub consumed_at: Option<DateTime<Utc>>,
+    /// The adapter that acts on the request once it is approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handler: Option<String>,
+    /// Opaque text for the handler. The digest of it is the subject digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
 }
 
 /// Keep descriptive text on one line and strip directional formatting.
