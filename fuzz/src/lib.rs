@@ -2,7 +2,10 @@
 //! takes arbitrary bytes, must never panic or hang, and checks what the daemon relies on.
 
 mod proto;
-pub use proto::{golden_signed, sign_body, index_parse, manifest_parse, proto_frame, proto_reader, signing_verify};
+pub use proto::{
+    golden_signed, index_parse, manifest_parse, proto_frame, proto_reader, sign_body,
+    signing_verify,
+};
 
 use oxidepm_ipc::adapter::AdapterRequest;
 use oxidepm_ipc::server::{classify_line, Incoming, IpcConnection, ServerLimits};
@@ -13,8 +16,11 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 
+/// A target: its name and its entry point.
+pub type Target = (&'static str, fn(&[u8]));
+
 /// The names of the targets, in the order the smoke runner visits them.
-pub const TARGETS: &[(&str, fn(&[u8]))] = &[
+pub const TARGETS: &[Target] = &[
     ("ipc_line", ipc_line),
     ("ipc_frames", ipc_frames),
     ("ipc_request", ipc_request),

@@ -319,7 +319,11 @@ fn write_proto_seeds(corpus: &Path, adapters: Option<&Path>) {
         let line = serde_json::to_vec(&value).unwrap();
         put("proto_frame", &stem, &line);
         if let Some(p) = value.get("params").or(value.get("result")) {
-            put("proto_frame", &format!("{stem}.params"), &serde_json::to_vec(p).unwrap());
+            put(
+                "proto_frame",
+                &format!("{stem}.params"),
+                &serde_json::to_vec(p).unwrap(),
+            );
         }
         lines.push(line);
     }
@@ -334,40 +338,97 @@ fn write_proto_seeds(corpus: &Path, adapters: Option<&Path>) {
         all.extend_from_slice(l);
         all.push(b'\n');
     }
-    put("proto_reader", "golden_whole", &stream([255, 255, 255, 255, 255], &all));
-    put("proto_reader", "golden_small_cuts", &stream([1, 2, 3, 4, 1], &all));
-    put("proto_reader", "golden_bytewise", &stream([0, 0, 0, 0, 0], &all));
-    put("proto_reader", "golden_cut_off", &stream([7, 9, 3, 11, 5], &all[..all.len() - 9]));
+    put(
+        "proto_reader",
+        "golden_whole",
+        &stream([255, 255, 255, 255, 255], &all),
+    );
+    put(
+        "proto_reader",
+        "golden_small_cuts",
+        &stream([1, 2, 3, 4, 1], &all),
+    );
+    put(
+        "proto_reader",
+        "golden_bytewise",
+        &stream([0, 0, 0, 0, 0], &all),
+    );
+    put(
+        "proto_reader",
+        "golden_cut_off",
+        &stream([7, 9, 3, 11, 5], &all[..all.len() - 9]),
+    );
     let mut long = vec![b'a'; 300 * 1024];
     long.push(b'\n');
     long.extend_from_slice(&lines[0]);
     long.push(b'\n');
-    put("proto_reader", "long_line_300k", &stream([200, 13, 100, 1, 50], &long));
+    put(
+        "proto_reader",
+        "long_line_300k",
+        &stream([200, 13, 100, 1, 50], &long),
+    );
     let mut exact = br#"{"jsonrpc":"2.0","method":"x","params":{"a":""#.to_vec();
     exact.resize(256 * 1024 - 2, b'a');
     exact.extend_from_slice(b"\"}}\n");
-    put("proto_reader", "line_at_limit", &stream([100, 100, 100, 100, 100], &exact));
+    put(
+        "proto_reader",
+        "line_at_limit",
+        &stream([100, 100, 100, 100, 100], &exact),
+    );
     let mut edge: Vec<u8> = Vec::new();
     edge.extend_from_slice(b"\n\n   \n{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}\r\n[]\n");
     edge.extend_from_slice(b"\xff\xfe\n{\"a\":\x00}\n");
     edge.extend_from_slice(br#"{"jsonrpc":"2.0","id":18446744073709551616,"result":{}}"#);
-    edge.extend_from_slice(b"\n{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-1,\"message\":\"m\"}}");
-    put("proto_reader", "edge_lines", &stream([3, 5, 7, 9, 2], &edge));
+    edge.extend_from_slice(
+        b"\n{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-1,\"message\":\"m\"}}",
+    );
+    put(
+        "proto_reader",
+        "edge_lines",
+        &stream([3, 5, 7, 9, 2], &edge),
+    );
     // the frame target: odd frames
     let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
     let odd: Vec<(&str, Vec<u8>)> = vec![
-        ("deep_nesting", format!(r#"{{"jsonrpc":"2.0","method":"event","params":{{"a":{deep}}}}}"#).into_bytes()),
-        ("huge_number", br#"{"jsonrpc":"2.0","id":1,"result":{"n":1e999,"m":123456789012345678901234567890}}"#.to_vec()),
-        ("max_id", br#"{"jsonrpc":"2.0","id":18446744073709551615,"method":"ping","params":{}}"#.to_vec()),
-        ("duplicate_keys", br#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping","method":"pong","params":{}}"#.to_vec()),
-        ("invalid_utf8", b"{\"jsonrpc\":\"2.0\",\"method\":\"p\xff\"}".to_vec()),
-        ("nul_byte", b"{\"jsonrpc\":\"2.0\",\"method\":\"p\x00\"}".to_vec()),
+        (
+            "deep_nesting",
+            format!(r#"{{"jsonrpc":"2.0","method":"event","params":{{"a":{deep}}}}}"#).into_bytes(),
+        ),
+        (
+            "huge_number",
+            br#"{"jsonrpc":"2.0","id":1,"result":{"n":1e999,"m":123456789012345678901234567890}}"#
+                .to_vec(),
+        ),
+        (
+            "max_id",
+            br#"{"jsonrpc":"2.0","id":18446744073709551615,"method":"ping","params":{}}"#.to_vec(),
+        ),
+        (
+            "duplicate_keys",
+            br#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping","method":"pong","params":{}}"#
+                .to_vec(),
+        ),
+        (
+            "invalid_utf8",
+            b"{\"jsonrpc\":\"2.0\",\"method\":\"p\xff\"}".to_vec(),
+        ),
+        (
+            "nul_byte",
+            b"{\"jsonrpc\":\"2.0\",\"method\":\"p\x00\"}".to_vec(),
+        ),
         ("batch", br#"[{"jsonrpc":"2.0","method":"ping"}]"#.to_vec()),
-        ("lone_surrogate", br#"{"jsonrpc":"2.0","method":"ping","params":{"s":"\ud800"}}"#.to_vec()),
+        (
+            "lone_surrogate",
+            br#"{"jsonrpc":"2.0","method":"ping","params":{"s":"\ud800"}}"#.to_vec(),
+        ),
     ];
     for (name, bytes) in &odd {
         put("proto_frame", name, bytes);
-        put("proto_reader", &format!("odd_{name}"), &stream([5, 5, 5, 5, 5], &[bytes.as_slice(), b"\n"].concat()));
+        put(
+            "proto_reader",
+            &format!("odd_{name}"),
+            &stream([5, 5, 5, 5, 5], &[bytes.as_slice(), b"\n"].concat()),
+        );
     }
     let mut big = br#"{"jsonrpc":"2.0","method":"event","params":{"x":""#.to_vec();
     big.resize(300 * 1024, b'a');
@@ -384,7 +445,10 @@ fn write_proto_seeds(corpus: &Path, adapters: Option<&Path>) {
         dirs.sort();
         for dir in dirs {
             if let Ok(bytes) = std::fs::read(dir.join("manifest.json")) {
-                manifests.push((dir.file_name().unwrap().to_string_lossy().to_string(), bytes));
+                manifests.push((
+                    dir.file_name().unwrap().to_string_lossy().to_string(),
+                    bytes,
+                ));
             }
         }
     }
@@ -405,11 +469,35 @@ fn write_proto_seeds(corpus: &Path, adapters: Option<&Path>) {
     }
     let base = manifests.last().unwrap().1.clone();
     let text = String::from_utf8(base.clone()).unwrap();
-    put("manifest_parse", "deep_nesting", format!(r#"{{"schema":1,"name":{deep}}}"#).as_bytes());
-    put("manifest_parse", "huge_numbers", text.replace("\"memory_mb\":64", "\"memory_mb\":18446744073709551616").as_bytes());
-    put("manifest_parse", "negative_numbers", text.replace("\"memory_mb\":64", "\"memory_mb\":-1").as_bytes());
-    put("manifest_parse", "duplicate_keys", text.replace("\"schema\":1,", "\"schema\":1,\"schema\":2,").as_bytes());
-    put("manifest_parse", "nul_in_name", text.replace("runtime-demo", "runtime\\u0000demo").as_bytes());
+    put(
+        "manifest_parse",
+        "deep_nesting",
+        format!(r#"{{"schema":1,"name":{deep}}}"#).as_bytes(),
+    );
+    put(
+        "manifest_parse",
+        "huge_numbers",
+        text.replace("\"memory_mb\":64", "\"memory_mb\":18446744073709551616")
+            .as_bytes(),
+    );
+    put(
+        "manifest_parse",
+        "negative_numbers",
+        text.replace("\"memory_mb\":64", "\"memory_mb\":-1")
+            .as_bytes(),
+    );
+    put(
+        "manifest_parse",
+        "duplicate_keys",
+        text.replace("\"schema\":1,", "\"schema\":1,\"schema\":2,")
+            .as_bytes(),
+    );
+    put(
+        "manifest_parse",
+        "nul_in_name",
+        text.replace("runtime-demo", "runtime\\u0000demo")
+            .as_bytes(),
+    );
     let mut bad_utf8 = base.clone();
     let at = text.find("Run demo").unwrap();
     bad_utf8[at] = 0xff;
@@ -428,12 +516,44 @@ fn write_proto_seeds(corpus: &Path, adapters: Option<&Path>) {
     put("index_parse", "one_adapter", &index);
     put("index_parse", "empty_catalogue", br#"{"schema":1,"sequence":0,"generated":"2026-11-20T10:00:00Z","expires":"2027-01-20T10:00:00Z","revoked":[],"adapters":[]}"#);
     let itext = String::from_utf8(index.clone()).unwrap();
-    put("index_parse", "huge_sequence", itext.replace("\"sequence\":42", "\"sequence\":18446744073709551616").as_bytes());
-    put("index_parse", "max_sequence", itext.replace("\"sequence\":42", "\"sequence\":18446744073709551615").as_bytes());
-    put("index_parse", "duplicate_keys", itext.replace("\"schema\":1,", "\"schema\":1,\"schema\":1,").as_bytes());
-    put("index_parse", "bad_date", itext.replace("2026-11-20T10:00:00Z", "2026-13-40T10:00:00Z").as_bytes());
-    put("index_parse", "http_url", itext.replace("https://", "http://").as_bytes());
-    put("index_parse", "deep_nesting", format!(r#"{{"schema":1,"adapters":{deep}}}"#).as_bytes());
+    put(
+        "index_parse",
+        "huge_sequence",
+        itext
+            .replace("\"sequence\":42", "\"sequence\":18446744073709551616")
+            .as_bytes(),
+    );
+    put(
+        "index_parse",
+        "max_sequence",
+        itext
+            .replace("\"sequence\":42", "\"sequence\":18446744073709551615")
+            .as_bytes(),
+    );
+    put(
+        "index_parse",
+        "duplicate_keys",
+        itext
+            .replace("\"schema\":1,", "\"schema\":1,\"schema\":1,")
+            .as_bytes(),
+    );
+    put(
+        "index_parse",
+        "bad_date",
+        itext
+            .replace("2026-11-20T10:00:00Z", "2026-13-40T10:00:00Z")
+            .as_bytes(),
+    );
+    put(
+        "index_parse",
+        "http_url",
+        itext.replace("https://", "http://").as_bytes(),
+    );
+    put(
+        "index_parse",
+        "deep_nesting",
+        format!(r#"{{"schema":1,"adapters":{deep}}}"#).as_bytes(),
+    );
     let mut bad = index.clone();
     bad[40] = 0xff;
     put("index_parse", "invalid_utf8", &bad);
@@ -455,7 +575,11 @@ fn write_proto_seeds(corpus: &Path, adapters: Option<&Path>) {
     let other = oxidepm_fuzz::sign_body(&body, "index sequence=8 generated=2026-11-20T10:00:00Z");
     put("signing_verify", "other_comment", &signed(&body, &other));
     let wrong_len = sig.replace("ED", "Ed");
-    put("signing_verify", "legacy_marker", &signed(&body, &wrong_len));
+    put(
+        "signing_verify",
+        "legacy_marker",
+        &signed(&body, &wrong_len),
+    );
 }
 
 fn main() {

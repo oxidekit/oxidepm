@@ -49,7 +49,8 @@ fn same_value(a: &Value, b: &Value) -> bool {
         }
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
-                && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same_value(v, w)))
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| same_value(v, w)))
         }
         _ => a == b,
     }
@@ -98,7 +99,11 @@ pub fn proto_frame(data: &[u8]) {
     let data = &data[..data.len().min(MAX_INPUT)];
     if let Ok(frame) = parse_frame(data) {
         let line = frame.encode();
-        assert_eq!(line.last(), Some(&b'\n'), "an encoded frame ends in a newline");
+        assert_eq!(
+            line.last(),
+            Some(&b'\n'),
+            "an encoded frame ends in a newline"
+        );
         assert!(
             !line[..line.len() - 1].contains(&b'\n'),
             "an encoded frame is one line"
@@ -197,10 +202,14 @@ async fn read_all_async(stream: &[u8], sizes: Vec<usize>, buffer: usize) -> Vec<
         sizes,
         turn: 0,
     };
-    let mut reader = AsyncFrameReader::new(BufReader::with_capacity(buffer, source), READER_MAX_LINE);
+    let mut reader =
+        AsyncFrameReader::new(BufReader::with_capacity(buffer, source), READER_MAX_LINE);
     let mut out = Vec::new();
     loop {
-        let step = reader.read_step().await.expect("an in-memory read does not fail");
+        let step = reader
+            .read_step()
+            .await
+            .expect("an in-memory read does not fail");
         assert!(
             reader.assembler().buffered() <= READER_MAX_LINE,
             "the line buffer holds more than the limit"
@@ -226,7 +235,9 @@ fn read_all_sync(stream: &[u8], buffer: usize) -> Vec<String> {
     );
     let mut out = Vec::new();
     loop {
-        let event = reader.read_frame().expect("an in-memory read does not fail");
+        let event = reader
+            .read_frame()
+            .expect("an in-memory read does not fail");
         let done = matches!(event, Read::Eof);
         out.push(format!("{event:?}"));
         if done {
@@ -244,11 +255,20 @@ pub fn proto_reader(data: &[u8]) {
     // the whole stream in one piece is the reference
     let whole = block_on(read_all_async(stream, vec![usize::MAX / 2], MAX_INPUT + 1));
     let cut = block_on(read_all_async(stream, cuts.sizes.to_vec(), cuts.buffer));
-    assert_eq!(whole, cut, "the reader result depends on where the stream is cut");
+    assert_eq!(
+        whole, cut,
+        "the reader result depends on where the stream is cut"
+    );
     let single = block_on(read_all_async(stream, vec![1], 1));
-    assert_eq!(whole, single, "the reader result differs for one byte at a time");
+    assert_eq!(
+        whole, single,
+        "the reader result differs for one byte at a time"
+    );
     let blocking = read_all_sync(stream, cuts.buffer);
-    assert_eq!(whole, blocking, "the blocking and the async reader disagree");
+    assert_eq!(
+        whole, blocking,
+        "the blocking and the async reader disagree"
+    );
 
     // the assembler on its own, fed in the cut sizes
     let mut asm = LineAssembler::new(READER_MAX_LINE);
@@ -261,7 +281,10 @@ pub fn proto_reader(data: &[u8]) {
         rest = &rest[size..];
         while !piece.is_empty() {
             let (used, _) = asm.feed(piece);
-            assert!(used > 0 && used <= piece.len(), "the assembler must consume input");
+            assert!(
+                used > 0 && used <= piece.len(),
+                "the assembler must consume input"
+            );
             piece = &piece[used..];
             assert!(asm.buffered() <= READER_MAX_LINE);
         }
@@ -289,7 +312,8 @@ fn mutated(manifest: &Manifest, data: &[u8]) -> Option<Manifest> {
         return None;
     }
     let pick = |i: usize| -> usize {
-        data.get(i).copied().unwrap_or(0) as usize | (data.get(i + 1).copied().unwrap_or(0) as usize) << 8
+        data.get(i).copied().unwrap_or(0) as usize
+            | (data.get(i + 1).copied().unwrap_or(0) as usize) << 8
     };
     let target = paths[pick(0) % paths.len()].clone();
     let source = paths[pick(2) % paths.len()].clone();
@@ -351,8 +375,12 @@ pub fn manifest_parse(data: &[u8]) {
     let _ = manifest.permissions.broad_items();
     let _ = manifest.permissions.is_pure_class();
     let _ = manifest.permissions.requests_live_logs();
-    let _ = manifest.fingerprint("0000000000000000000000000000000000000000000000000000000000000000");
-    if let Some(other) = mutated(&manifest, data.get(data.len().saturating_sub(4)..).unwrap_or(&[])) {
+    let _ =
+        manifest.fingerprint("0000000000000000000000000000000000000000000000000000000000000000");
+    if let Some(other) = mutated(
+        &manifest,
+        data.get(data.len().saturating_sub(4)..).unwrap_or(&[]),
+    ) {
         let _ = other.grows_over(&manifest);
         let _ = manifest.grows_over(&other);
         let _ = other.validate(&ctx(true));
@@ -400,7 +428,12 @@ pub fn index_parse(data: &[u8]) {
     }
     for adapter in &index.adapters {
         let _ = index.adapter(&adapter.name);
-        let _ = index.offered(&adapter.name, &oxidepm_adapter_proto::host_target(), &daemon, &[1]);
+        let _ = index.offered(
+            &adapter.name,
+            &oxidepm_adapter_proto::host_target(),
+            &daemon,
+            &[1],
+        );
         let _ = index.latest_offer(&adapter.name, "x86_64-unknown-linux-gnu", &daemon, &[1, 2]);
     }
     for revoked in &index.revoked {
@@ -450,7 +483,9 @@ pub fn golden_signed() -> (Vec<u8>, String) {
 
 /// The signature without its first line: the untrusted comment is not covered by the signature.
 fn signed_part(sig: &str) -> String {
-    sig.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or_default()
+    sig.split_once('\n')
+        .map(|(_, rest)| rest.to_string())
+        .unwrap_or_default()
 }
 
 /// Input layout: two bytes with the length of the signature text, the signature text, then the
@@ -483,7 +518,9 @@ pub fn signing_verify(data: &[u8]) {
     }
 
     // one flipped byte in the body or in the signed part of the signature
-    let at = data.iter().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(*b as usize + 1));
+    let at = data.iter().fold(0usize, |h, b| {
+        h.wrapping_mul(31).wrapping_add(*b as usize + 1)
+    });
     let bit = 1u8 << (at % 8);
     let mut body = golden_body.clone();
     let i = at % body.len();
