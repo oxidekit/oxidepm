@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "name": "sentinel",
+  "version": "0.5.0-rc.4",
+  "kind": "service",
+  "summary": "Tracks app health and host measurements.",
+  "description": "Records new, worsening and resolved items in private state. Each ledger entry shows what Sentinel would publish.",
+  "tags": ["sentinel"],
+  "protocol": [1],
+  "min_daemon": "0.5.0-rc.4",
+  "exec": "oxidepm-sentinel",
+  "provides": {
+    "verbs": [
+      {
+        "name": "sentinel",
+        "summary": "Show Sentinel items and record operator feedback.",
+        "tier": "caution",
+        "mode": "relayed",
+        "writes": true,
+        "dry_run": true,
+        "max_runtime_secs": 30,
+        "args_summary": "status | items | sent | stats | bar | resolve ID [NOTE...] | wrong ID [NOTE...]"
+      }
+    ]
+  },
+  "permissions": {
+    "host": {"level": "lifecycle", "scope": "opted-in", "admission": true},
+    "events": ["lifecycle", "log"],
+    "env_pass": [],
+    "network": {"mode": "none"},
+    "fs": {"read": ["$STATE", "/proc/loadavg", "/proc/meminfo"], "write": ["$STATE"]},
+    "spawn": {"mode": "none"},
+    "memory_mb": 128,
+    "requires_enforcement": ["network", "fs_read", "fs_write", "spawn"]
+  }
+}

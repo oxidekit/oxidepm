@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "guard",
+  "version": "0.5.0-rc.4",
+  "kind": "service",
+  "summary": "Machine resource and build admission rules.",
+  "description": "Reports machine resource status and manages app holds by tag. Stores configuration and state in the adapter's private directory.",
+  "tags": ["guard"],
+  "protocol": [1],
+  "min_daemon": "0.5.0-rc.3",
+  "exec": "oxidepm-guard",
+  "provides": {
+    "verbs": [
+      {
+        "name": "guard",
+        "summary": "Show Guard status and manage app hold rules.",
+        "tier": "caution",
+        "mode": "relayed",
+        "dry_run": true,
+        "writes": true,
+        "args_summary": "status [--json] | explain | gate [--json] | hold add|list|lift | ledger | space | yield"
+      }
+    ]
+  },
+  "permissions": {
+    "host": {"level": "read", "scope": "opted-in", "admission": true},
+    "events": ["lifecycle"],
+    "network": {"mode": "none"},
+    "fs": {
+      "read": ["$STATE", "/proc/loadavg", "/proc/meminfo", "/proc/pressure/cpu", "/proc/pressure/memory", "/proc/pressure/io"],
+      "write": ["$STATE"]
+    },
+    "spawn": {"mode": "none"},
+    "memory_mb": 64,
+    "requires_enforcement": ["fs_read", "fs_write", "network", "spawn"]
+  }
+}

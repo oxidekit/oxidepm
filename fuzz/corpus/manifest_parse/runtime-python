@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "name": "runtime-python",
+  "version": "0.5.0-rc.4",
+  "kind": "tool",
+  "summary": "Run Python apps, in the project's virtualenv when it has one.",
+  "description": "Provides the python runtime. It tells OxidePM which interpreter to run (the project's venv or .venv when there is one, else python3, else python) and with what, and OxidePM runs it; to find the virtualenv it has OxidePM run the system's python for a moment. This adapter starts nothing itself, reads none of your files and has no network.",
+  "tags": ["runtime"],
+  "protocol": [1],
+  "min_daemon": "0.1.0",
+  "exec": "oxidepm-runtime-python",
+  "provides": {
+    "runtimes": ["python"],
+    "programs": ["python3", "python"],
+    "capture_programs": ["python3", "python"],
+    "env_set": ["PYTHONUNBUFFERED"]
+  },
+  "permissions": {
+    "host": {"level": "read", "scope": "all"},
+    "events": [],
+    "env_pass": [],
+    "network": {"mode": "none"},
+    "fs": {"read": ["$STATE"], "write": []},
+    "spawn": {"mode": "none"},
+    "memory_mb": 64,
+    "requires_enforcement": ["network"]
+  }
+}

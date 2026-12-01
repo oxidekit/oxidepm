@@ -1,0 +1,1 @@
+{"request":{"handler":"mover","kind":"rows.move","payload":"{\"move\":\"row-7\",\"to\":\"done\"}","purpose":"Close the finished row","subject":"Move row 7 to done","subject_sha256":null,"ttl_secs":null,"type":"approval.request"}}

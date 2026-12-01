@@ -1,0 +1,1 @@
+{"path_hint":"/usr/local/bin:/usr/bin","phase":"start","spec":{"args":["--port","3000"],"command":"server.js","cwd":"/srv/web","env":{"DATABASE_URL":"<redacted>"},"instances":1,"name":"web","options":{"node_args":["--max-old-space-size=512"]},"ports":[3000],"runtime":"node","tags":["prod"]}}

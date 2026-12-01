@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"event","params":{"app":{"id":4,"name":"web"},"at":"2026-01-16T12:00:00.050Z","data":{"lines":[{"level":"warn","line":"[WARN] reconnecting after <redacted>","seq":21,"stream":"stderr","ts":"2026-01-16T12:00:00.001Z","untrusted":true}]},"family":"log","kind":"lines","seq":21}}

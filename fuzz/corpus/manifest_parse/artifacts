@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "name": "artifacts",
+  "version": "0.5.0-rc.4",
+  "kind": "tool",
+  "summary": "Keeps a list of protected paths and checks files against it.",
+  "description": "Maintains a list of paths that must not be deleted. It reads the directory a command is run from and its own state directory, and writes only its own state directory. Removing a rule needs a human approval.",
+  "tags": ["artifacts"],
+  "protocol": [1],
+  "min_daemon": "0.5.0-rc.4",
+  "exec": "oxidepm-artifacts",
+  "provides": {
+    "verbs": [
+      {
+        "name": "artifacts",
+        "summary": "Manage and check the list of protected paths.",
+        "tier": "caution",
+        "mode": "relayed",
+        "writes": true,
+        "dry_run": true,
+        "max_runtime_secs": 60,
+        "args_summary": "protect add/list/check/export/verify/remove-request/remove"
+      }
+    ]
+  },
+  "permissions": {
+    "host": {"level": "read", "scope": "opted-in"},
+    "events": [],
+    "env_pass": [],
+    "network": {"mode": "none"},
+    "fs": {"read": ["$CWD", "$STATE"], "write": ["$STATE"]},
+    "spawn": {"mode": "none"},
+    "memory_mb": 128,
+    "requires_enforcement": ["network", "fs_read", "fs_write", "spawn"]
+  }
+}

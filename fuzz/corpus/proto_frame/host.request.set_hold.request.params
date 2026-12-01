@@ -1,0 +1,1 @@
+{"request":{"app":{"by":"name","value":"worker"},"expires":"2030-01-01T12:00:00Z","gate_crash_restarts":true,"reason":"Waiting for maintenance","type":"set_hold"}}

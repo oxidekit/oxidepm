@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"event","params":{"app":{"id":3,"name":"web","tags":["prod"]},"at":"2026-11-20T10:00:00Z","data":{"exit_code":1,"restarts":2},"dropped_before":4,"family":"lifecycle","kind":"crashed","options":{"chat":"ops"},"seq":17}}

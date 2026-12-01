@@ -3,7 +3,7 @@ name = "oxidepm-fuzz"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Fuzz targets for the OxidePM daemon socket protocol"
+description = "Fuzz targets for the OxidePM daemon socket and adapter protocols"
 
 [package.metadata]
 cargo-fuzz = true
@@ -19,6 +19,13 @@ libfuzzer = ["dep:libfuzzer-sys"]
 [dependencies]
 oxidepm-core = { path = "../crates/oxidepm-core" }
 oxidepm-ipc = { path = "../crates/oxidepm-ipc" }
+oxidepm-adapter-proto = { path = "../crates/oxidepm-adapter-proto", features = ["tokio"] }
+serde = "1"
+semver = "1"
+chrono = "0.4"
+base64 = "0.22"
+blake2 = "0.10"
+ed25519-dalek = "3"
 serde_json = "1.0"
 tokio = { version = "1.35", features = ["rt", "io-util", "net", "time", "macros"] }
 libfuzzer-sys = { version = "0.4", optional = true }
@@ -51,6 +58,41 @@ doc = false
 [[bin]]
 name = "session_line"
 path = "fuzz_targets/session_line.rs"
+required-features = ["libfuzzer"]
+test = false
+doc = false
+
+[[bin]]
+name = "proto_frame"
+path = "fuzz_targets/proto_frame.rs"
+required-features = ["libfuzzer"]
+test = false
+doc = false
+
+[[bin]]
+name = "proto_reader"
+path = "fuzz_targets/proto_reader.rs"
+required-features = ["libfuzzer"]
+test = false
+doc = false
+
+[[bin]]
+name = "manifest_parse"
+path = "fuzz_targets/manifest_parse.rs"
+required-features = ["libfuzzer"]
+test = false
+doc = false
+
+[[bin]]
+name = "index_parse"
+path = "fuzz_targets/index_parse.rs"
+required-features = ["libfuzzer"]
+test = false
+doc = false
+
+[[bin]]
+name = "signing_verify"
+path = "fuzz_targets/signing_verify.rs"
 required-features = ["libfuzzer"]
 test = false
 doc = false

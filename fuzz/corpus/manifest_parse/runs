@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "name": "runs",
+  "version": "0.5.0-rc.4",
+  "kind": "tool",
+  "summary": "Runs work under caps and keeps a run record.",
+  "description": "Runs a program in the directory the command was started from under a wall-time cap and a declared money cap, in its own process group that is ended as a group. Allows one active run per campaign name and appends every run to a local record in the adapter state directory. It has no network access.",
+  "tags": ["runs"],
+  "protocol": [1],
+  "min_daemon": "0.5.0-rc.4",
+  "exec": "oxidepm-runs",
+  "provides": {
+    "verbs": [
+      {
+        "name": "runs",
+        "summary": "List, show and verify the run record, or write a no-op run.",
+        "tier": "caution",
+        "mode": "relayed",
+        "writes": true,
+        "dry_run": true,
+        "max_runtime_secs": 30,
+        "args_summary": "list [--campaign NAME] [--limit N] | show RUN_ID | verify | noop CAMPAIGN"
+      },
+      {
+        "name": "runs-exec",
+        "summary": "Run a program under a wall cap and a money cap.",
+        "tier": "dangerous",
+        "mode": "relayed",
+        "writes": true,
+        "dry_run": true,
+        "max_runtime_secs": 3600,
+        "args_summary": "CAMPAIGN [--wall SECS] [--money-cap N --unit-cost N --unit-secs N] [--source ID] [--tree HASH] -- PROGRAM [ARGS...]"
+      }
+    ]
+  },
+  "permissions": {
+    "host": {"level": "read", "scope": "opted-in"},
+    "events": [],
+    "env_pass": [],
+    "network": {"mode": "none"},
+    "fs": {"read": ["any"], "write": ["$STATE", "$CWD"]},
+    "spawn": {"mode": "any"},
+    "memory_mb": 128,
+    "requires_enforcement": ["network", "fs_write"]
+  }
+}

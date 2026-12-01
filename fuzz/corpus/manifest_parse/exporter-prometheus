@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "name": "exporter-prometheus",
+  "version": "0.5.0-rc.4",
+  "kind": "service",
+  "summary": "Prometheus metrics for the apps OxidePM manages.",
+  "description": "Serves /metrics in the Prometheus text format on 127.0.0.1:9616. On each scrape it asks the daemon for the status of the apps (read access only) and never touches them. It listens on loopback unless its config.toml says otherwise, and any other address needs an access key in that file. If the daemon cannot be reached the answer is HTTP 503 and oxidepm_up 0.",
+  "tags": ["exporter"],
+  "protocol": [1],
+  "min_daemon": "0.1.0",
+  "exec": "oxidepm-exporter-prometheus",
+  "provides": {},
+  "permissions": {
+    "host": {"level": "read", "scope": "all"},
+    "events": [],
+    "env_pass": [],
+    "network": {"mode": "outbound", "hosts": [], "listen": ["127.0.0.1:9616"]},
+    "fs": {"read": ["$STATE"], "write": []},
+    "spawn": {"mode": "none"},
+    "memory_mb": 64,
+    "requires_enforcement": []
+  }
+}

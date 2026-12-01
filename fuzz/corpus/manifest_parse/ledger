@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "name": "ledger",
+  "version": "0.5.0-rc.4",
+  "kind": "service",
+  "summary": "Tracks roadmap progress and decisions.",
+  "description": "Maintains named roadmaps, decisions and their append-only history in the adapter state directory.",
+  "tags": ["ledger"],
+  "protocol": [1],
+  "min_daemon": "0.5.0-rc.4",
+  "exec": "oxidepm-ledger",
+  "provides": {
+    "verbs": [
+      {
+        "name": "ledger",
+        "summary": "Track roadmap rows and decisions, sign off stages, verify history, or lint a brief.",
+        "tier": "caution",
+        "mode": "relayed",
+        "writes": true,
+        "dry_run": true,
+        "max_runtime_secs": 30,
+        "args_summary": "show/stale NAME | add/set/undo | road new/undo | history | verify | stage | decision | lint | export NAME --format F"
+      }
+    ]
+  },
+  "permissions": {
+    "host": {"level": "read", "scope": "opted-in"},
+    "events": [],
+    "env_pass": [],
+    "network": {"mode": "none"},
+    "fs": {"read": ["$STATE"], "write": ["$STATE"]},
+    "spawn": {"mode": "none"},
+    "memory_mb": 128,
+    "requires_enforcement": ["network", "fs_read", "fs_write", "spawn"]
+  }
+}

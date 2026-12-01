@@ -1,0 +1,1 @@
+{"args":["server.js"],"binary_path":"/usr/bin/node","cwd":"/srv/web","extra_env":{"NODE_ENV":"production"},"program":"node"}

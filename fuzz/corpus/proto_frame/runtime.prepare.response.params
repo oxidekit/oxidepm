@@ -1,0 +1,1 @@
+{"notes":["lockfile found"],"steps":[{"argv":["npm","ci"],"capture":"none","capture_max":65536,"cwd":"/srv/web","description":"Install dependencies","env_add":{"CI":"1"},"id":"install","optional":true,"timeout_secs":600}]}

@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "name": "unreal",
+  "version": "0.5.0-rc.4",
+  "kind": "tool",
+  "summary": "Build, cook and run Unreal Engine projects with standard flags.",
+  "description": "Provides the unreal runtime (UnrealBuildTool, the automation tool, editor commandlets and packaged games, with the standard flags of the engine version) and the unreal command, which runs one of those programs from an engine directory you name, stops it at a time limit, keeps its log and prints a JSON result. The command starts engine programs, so it may run any program, read any file (the engine is read, not written) and write only in the directory you run it in and its own state directory. It has no network and passes no environment variables on.",
+  "tags": ["runtime", "unreal"],
+  "protocol": [1],
+  "min_daemon": "0.1.0",
+  "exec": "oxidepm-unreal",
+  "provides": {
+    "runtimes": ["unreal"],
+    "programs": ["Build.sh", "RunUAT.sh", "UnrealEditor-Cmd"],
+    "capture_programs": [],
+    "env_set": [],
+    "verbs": [
+      {
+        "name": "unreal",
+        "summary": "Run an Unreal build tool, commandlet or packaged game and report the result.",
+        "tier": "caution",
+        "mode": "relayed",
+        "writes": true,
+        "dry_run": true,
+        "max_runtime_secs": 3600,
+        "args_summary": "<ubt|uat|editor-cmd|game> [--engine DIR] [--exe FILE] [--project FILE] [--timeout SECS] [-- ARGS]"
+      }
+    ]
+  },
+  "permissions": {
+    "host": {"level": "read", "scope": "all"},
+    "events": [],
+    "env_pass": [],
+    "network": {"mode": "none"},
+    "fs": {"read": ["any"], "write": ["$CWD", "$STATE"]},
+    "spawn": {"mode": "any"},
+    "memory_mb": 512,
+    "requires_enforcement": ["network"]
+  }
+}

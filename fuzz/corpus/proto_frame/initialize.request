@@ -1,0 +1,1 @@
+{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"adapter":{"name":"notifier","version":"0.1.0"},"grant":{"level":"read","scope":"all"},"host":{"name":"oxidepmd","version":"0.4.0"},"kind":"service","limits":{"event_queue":1024,"max_in_flight":32,"max_line":262144},"paths":{"state":"/home/u/.oxidepm/adapters/state/notifier"},"protocols":[1]}}

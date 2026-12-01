@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "name": "explainer",
+  "kind": "service",
+  "version": "0.5.0-rc.4",
+  "summary": "Optional suggestions about alerts from a local model.",
+  "description": "Reads evidence bundles only and never reads logs. The model is off until you turn it on. It only talks to a model server on this machine. Its text is a suggestion and the adapter never acts on it.",
+  "tags": ["explainer"],
+  "protocol": [1],
+  "min_daemon": "0.5.0-rc.4",
+  "exec": "oxidepm-explainer",
+  "provides": {
+    "verbs": [
+      {
+        "name": "explain",
+        "summary": "Build evidence bundles and request or inspect model suggestions.",
+        "tier": "caution",
+        "mode": "relayed",
+        "writes": true,
+        "dry_run": true,
+        "max_runtime_secs": 120,
+        "args_summary": "status | bundle build --items JSON [--machine JSON] | bundle add JSON | bundles | run ID | list | show ID | verify"
+      }
+    ]
+  },
+  "permissions": {
+    "host": {"level": "read", "scope": "opted-in"},
+    "events": [],
+    "env_pass": [],
+    "network": {"mode": "outbound", "hosts": ["127.0.0.1", "localhost", "::1"]},
+    "fs": {"read": ["$STATE"], "write": ["$STATE"]},
+    "spawn": {"mode": "none"},
+    "memory_mb": 128,
+    "requires_enforcement": ["fs_read", "fs_write", "spawn"]
+  }
+}

@@ -1,0 +1,1 @@
+{"spec":{"args":[],"command":"server.js","cwd":"/srv/web","env":{},"instances":1,"name":"web","options":{},"ports":[],"runtime":"node","tags":[]},"steps_done":[{"exit_code":0,"id":"install","stderr":"","stdout":"added 10 packages"}]}

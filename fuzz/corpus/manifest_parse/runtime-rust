@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "name": "runtime-rust",
+  "version": "0.5.0-rc.4",
+  "kind": "tool",
+  "summary": "Build and run Rust apps: a single file with rustc, a project with cargo.",
+  "description": "Provides the rust runtime (one .rs file, compiled with rustc) and the cargo runtime (a Cargo project, built in release mode; cargo metadata tells which binary and where). It tells OxidePM which programs to run and OxidePM runs them, with your app's environment and a time limit; this adapter starts nothing itself, reads none of your files and has no network. The programs it asks for are cargo and rustc, and the binary they build.",
+  "tags": ["runtime"],
+  "protocol": [1],
+  "min_daemon": "0.1.0",
+  "exec": "oxidepm-runtime-rust",
+  "provides": {
+    "runtimes": ["rust", "cargo"],
+    "programs": ["cargo", "rustc"],
+    "capture_programs": ["cargo"],
+    "env_set": []
+  },
+  "permissions": {
+    "host": {"level": "read", "scope": "all"},
+    "events": [],
+    "env_pass": [],
+    "network": {"mode": "none"},
+    "fs": {"read": ["$STATE"], "write": []},
+    "spawn": {"mode": "none"},
+    "memory_mb": 64,
+    "requires_enforcement": ["network"]
+  }
+}

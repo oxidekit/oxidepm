@@ -1,6 +1,9 @@
 //! Entry points shared by the coverage-guided fuzz targets and the stable smoke runner. Each one
 //! takes arbitrary bytes, must never panic or hang, and checks what the daemon relies on.
 
+mod proto;
+pub use proto::{golden_signed, sign_body, index_parse, manifest_parse, proto_frame, proto_reader, signing_verify};
+
 use oxidepm_ipc::adapter::AdapterRequest;
 use oxidepm_ipc::server::{classify_line, Incoming, IpcConnection, ServerLimits};
 use oxidepm_ipc::session::{ClientLine, ServerLine};
@@ -16,6 +19,11 @@ pub const TARGETS: &[(&str, fn(&[u8]))] = &[
     ("ipc_frames", ipc_frames),
     ("ipc_request", ipc_request),
     ("session_line", session_line),
+    ("proto_frame", proto_frame),
+    ("proto_reader", proto_reader),
+    ("manifest_parse", manifest_parse),
+    ("index_parse", index_parse),
+    ("signing_verify", signing_verify),
 ];
 
 /// Longest input the framing target feeds through a socket pair.

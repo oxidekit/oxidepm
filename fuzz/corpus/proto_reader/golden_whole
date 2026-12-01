@@ -1,0 +1,29 @@
+ÿÿÿÿÿ{"jsonrpc":"2.0","method":"cancel","params":{"id":9}}
+{"id":6,"jsonrpc":"2.0","method":"command.invoke","params":{"actor":{"class":"human","label":"cli"},"argv":["--fix"],"cwd":"/srv/web","dry_run":true,"tty":false,"verb":"check"}}
+{"id":6,"jsonrpc":"2.0","result":{"exit_code":0,"result":{"problems":0}}}
+{"error":{"code":-32023,"data":{"code":"E_POLICY_DENIED"},"message":"outside the grant"},"id":7,"jsonrpc":"2.0"}
+{"error":{"code":-32022,"data":{"code":"E_ADAPTER_PROTOCOL","supported":[1]},"message":"unsupported protocol"},"id":1,"jsonrpc":"2.0"}
+{"jsonrpc":"2.0","method":"event","params":{"app":{"id":4,"name":"web"},"at":"2026-01-16T12:00:00.050Z","data":{"lines":[{"level":"warn","line":"[WARN] reconnecting after <redacted>","seq":21,"stream":"stderr","ts":"2026-01-16T12:00:00.001Z","untrusted":true}]},"family":"log","kind":"lines","seq":21}}
+{"jsonrpc":"2.0","method":"event","params":{"app":{"id":3,"name":"web","tags":["prod"]},"at":"2026-11-20T10:00:00Z","data":{"exit_code":1,"restarts":2},"dropped_before":4,"family":"lifecycle","kind":"crashed","options":{"chat":"ops"},"seq":17}}
+{"id":2,"jsonrpc":"2.0","method":"host.audit_note","params":{"text":"sent a message"}}
+{"id":5,"jsonrpc":"2.0","method":"host.request","params":{"request":{"handled_by_me":true,"offset":0,"state":"approved","type":"approval.list"}}}
+{"id":5,"jsonrpc":"2.0","result":{"response":{"approvals":[{"consumed_at":null,"created_at":"2030-01-01T12:00:00Z","decided_at":"2030-01-01T12:01:00Z","decider":"human:operator","decision_note":"Checked the row","expires_at":"2030-01-01T12:10:00Z","handler":"mover","id":"apr_0123456789abcdef0123456789abcdef","kind":"rows.move","payload":"{\"move\":\"row-7\",\"to\":\"done\"}","purpose":"Close the finished row","requester":"ai:planner","requester_via":"agent","state":"approved","subject":"Move row 7 to done","subject_sha256":"3263062ae1ee981326d1433f0fc3b4cb7dcdd46a212001395bc37584578f70e3"}],"type":"approvals"}}}
+{"id":6,"jsonrpc":"2.0","method":"host.request","params":{"request":{"handler":"mover","kind":"rows.move","payload":"{\"move\":\"row-7\",\"to\":\"done\"}","purpose":"Close the finished row","subject":"Move row 7 to done","subject_sha256":null,"ttl_secs":null,"type":"approval.request"}}}
+{"id":6,"jsonrpc":"2.0","result":{"response":{"approval":{"consumed_at":null,"created_at":"2030-01-01T12:00:00Z","decided_at":null,"decider":null,"decision_note":null,"expires_at":"2030-01-01T12:10:00Z","handler":"mover","id":"apr_0123456789abcdef0123456789abcdef","kind":"rows.move","payload":"{\"move\":\"row-7\",\"to\":\"done\"}","purpose":"Close the finished row","requester":"ai:planner","requester_via":"agent","state":"pending","subject":"Move row 7 to done","subject_sha256":"3263062ae1ee981326d1433f0fc3b4cb7dcdd46a212001395bc37584578f70e3"},"type":"approval"}}}
+{"id":4,"jsonrpc":"2.0","method":"host.request","params":{"request":{"app":{"by":"name","value":"worker"},"type":"clear_hold"}}}
+{"id":4,"jsonrpc":"2.0","result":{"response":{"message":"Hold cleared for worker","type":"ok"}}}
+{"id":1,"jsonrpc":"2.0","method":"host.request","params":{"dry_run":true,"request":{"selector":{"by":"name","value":"web"},"type":"stop"}}}
+{"id":1,"jsonrpc":"2.0","result":{"response":{"code":"E_POLICY_DENIED","message":"denied","type":"error"}}}
+{"id":3,"jsonrpc":"2.0","method":"host.request","params":{"request":{"app":{"by":"name","value":"worker"},"expires":"2030-01-01T12:00:00Z","gate_crash_restarts":true,"reason":"Waiting for maintenance","type":"set_hold"}}}
+{"id":3,"jsonrpc":"2.0","result":{"response":{"message":"Hold set for worker","type":"ok"}}}
+{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"adapter":{"name":"notifier","version":"0.1.0"},"grant":{"level":"read","scope":"all"},"host":{"name":"oxidepmd","version":"0.4.0"},"kind":"service","limits":{"event_queue":1024,"max_in_flight":32,"max_line":262144},"paths":{"state":"/home/u/.oxidepm/adapters/state/notifier"},"protocols":[1]}}
+{"id":1,"jsonrpc":"2.0","result":{"name":"notifier","protocol":1,"version":"0.1.0"}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"invoke.output","params":{"id":6,"stream":"stdout","text":"checking...\n"}}
+{"id":2,"jsonrpc":"2.0","method":"ping","params":{}}
+{"id":2,"jsonrpc":"2.0","result":{}}
+{"id":5,"jsonrpc":"2.0","method":"runtime.plan","params":{"spec":{"args":[],"command":"server.js","cwd":"/srv/web","env":{},"instances":1,"name":"web","options":{},"ports":[],"runtime":"node","tags":[]},"steps_done":[{"exit_code":0,"id":"install","stderr":"","stdout":"added 10 packages"}]}}
+{"id":5,"jsonrpc":"2.0","result":{"args":["server.js"],"binary_path":"/usr/bin/node","cwd":"/srv/web","extra_env":{"NODE_ENV":"production"},"program":"node"}}
+{"id":4,"jsonrpc":"2.0","method":"runtime.prepare","params":{"path_hint":"/usr/local/bin:/usr/bin","phase":"start","spec":{"args":["--port","3000"],"command":"server.js","cwd":"/srv/web","env":{"DATABASE_URL":"<redacted>"},"instances":1,"name":"web","options":{"node_args":["--max-old-space-size=512"]},"ports":[3000],"runtime":"node","tags":["prod"]}}}
+{"id":4,"jsonrpc":"2.0","result":{"notes":["lockfile found"],"steps":[{"argv":["npm","ci"],"capture":"none","capture_max":65536,"cwd":"/srv/web","description":"Install dependencies","env_add":{"CI":"1"},"id":"install","optional":true,"timeout_secs":600}]}}
+{"id":3,"jsonrpc":"2.0","method":"shutdown","params":{}}

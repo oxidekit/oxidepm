@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "name": "ui-web",
+  "version": "0.5.0-rc.4",
+  "kind": "service",
+  "summary": "The web API (REST and WebSocket) for the apps OxidePM manages.",
+  "description": "Serves a REST API and a WebSocket on 127.0.0.1:9615 for showing, restarting, stopping and reloading the apps that list ui-web under adapters. Every request, loopback included, needs an access key that is generated into its config.toml the first time it starts; the Host and Origin headers are checked; the WebSocket carries the daemon's lifecycle events. By default it cannot create or delete apps or flush logs. There is no TLS: put a proxy in front for anything but a trusted network.",
+  "tags": ["ui"],
+  "protocol": [1],
+  "min_daemon": "0.1.0",
+  "exec": "oxidepm-ui-web",
+  "provides": {
+    "verbs": [
+      {
+        "name": "web",
+        "summary": "Show where the web API listens; print or replace its access key.",
+        "tier": "caution",
+        "mode": "relayed",
+        "writes": true,
+        "dry_run": false,
+        "max_runtime_secs": 30,
+        "args_summary": "[status] | new-key | lanes"
+      }
+    ]
+  },
+  "permissions": {
+    "host": {"level": "lifecycle", "scope": "opted-in"},
+    "events": ["lifecycle"],
+    "env_pass": [],
+    "network": {"mode": "outbound", "hosts": [], "listen": ["127.0.0.1:9615"]},
+    "fs": {"read": ["$STATE"], "write": ["$STATE"]},
+    "spawn": {"mode": "none"},
+    "memory_mb": 64,
+    "requires_enforcement": []
+  }
+}

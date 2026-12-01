@@ -1,0 +1,1 @@
+{"id":5,"jsonrpc":"2.0","method":"host.request","params":{"request":{"handled_by_me":true,"offset":0,"state":"approved","type":"approval.list"}}}

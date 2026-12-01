@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "name": "deploy",
+  "version": "0.5.0-rc.4",
+  "kind": "tool",
+  "summary": "Deploy and inspect remote hosts over SSH.",
+  "description": "Provides the deploy (git pull, optional post-deploy command, remote oxidepm restart) and diff (remote git log, status and diff stat) commands over SSH. It has no daemon write access and writes nothing locally.",
+  "tags": ["deploy"],
+  "protocol": [1],
+  "min_daemon": "0.1.0",
+  "exec": "oxidepm-deploy",
+  "provides": {
+    "verbs": [
+      {
+        "name": "deploy",
+        "summary": "Deploy to a remote server via SSH (pull, optional post command, restart).",
+        "tier": "caution",
+        "mode": "relayed",
+        "writes": false,
+        "dry_run": true,
+        "max_runtime_secs": 300,
+        "args_summary": "<HOST> [--cwd DIR] [--branch BRANCH] [--restart TARGET] [--post CMD] [--remote-bin PATH]"
+      },
+      {
+        "name": "diff",
+        "summary": "Show recent commits and uncommitted changes on a remote server via SSH.",
+        "tier": "caution",
+        "mode": "relayed",
+        "writes": false,
+        "dry_run": true,
+        "max_runtime_secs": 120,
+        "args_summary": "<HOST> [--cwd DIR] [--count N]"
+      }
+    ]
+  },
+  "permissions": {
+    "host": {"level": "read", "scope": "all"},
+    "events": [],
+    "env_pass": ["SSH_AUTH_SOCK", "HOME"],
+    "connect_env_socket": ["SSH_AUTH_SOCK"],
+    "network": {"mode": "outbound", "hosts": []},
+    "fs": {"read": ["any"], "write": []},
+    "spawn": {"mode": "named", "names": ["ssh"]},
+    "memory_mb": 64,
+    "requires_enforcement": []
+  }
+}
