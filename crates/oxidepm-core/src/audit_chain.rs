@@ -60,6 +60,133 @@ pub fn first_break(lines: &[&str]) -> Option<usize> {
     None
 }
 
+#[derive(Debug)]
+pub struct Location {
+    pub file: String,
+    pub line: usize,
+    pub seq: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct Break {
+    pub at: Location,
+    pub reason: &'static str,
+}
+
+/// The retained records and the first problem found in the series, if any.
+#[derive(Debug, Default)]
+pub struct Verdict {
+    pub lines: usize,
+    pub first_ts: Option<String>,
+    pub last_ts: Option<String>,
+    pub head: Option<String>,
+    pub last_record: Option<Location>,
+    pub broken: Option<Break>,
+    pub window_starts_after_rotation: bool,
+    pub torn_last_lines: Vec<(String, usize)>,
+}
+
+/// Check raw audit lines ordered by file age and line number. The text excludes LF.
+pub fn verify(lines: &[(String, usize, String)]) -> Verdict {
+    let mut verdict = Verdict::default();
+    let mut records = Vec::new();
+    let mut sources = Vec::new();
+    let mut previous = None;
+    let mut first_problem = None;
+
+    for (index, (file, line, text)) in lines.iter().enumerate() {
+        let at = |seq| Location {
+            file: file.clone(),
+            line: *line,
+            seq,
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+            if lines.get(index + 1).is_none_or(|next| next.0 != *file) {
+                verdict.torn_last_lines.push((file.clone(), *line));
+                continue;
+            }
+            first_problem.get_or_insert_with(|| {
+                (
+                    index,
+                    Break {
+                        at: at(None),
+                        reason: "invalid JSON",
+                    },
+                )
+            });
+            continue;
+        };
+        let Some(seq) = value["seq"].as_u64() else {
+            first_problem.get_or_insert_with(|| {
+                (
+                    index,
+                    Break {
+                        at: at(None),
+                        reason: "invalid or missing sequence number",
+                    },
+                )
+            });
+            continue;
+        };
+        if let Some((previous_file, _, previous_seq)) = previous {
+            if previous_file == file && u64::checked_add(previous_seq, 1) != Some(seq) {
+                first_problem.get_or_insert_with(|| {
+                    (
+                        index,
+                        Break {
+                            at: at(Some(seq)),
+                            reason: "sequence gap",
+                        },
+                    )
+                });
+            }
+        }
+
+        let ts = value["ts"].as_str().map(str::to_owned);
+        if records.is_empty() {
+            verdict.first_ts.clone_from(&ts);
+            verdict.window_starts_after_rotation = value["prev"]
+                .as_str()
+                .map_or(seq > 1, |prev| prev != GENESIS);
+        }
+        verdict.last_ts = ts;
+        previous = Some((file, *line, seq));
+        records.push(text.as_str());
+        sources.push((index, seq));
+    }
+
+    if let Some(position) = first_break(&records) {
+        let (index, seq) = sources[position - 1];
+        if first_problem
+            .as_ref()
+            .is_none_or(|(earlier, _)| index < *earlier)
+        {
+            let (file, line, _) = &lines[index];
+            first_problem = Some((
+                index,
+                Break {
+                    at: Location {
+                        file: file.clone(),
+                        line: *line,
+                        seq: Some(seq),
+                    },
+                    reason: "previous hash does not match",
+                },
+            ));
+        }
+    }
+
+    verdict.lines = records.len();
+    verdict.head = records.last().map(|text| link(text.as_bytes()));
+    verdict.last_record = previous.map(|(file, line, seq)| Location {
+        file: file.clone(),
+        line,
+        seq: Some(seq),
+    });
+    verdict.broken = first_problem.map(|(_, broken)| broken);
+    verdict
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
