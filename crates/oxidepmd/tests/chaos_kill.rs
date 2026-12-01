@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use chaos::{kill9, restart_on, wait_for, Marker, Trigger, SEEDS};
+use chaos::{kill9, restart_on, wait_for, DirectoryCreates, Marker, Trigger, SEEDS};
 use common::daemon::{DaemonProc, Signal};
 use common::Harness;
 use nix::sys::stat::Mode;
@@ -618,4 +618,50 @@ fn kill_during_save_never_leaves_a_torn_file() {
             save_case.verify_recovery(&old);
         }
     }
+}
+
+#[test]
+#[ignore = "interrupted saves leave temporary files behind"]
+fn save_temp_files_do_not_accumulate() {
+    let (save_case, mut daemon) = SaveCase::new();
+    let home = &save_case.case.home;
+    // Keep the killed handles alive so their drop guards cannot sweep the recovering daemon's
+    // children. This test leaves the same home in place for every save.
+    let mut killed = Vec::new();
+    let mut interrupted = Vec::new();
+    for seed in SEEDS {
+        let trigger = Trigger::new(seed);
+        let mut creations = DirectoryCreates::watch(home);
+        let prefix = format!(".saved.json.{}.", daemon.pid());
+        thread::sleep(trigger.delay(4));
+        daemon.send_and_hang_up(json!({"type": "save"}));
+        let created = creations.wait_for(&prefix);
+        kill9(&mut daemon);
+        if let Ok(file) = fs::metadata(home.join(&created)) {
+            interrupted.push((seed, created, file.len()));
+        }
+        killed.push(daemon);
+
+        let saved = save_case.saved_names();
+        daemon = restart_on(home);
+        assert_running_set(&daemon, &save_case.marker, &save_case.names);
+        assert_eq!(save_case.saved_names(), saved);
+        let reply = daemon.rpc(json!({"type": "save"}));
+        assert_eq!(reply["type"], "saved", "{reply}");
+    }
+    let mut remaining: Vec<_> = fs::read_dir(home)
+        .expect("list daemon home")
+        .map(|entry| entry.expect("read daemon home entry").file_name())
+        .filter(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with(".saved.json.") && name.ends_with(".tmp")
+        })
+        .collect();
+    remaining.sort();
+    shutdown(&mut daemon);
+    assert!(
+        remaining.is_empty(),
+        "save temp files remained after daemon restart and a successful save: {remaining:?}; \
+         captured after SIGKILL (seed, file, bytes): {interrupted:?}"
+    );
 }

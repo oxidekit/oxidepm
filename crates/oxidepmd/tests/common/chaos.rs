@@ -110,3 +110,85 @@ impl Drop for Trigger {
         }
     }
 }
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+
+/// Watch for creations before sending the request, so a quick rename cannot hide the event.
+pub struct DirectoryCreates(File);
+
+impl DirectoryCreates {
+    pub fn watch(dir: &Path) -> Self {
+        let path = CString::new(dir.as_os_str().as_bytes()).expect("directory path");
+        // SAFETY: inotify_init1 takes flags and returns a newly owned descriptor on success.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        assert!(fd >= 0, "inotify_init1: {}", io::Error::last_os_error());
+        // SAFETY: fd is valid and ownership transfers to this File.
+        let file = unsafe { File::from_raw_fd(fd) };
+        // SAFETY: the live descriptor and NUL-terminated path remain valid for the call.
+        let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_CREATE) };
+        assert!(
+            watch >= 0,
+            "inotify_add_watch: {}",
+            io::Error::last_os_error()
+        );
+        Self(file)
+    }
+
+    pub fn wait_for(&mut self, prefix: &str) -> String {
+        let deadline = Instant::now() + CAP;
+        let mut buffer = [0_u8; 4096];
+        let mut poll = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            let ms = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis() as i32;
+            assert!(ms > 0, "timed out waiting for creation of {prefix}*");
+            // SAFETY: poll points to an initialized pollfd and the array length is one.
+            let ready = unsafe { libc::poll(&mut poll, 1, ms) };
+            if ready < 0 {
+                let error = io::Error::last_os_error();
+                assert_eq!(error.kind(), io::ErrorKind::Interrupted, "poll: {error}");
+                continue;
+            }
+            if ready == 0 {
+                continue;
+            }
+            let read = match self.0.read(&mut buffer) {
+                Ok(read) => read,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => panic!("read inotify events: {error}"),
+            };
+            let mut events = &buffer[..read];
+            let header = std::mem::size_of::<libc::inotify_event>();
+            while !events.is_empty() {
+                assert!(events.len() >= header, "incomplete inotify header");
+                // SAFETY: the full C header is readable. The byte buffer need not be aligned.
+                let event = unsafe {
+                    std::ptr::read_unaligned(events.as_ptr().cast::<libc::inotify_event>())
+                };
+                let (name, rest) = events[header..].split_at(event.len as usize);
+                if event.mask & libc::IN_CREATE != 0 {
+                    let name = CStr::from_bytes_until_nul(name).expect("inotify file name");
+                    if name.to_bytes().starts_with(prefix.as_bytes()) {
+                        return name.to_string_lossy().into_owned();
+                    }
+                }
+                events = rest;
+            }
+        }
+    }
+}
