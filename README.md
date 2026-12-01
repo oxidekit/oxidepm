@@ -449,6 +449,7 @@ Use `--allow-reserved-name` for locally built adapters with reserved names, as s
 | `policy set <selector> [--protected[=bool]] [--ai-control[=bool]]` | Change the policy markers of running apps without a restart, a cluster with its instances (see [AI-SAFETY](docs/AI-SAFETY.md)) |
 | `logs <name> [-f]` | View/follow logs |
 | `audit [--tail N] [--actor X] [--op X] [--since T] [--security]` | Read the audit log (works with the daemon down; `--json` prints one object per line; see [AI-SAFETY](docs/AI-SAFETY.md)) |
+| `audit --verify [--security] [--expect-head HEX]` | Check the retained audit chain and optionally compare its head with a journal checkpoint |
 | `approvals <list\|show\|approve\|deny>` | List, inspect and decide requests from agents and adapters ([Approval inbox](docs/APPROVALS.md)) |
 | `show <name> [--reveal]` | Detailed process info (`--reveal` also prints environment values and hook scripts) |
 | `monit` | Provided by the `ui-tui` adapter ([install the adapter](#optional-adapters)): the terminal dashboard (a session verb that runs on your terminal) |

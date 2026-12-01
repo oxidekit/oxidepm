@@ -241,6 +241,17 @@ A non-human actor is also rate limited: 50 requests a second (a burst of 100), a
 
 The files rotate at 10 MiB (5 MiB for the security file) and keep ten each. Each newly written line carries a hash of the previous complete line in its own series, including across rotation.
 
+Run `oxidepm audit --verify` to check the retained files oldest first, or add `--security` to check the security series. The links and sequence numbers reveal edits, deletions and reordering that break a link or leave a gap within a file. Hash checks start at the first linked record in a legacy series. The command reports when the oldest record starts after the beginning of the chain. Verification covers the kept files.
+
+```text
+$ oxidepm audit --verify
+audit chain ok: 240 lines from 2026-11-02T09:00:00.000Z to 2026-11-02T09:05:00.000Z, head b993f5a59042
+```
+
+A malformed last line of a file is skipped with a warning on stderr. Invalid JSON inside a file breaks verification. Exit status is 0 for a successful check, 3 for a broken chain or a head mismatch, and 1 for a read error. With `--json`, stdout contains one object with `file`, `ok`, `lines`, `first_ts`, `last_ts`, `head` and `break`. The head is the full 32 hex digits, or null when there are no records. A break includes `file`, `line`, `seq` and `reason`. Line numbers start at 1. A head mismatch in an empty series uses line 0. Warnings, including the retained-window notice in JSON mode, go to stderr.
+
+A process running under the daemon's Linux UID can rewrite an entire series and recompute every link. The daemon logs a checkpoint with the series filename, sequence number and full head under the `oxidepmd::audit` target every 200 records, at rotation and at clean shutdown. With systemd, these messages reach the journal. Compare a saved checkpoint with `oxidepm audit --verify --expect-head <hex>`, using the full hash or at least 12 hex digits from its start. This also detects a change to the final record or a removed suffix when comparing against the saved head. The comparison is with the current head, so later appends also change the result.
+
 ---
 
 ## Dry Run
