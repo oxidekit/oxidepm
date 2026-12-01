@@ -14,6 +14,8 @@ use oxidepm_core::{Error, Result};
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 use std::time::Duration;
 use tracing::{info, warn};
@@ -37,24 +39,28 @@ impl Database {
 
     /// Open the database at `path` and migrate it with `migrations`.
     ///
+    /// An existing file must have a SQLite header. A missing file is initialized.
     /// Refuses (`Error::StateIncompatible`) a home that only has the database of an
     /// older OxidePM, a file from a newer one, and a file that is not ours.
     pub async fn open(path: &Path, migrations: &[Migration]) -> Result<Self> {
         Self::open_inner(path, migrations, true).await
     }
 
-    /// Open (creating if needed) the adapter database at `path` with its own migrations. Same
-    /// file mode, backup and refusal rules as [`Database::open`]; the check for a database of an
-    /// older release belongs to `state.db` and is not made.
+    /// Open (creating if needed) the adapter database at `path` with its own migrations.
+    /// Uses the same file mode, migration and backup handling as [`Database::open`].
     pub async fn open_adapters(path: &Path) -> Result<Self> {
         Self::open_inner(path, schema::ADAPTERS_MIGRATIONS, false).await
     }
 
-    async fn open_inner(path: &Path, migrations: &[Migration], legacy_check: bool) -> Result<Self> {
+    async fn open_inner(
+        path: &Path,
+        migrations: &[Migration],
+        state_database: bool,
+    ) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             create_private_dir(parent)?;
         }
-        if legacy_check {
+        if state_database {
             check_legacy_file(path)?;
         }
         if !path.try_exists()? {
@@ -77,12 +83,12 @@ impl Database {
             match staged.persist_noclobber(path) {
                 Ok(_) => {}
                 // Another opener published its initialized database first.
-                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e.error.into()),
             }
         }
 
-        precreate_private(path)?;
+        prepare_database_file(path, state_database)?;
         let pool = connect(path).await?;
         if let Err(e) = Migrator::new(migrations).run(&pool, path).await {
             pool.close().await;
@@ -174,28 +180,56 @@ fn create_private_dir(dir: &Path) -> Result<()> {
         .map_err(|e| Error::DbError(format!("cannot create {}: {}", dir.display(), e)))
 }
 
-/// Create the file with mode 0600 before SQLite sees it (so it is never readable by
-/// others, not even for an instant), and tighten an existing one.
-fn precreate_private(path: &Path) -> Result<()> {
+/// Check the published state file and restrict database permissions before SQLite opens it.
+fn prepare_database_file(path: &Path, state_database: bool) -> Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let err =
-        |e: std::io::Error| Error::DbError(format!("cannot create {}: {}", path.display(), e));
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(err)?;
-    let mode = std::fs::metadata(path).map_err(err)?.permissions().mode() & 0o777;
+    let err = |e: io::Error| Error::DbError(format!("cannot prepare {}: {}", path.display(), e));
+    let file = if state_database {
+        let mut file = File::open(path).map_err(err)?;
+        check_state_header(&mut file, path)?;
+        file
+    } else {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(err)?
+    };
+    let mode = file.metadata().map_err(err)?.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
         warn!(
             "{} had mode {:04o}; restricting it to 0600",
             path.display(),
             mode
         );
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(err)?;
     }
     Ok(())
+}
+
+fn check_state_header(file: &mut File, path: &Path) -> Result<()> {
+    let mut header = [0; 16];
+    match file.read_exact(&mut header) {
+        Ok(()) if &header == b"SQLite format 3\0" => return Ok(()),
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
+        Err(e) => {
+            return Err(Error::DbError(format!(
+                "cannot read {}: {}",
+                path.display(),
+                e
+            )));
+        }
+    }
+    Err(Error::DbError(format!(
+        "{}: file is not a database (empty or missing SQLite header). Move it aside to start fresh \
+         (from the data directory, run mv state.db state.db.broken). Move aside state.db-wal and \
+         state.db-shm too if they exist. The next start creates an empty database. The startup \
+         resurrect restores the apps in saved.json. Stopped apps stored only in the database are lost.",
+        path.display()
+    )))
 }
 
 #[cfg(test)]
@@ -209,14 +243,21 @@ mod tests {
         let new = dir.path().join("new.db");
         let existing = dir.path().join("existing.db");
         std::fs::File::create(&existing).unwrap();
+        let pool = connect(&existing).await.unwrap();
+        sqlx::query("VACUUM").execute(&pool).await.unwrap();
+        pool.close().await;
         let invalid = [Migration {
             version: 1,
             up: "INVALID STATEMENT",
         }];
 
-        assert!(Database::open(&new, &invalid).await.is_err());
+        for path in [&new, &existing] {
+            assert!(matches!(
+                Database::open(path, &invalid).await,
+                Err(Error::DbError(message)) if message.contains("migration to v1 failed")
+            ));
+        }
         assert!(!new.exists());
-        assert!(Database::open(&existing, &invalid).await.is_err());
         assert!(existing.exists());
     }
 

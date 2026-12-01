@@ -73,7 +73,7 @@ async fn database_creates_a_missing_parent_private() {
 async fn loose_existing_db_file_is_tightened() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().join("state.db");
-    std::fs::write(&path, b"").unwrap();
+    Database::new(&path).await.unwrap().close().await;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     let db = Database::new(&path).await.unwrap();
     assert_eq!(mode(&path), 0o600);

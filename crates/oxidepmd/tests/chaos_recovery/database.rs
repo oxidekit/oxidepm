@@ -143,7 +143,7 @@ fn assert_running_and_stopped_apps(home: &Path) -> DateTime<Utc> {
     running.spec.created_at
 }
 
-fn assert_refuses_boot(home: &Path, diagnostic: &str) {
+fn assert_refuses_boot(home: &Path, diagnostic: &str) -> String {
     let saved = fs::read(home.join(SAVED)).unwrap();
     let mut daemon = DaemonProc::spawn_unready(home);
     let outcome = wait_for("a database startup refusal", POLL, || {
@@ -156,9 +156,28 @@ fn assert_refuses_boot(home: &Path, diagnostic: &str) {
         }
         daemon.try_exit()
     });
-    assert_eq!(outcome.code(), Some(1), "{}", daemon.stderr());
-    assert!(daemon.stderr().contains(diagnostic), "{}", daemon.stderr());
+    let stderr = daemon.stderr();
+    assert_eq!(outcome.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(diagnostic), "{stderr}");
     assert_eq!(fs::read(home.join(SAVED)).unwrap(), saved);
+    stderr
+}
+
+fn assert_damaged_database_refuses_boot(home: &Path, diagnostic: &str) {
+    let path = home.join(DB);
+    let before = fs::read(&path).unwrap();
+    let stderr = assert_refuses_boot(home, diagnostic);
+    for detail in [
+        path.to_str().unwrap(),
+        "mv state.db state.db.broken",
+        "Move aside state.db-wal and state.db-shm too if they exist",
+        "empty database",
+        "resurrect restores the apps in saved.json",
+        "Stopped apps stored only in the database are lost",
+    ] {
+        assert!(stderr.contains(detail), "missing {detail:?}: {stderr}");
+    }
+    assert_eq!(fs::read(path).unwrap(), before);
 }
 
 #[test]
@@ -238,28 +257,31 @@ fn invalid_database_header_refuses_boot() {
         .unwrap()
         .write_all(&[0; 16])
         .unwrap();
-    assert_refuses_boot(&case.home, "file is not a database");
+    assert_damaged_database_refuses_boot(&case.home, "file is not a database");
 }
 
 #[test]
-fn zero_length_database_restores_the_saved_apps() {
-    let case = clean_shutdown_fixture(true, false);
+fn moving_an_empty_database_aside_restores_the_saved_apps() {
+    let case = clean_shutdown_fixture(true, true);
     assert_eq!(saved_apps(&case.home)[0]["name"], "running");
     OpenOptions::new()
         .write(true)
         .truncate(true)
         .open(case.home.join(DB))
         .unwrap();
+    assert_damaged_database_refuses_boot(&case.home, "empty or missing SQLite header");
+    let broken = case.home.join("state.db.broken");
+    fs::rename(case.home.join(DB), &broken).unwrap();
     let mut daemon = restart_on(&case.home);
     let apps = status(&daemon);
     assert_eq!(apps.len(), 1, "registry did not recover: {apps:?}");
     assert_eq!(apps[0].spec.name, "running");
     assert_eq!(apps[0].state.status, AppStatus::Running);
     shutdown(&mut daemon);
+    assert_eq!(fs::metadata(broken).unwrap().len(), 0);
 }
 
 #[test]
-#[ignore = "an empty database currently starts with an empty registry when the saved list is empty"]
 fn zero_length_database_does_not_silently_drop_a_stopped_registry() {
     let case = clean_shutdown_fixture(false, true);
     OpenOptions::new()
@@ -267,7 +289,7 @@ fn zero_length_database_does_not_silently_drop_a_stopped_registry() {
         .truncate(true)
         .open(case.home.join(DB))
         .unwrap();
-    assert_refuses_boot(&case.home, "empty");
+    assert_damaged_database_refuses_boot(&case.home, "empty or missing SQLite header");
 }
 
 struct LockHolder(Child);
