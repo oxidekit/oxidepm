@@ -30,7 +30,7 @@ OxidePM is a process manager written in Rust for any runtime. Adapters add langu
 - **Process operations** — [Inspect status, reap job survivors, hold starts and approve agent requests](docs/recipes/core-status-hold-approve.md)
 - **Git clone & start** — The `git-start` adapter clones and launches projects, with optional dependency installation
 
-**Recipes** — [Install on Linux](docs/recipes/install-on-linux.md) · [Check processes, hold a start and approve an agent request](docs/recipes/core-status-hold-approve.md)
+**Recipes** — [Install on Linux](docs/recipes/install-on-linux.md) · [Check processes, hold a start and approve an agent request](docs/recipes/core-status-hold-approve.md) · [Share a prebuilt engine checkout with OverlayFS](docs/recipes/engine-views.md)
 
 ## Installation
 
