@@ -3,14 +3,25 @@
 OxidePM is a process manager written in Rust for any runtime. Adapters add language runtimes, tooling, and integrations.
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│ id │ name        │ mode  │ pid   │ ↺ │ status │ cpu  │ mem    │ uptime     │
-├────┼─────────────┼───────┼───────┼───┼────────┼──────┼────────┼────────────┤
-│  0 │ api         │ cargo │ 12345 │ 0 │ online │ 0.5% │ 24.2M  │ 2h         │
-│  1 │ web         │ npm   │ 12346 │ 2 │ online │ 1.2% │ 128.5M │ 45m        │
-│  2 │ worker      │ node  │ 12347 │ 0 │ online │ 0.1% │ 45.0M  │ 1d         │
-└─────────────────────────────────────────────────────────────────────────────┘
+╭────┬────────┬───────┬───────┬───┬────────┬──────┬────────┬────────╮
+│ id │ name   │ mode  │ pid   │ ↺ │ status │ cpu  │ mem    │ uptime │
+├────┼────────┼───────┼───────┼───┼────────┼──────┼────────┼────────┤
+│  0 │ api    │ cargo │ 12345 │ 0 │ online │ 0.5% │ 24.2M  │ 2h     │
+│  1 │ web    │ npm   │ 12346 │ 2 │ online │ 1.2% │ 128.5M │ 45m    │
+│  2 │ worker │ node  │ 12347 │ 0 │ online │ 0.1% │ 45.0M  │ 1d     │
+╰────┴────────┴───────┴───────┴───┴────────┴──────┴────────┴────────╯
 ```
+
+OxidePM runs on Linux only (x86_64 and aarch64, glibc). The latest stable release is
+[v0.4.0](https://github.com/oxidekit/oxidepm/releases/tag/v0.4.0). A 0.5.0 pre-release is
+under way; see [Release status](#release-status).
+
+## See it run
+
+Recordings of the real tool, with screens generated from it, are at
+[oxidepm.com/demos](https://oxidepm.com/demos/). The [Linux install recipe](docs/recipes/install-on-linux.md)
+and the [status, hold and approval recipe](docs/recipes/core-status-hold-approve.md) walk through the
+same commands in text.
 
 ## Features
 
@@ -26,11 +37,37 @@ OxidePM is a process manager written in Rust for any runtime. Adapters add langu
 - **Web API + Prometheus** — REST API and WebSocket from the `ui-web` adapter; the `/metrics` endpoint for Grafana comes from the `exporter-prometheus` adapter
 - **Multi-channel notifications** — Telegram, Discord, Slack, and signed HTTP webhooks, from the `notifier` adapter
 - **Self-update** — `oxidepm update` verifies and installs signed releases
-- **JSON output** — `--json` flag for machine-readable output on most commands
+- **JSON output** — `--json` flag for machine-readable output on most commands; [`status --json`](docs/STATUS-JSON.md) is versioned
 - **Process operations** — [Inspect status, reap job survivors, hold starts and approve agent requests](docs/recipes/core-status-hold-approve.md)
+- **Procfile import** — `oxidepm import procfile` turns a `Procfile` or `Procfile.dev` into a config ([guide](docs/PROCFILE.md))
+- **Approval inbox** — Agents and adapters can ask; you decide in the terminal with `oxidepm approvals` ([guide](docs/APPROVALS.md))
 - **Git clone & start** — The `git-start` adapter clones and launches projects, with optional dependency installation
 
 **Recipes** — [Install on Linux](docs/recipes/install-on-linux.md) · [Check processes, hold a start and approve an agent request](docs/recipes/core-status-hold-approve.md) · [Share a prebuilt engine checkout with OverlayFS](docs/recipes/engine-views.md)
+
+**More docs** — [Run a Procfile](docs/PROCFILE.md) · [Reaping job survivors](docs/REAPER.md) · [Approval inbox](docs/APPROVALS.md) · [JSON process status](docs/STATUS-JSON.md) · [AI safety](docs/AI-SAFETY.md) · [Adapter protocol](docs/ADAPTER-PROTOCOL.md) · [Testing](docs/TESTING.md) · [Benchmarks](docs/BENCHMARKS.md)
+
+## Release status
+
+| | Version | Notes |
+|---|---|---|
+| Stable | [v0.4.0](https://github.com/oxidekit/oxidepm/releases/tag/v0.4.0) | What the install script and `oxidepm update` pick by default |
+| Pre-release | [v0.5.0-rc.3](https://github.com/oxidekit/oxidepm/releases/tag/v0.5.0-rc.3) | The newest published pre-release; download it from the Releases page |
+| In development | 0.5.0-rc.4 | On the `prod` branch, not tagged or released |
+
+The install script and GitHub's latest release never choose a pre-release. To try one, set
+`OXIDEPM_VERSION` (for example `OXIDEPM_VERSION=0.5.0-rc.3`) or download it from the Releases page.
+
+**In the 0.5.0 pre-releases:** [holds](#hold-and-release) that park future launches of an app,
+the [approval inbox](docs/APPROVALS.md) with terminal `approvals` commands, [`reap`](#reap-job-survivors)
+for job survivors, [Procfile import](docs/PROCFILE.md), and [`status --json`](docs/STATUS-JSON.md).
+
+**On `prod` but not in any release yet:** live app log subscriptions for adapters that the
+operator has approved ([protocol](docs/ADAPTER-PROTOCOL.md)); a line under the status table
+that names held and waiting apps; a [container test script](docs/TESTING.md); an offline
+[benchmark harness](docs/BENCHMARKS.md) (no results are published here); fuzz targets for the daemon
+socket in `fuzz/`; concurrency stress tests; and the [Linux install recipe](docs/recipes/install-on-linux.md).
+Build from the `prod` branch to try them.
 
 ## Installation
 
@@ -262,6 +299,7 @@ oxidepm stop my-app
 |---------|-------------|
 | `start <target> [--check]` | Start a process, or every app in a config file. For a single target, `--check` runs preflight through the check adapter |
 | `git-start <url>` | Clone or update a repository and start it through the git-start adapter |
+| `import procfile [path] [--project NAME] [--port BASE] [--stdout] [--force]` | Convert a `Procfile` or `Procfile.dev` into `oxidepm.config.toml` ([guide](docs/PROCFILE.md)) |
 | `stop <selector>` | Stop process(es) |
 | `reap <app\|--all> [--list]` | End recorded job survivors, or preview them with `--list` |
 | `restart <selector>` | Hard restart process(es) |
@@ -269,10 +307,11 @@ oxidepm stop my-app
 | `hold <app> --reason <text> [--for <duration>] [--allow-crash-restarts]` | Park future launches of one app or cluster |
 | `release <app>` | Clear a launch hold |
 | `delete <selector>` | Remove from registry |
-| `status [--more\|--daemon]` | Show status table (`--more` adds cwd, port and the policy markers; `--daemon` shows the daemon itself: audit log state, agent socket, warnings) |
+| `status [--more\|--daemon\|--lanes]` | Show status table (`--more` adds cwd, port and the policy markers; `--daemon` shows the daemon itself: audit log state, agent socket, warnings; `--lanes` prints JSON with a lane object for each app). With `--json` it prints [versioned status](docs/STATUS-JSON.md) |
 | `policy set <selector> [--protected[=bool]] [--ai-control[=bool]]` | Change the policy markers of running apps without a restart, a cluster with its instances (see [AI-SAFETY](docs/AI-SAFETY.md)) |
 | `logs <name> [-f]` | View/follow logs |
 | `audit [--tail N] [--actor X] [--op X] [--since T] [--security]` | Read the audit log (works with the daemon down; `--json` prints one object per line; see [AI-SAFETY](docs/AI-SAFETY.md)) |
+| `approvals <list\|show\|approve\|deny>` | List, inspect and decide requests from agents and adapters ([Approval inbox](docs/APPROVALS.md)) |
 | `show <name> [--reveal]` | Detailed process info (`--reveal` also prints environment values and hook scripts) |
 | `monit` | Provided by the `ui-tui` adapter ([install the adapter](#optional-adapters)): the terminal dashboard (a session verb that runs on your terminal) |
 | `save [--force]` | Write `saved.json` from the apps that should be running (refused when that would blank a file that lists apps, unless `--force`) |
@@ -894,6 +933,8 @@ All data stored in `~/.oxidepm/` (the `OXIDEPM_HOME` environment variable names 
 | JSON config | ✅ | ✅ | Ecosystem file support |
 | Save/Resurrect | ✅ | ✅ | Save and restore process list |
 
+The PM2 column reflects PM2's documented features as we understand them; check PM2's own documentation before you decide.
+
 ### Why Choose OxidePM?
 
 **Choose OxidePM if you:**
@@ -923,7 +964,7 @@ Contributions welcome! Please open an issue or PR.
 
 CI checks dependencies for known security advisories.
 
-Run `cargo test --workspace` to execute the test suite; the daemon tests copy `oxidepmd` and `oxidepm-sandbox` into a private `0700` temporary directory so they pass even when the Cargo target directory is group-writable.
+Run `cargo test --workspace` to execute the test suite (see [Testing](docs/TESTING.md) for the container test of the core workflows); the daemon tests copy `oxidepmd` and `oxidepm-sandbox` into a private `0700` temporary directory so they pass even when the Cargo target directory is group-writable.
 
 ## License
 
