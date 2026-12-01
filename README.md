@@ -1104,6 +1104,10 @@ All data stored in `~/.oxidepm/` (the `OXIDEPM_HOME` environment variable names 
     └── app-hooks.log   # output of the app's hooks
 ```
 
+If `state.db` is empty or lacks a SQLite header, the daemon exits with status 1
+and records the error in `daemon.log`. To start fresh and restore the apps in
+`saved.json`, follow the steps in [Recovery after a crash](docs/REAPER.md#recovery-after-a-crash).
+
 </details>
 
 ## Comparison with PM2

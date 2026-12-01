@@ -73,8 +73,11 @@ intact. Durability across a power loss remains unverified.
 
 If the SQLite write-ahead log is missing, the checkpointed registry can still
 load. With a truncated log, SQLite replays complete transactions before the
-truncation. A database with a damaged header or missing final page causes the
-daemon to exit with an error. An exclusive SQLite lock also prevents startup
-until it is released. A zero-byte database can repopulate the running apps
-listed in `saved.json`. If the lost registry contained only stopped apps, the
-saved list is empty and the daemon can start with an empty registry.
+truncation. A database with a missing final page causes the daemon to exit with
+an error. An exclusive SQLite lock also prevents startup until it is released.
+
+If `state.db` is empty or lacks a SQLite header, the daemon exits with status 1
+and names the file. To start fresh, move it aside in the data directory with
+`mv state.db state.db.broken`. Move aside `state.db-wal` and `state.db-shm` if
+present. The next start creates an empty database and resurrects the apps in
+`saved.json`. Stopped apps stored only in the database are lost.
