@@ -629,3 +629,428 @@ async fn enabled_adapter_can_request_and_receive_its_own_approval_event() {
         .await
     );
 }
+
+// ---- requests addressed to an adapter ------------------------------------------------------
+
+const PAYLOAD: &str = r#"{"move":"row-7","to":"done","mark":"payload-text-marker"}"#;
+
+fn digest_of(text: &str) -> String {
+    oxidepm_core::approval::payload_digest(text)
+}
+
+fn handled(handler: &str, subject: &str) -> Value {
+    json!({
+        "type":"approval.request",
+        "kind":"ledger.move",
+        "subject":subject,
+        "purpose":"Move one row",
+        "handler":handler,
+        "payload":PAYLOAD
+    })
+}
+
+fn consume_handled(id: &Value, subject: &str, digest: &str) -> Value {
+    json!({"type":"approval.consume","id":id,"kind":"ledger.move","subject":subject,
+           "subject_sha256":digest})
+}
+
+fn main_ai(daemon: &DaemonProc, claim: &str, request: Value) -> Value {
+    daemon.rpc_on(&daemon.socket(), "approval", Some(claim), request)["response"].clone()
+}
+
+#[test]
+fn an_agent_can_address_a_request_to_an_adapter_with_a_payload() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = spawn_with_noninteractive_decisions(&tmp.path().join("home"));
+    let reply = agent(&daemon, Some("ai:planner"), handled("ledger", "move row 7"));
+    assert_eq!(reply["type"], "approval", "{reply}");
+    let row = &reply["approval"];
+    assert_eq!(row["handler"], "ledger");
+    assert_eq!(row["payload"], PAYLOAD);
+    assert_eq!(row["subject_sha256"], digest_of(PAYLOAD));
+    assert_eq!(row["state"], "pending");
+    let id = &row["id"];
+
+    // The requester and the person see handler and payload; another label sees nothing.
+    assert_eq!(show(&daemon, id), *row);
+    assert_eq!(
+        agent(
+            &daemon,
+            Some("ai:planner"),
+            json!({"type":"approval.show","id":id})
+        )["approval"],
+        *row
+    );
+    assert_eq!(
+        agent(
+            &daemon,
+            Some("ai:other"),
+            json!({"type":"approval.show","id":id})
+        )["code"],
+        "E_APPROVAL_NOT_FOUND"
+    );
+    let listed = daemon.rpc(json!({"type":"approval.list"}));
+    assert_eq!(listed["approvals"][0]["payload"], PAYLOAD, "{listed}");
+    assert_eq!(listed["approvals"][0]["handler"], "ledger", "{listed}");
+
+    // A request that names no handler is stored without the new fields.
+    let plain = agent(&daemon, Some("ai:planner"), request("release-notes"));
+    assert!(plain["approval"].get("handler").is_none(), "{plain}");
+    assert!(plain["approval"].get("payload").is_none(), "{plain}");
+}
+
+#[test]
+fn the_payload_digest_is_set_and_must_match_when_given_over_the_socket() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    let mut given = handled("ledger", "move row 7");
+    given["subject_sha256"] = json!(digest_of(PAYLOAD).to_uppercase());
+    let ok = agent(&daemon, Some("ai:planner"), given);
+    assert_eq!(ok["approval"]["subject_sha256"], digest_of(PAYLOAD), "{ok}");
+    let mut wrong = handled("ledger", "move row 7");
+    wrong["subject_sha256"] = json!("a".repeat(64));
+    let refused = agent(&daemon, Some("ai:planner"), wrong);
+    assert_eq!(refused["code"], "E_INVALID_SPEC", "{refused}");
+    assert!(refused["message"]
+        .as_str()
+        .unwrap()
+        .contains("does not match the payload"));
+}
+
+#[test]
+fn handler_and_payload_frames_are_checked_at_the_socket() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    let mut orphan = request("release-notes");
+    orphan["payload"] = json!("text");
+    let mut bad_name = handled("Ledger", "x");
+    bad_name["handler"] = json!("-ledger");
+    let mut long = handled("ledger", "x");
+    long["payload"] = json!("x".repeat(1025));
+    let mut unknown = handled("ledger", "x");
+    unknown["owner"] = json!("ledger");
+    for frame in [orphan, bad_name, long, unknown] {
+        assert_eq!(
+            agent(&daemon, Some("ai:planner"), frame)["code"],
+            "E_BAD_REQUEST"
+        );
+    }
+    for caller in [
+        agent(
+            &daemon,
+            Some("ai:planner"),
+            json!({"type":"approval.list","handled_by_me":true}),
+        ),
+        daemon.rpc(json!({"type":"approval.list","handled_by_me":true})),
+    ] {
+        assert_eq!(caller["code"], "E_INVALID_SPEC", "{caller}");
+    }
+    assert_eq!(
+        daemon.rpc(json!({"type":"approval.list"}))["approvals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn handler_pending_cap_is_enforced_over_the_sockets() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    for n in 0..16 {
+        let frame = handled("ledger", &format!("move row {n}"));
+        let reply = if n % 2 == 0 {
+            agent(&daemon, Some("ai:planner"), frame)
+        } else {
+            main_ai(&daemon, "ai:planner", frame)
+        };
+        assert_eq!(reply["type"], "approval", "{n}: {reply}");
+    }
+    let late = daemon.rpc(handled("ledger", "move row 99"));
+    assert_eq!(late["code"], "E_RATE_LIMITED", "{late}");
+    assert!(late["message"]
+        .as_str()
+        .unwrap()
+        .contains("the handler has too many pending approvals"));
+    assert_eq!(
+        daemon.rpc(handled("notes", "move row 1"))["type"],
+        "approval"
+    );
+}
+
+/// File and approve two requests for `handler` with a daemon that has no adapters, then stop it.
+/// Returns the ids: the first is claimed by the adapter later, the second is left approved.
+fn seed_approved_requests(home: &Path, handler: &str) -> (Value, Value) {
+    let mut daemon = spawn_with_noninteractive_decisions(home);
+    let mut ids = Vec::new();
+    for subject in ["move row 7", "move row 8"] {
+        let row = agent(&daemon, Some("ai:planner"), handled(handler, subject));
+        let id = row["approval"]["id"].clone();
+        assert_eq!(
+            daemon.rpc(decide(&id))["approval"]["state"],
+            "approved",
+            "{row}"
+        );
+        ids.push(id);
+    }
+    daemon.rpc(json!({"type":"kill"}));
+    assert!(daemon.wait_exit().success());
+    (ids[0].clone(), ids[1].clone())
+}
+
+fn host(request: Value) -> Value {
+    json!({"host_request": {"request": request}})
+}
+
+fn pause() -> Value {
+    json!({"sleep": {"ms": 300}})
+}
+
+/// The answers of the daemon to the adapter's host requests, in the order they were sent.
+fn host_answers(service: &common::fixture::Installed) -> Vec<Value> {
+    let mut answers: Vec<(u64, Value)> = service
+        .report()
+        .into_iter()
+        .filter(|entry| entry["what"] == "host_answer")
+        .map(|entry| {
+            (
+                entry["frame"]["id"].as_u64().unwrap(),
+                entry["frame"]["result"]["response"].clone(),
+            )
+        })
+        .collect();
+    answers.sort_by_key(|(id, _)| *id);
+    answers.into_iter().map(|(_, answer)| answer).collect()
+}
+
+async fn wait_for_answers(service: &common::fixture::Installed, count: usize) -> Vec<Value> {
+    use common::fixture::wait_until;
+    assert!(
+        wait_until(30, || host_answers(service).len() >= count).await,
+        "the adapter got {} of {count} answers",
+        host_answers(service).len()
+    );
+    host_answers(service)
+}
+
+#[tokio::test]
+async fn only_the_named_adapter_can_list_show_and_consume_a_handled_request() {
+    use common::fixture::{install, wait_adapter_state, wait_until, InstallSpec};
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let (first, second) = seed_approved_requests(&home, "ledger");
+    let digest = digest_of(PAYLOAD);
+    let service = install(
+        &home,
+        InstallSpec {
+            perms: Some(json!({"events": ["approval"]})),
+            ..InstallSpec::service(
+                "ledger",
+                json!([{"on": "initialize", "do": [
+                    "reply",
+                    host(json!({"type":"approval.list","handled_by_me":true})), pause(),
+                    host(json!({"type":"approval.show","id":first})), pause(),
+                    host(consume_handled(&first, "move row 7", &"b".repeat(64))), pause(),
+                    host(consume_handled(&first, "move row 7", &digest)), pause(),
+                    host(consume_handled(&first, "move row 7", &digest)), pause(),
+                    host(json!({"type":"approval.cancel","id":second})), pause(),
+                    host(json!({"type":"approval.list"}))
+                ]}]),
+            )
+        },
+    )
+    .await;
+    let vars = service.env();
+    let vars: Vec<_> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut daemon = DaemonProc::spawn_with_env(&home, &vars);
+    let answers = wait_for_answers(&service, 7).await;
+
+    let listed = answers[0]["approvals"].as_array().unwrap();
+    assert_eq!(listed.len(), 2, "{}", answers[0]);
+    assert!(listed
+        .iter()
+        .all(|row| row["handler"] == "ledger" && row["payload"] == PAYLOAD));
+    assert_eq!(answers[1]["approval"]["id"], first, "{}", answers[1]);
+    assert_eq!(answers[1]["approval"]["payload"], PAYLOAD);
+    assert_eq!(answers[2]["code"], "E_APPROVAL_CONFLICT", "{}", answers[2]);
+    assert_eq!(
+        answers[3]["approval"]["state"], "consumed",
+        "{}",
+        answers[3]
+    );
+    assert_eq!(answers[4]["code"], "E_APPROVAL_CONFLICT", "{}", answers[4]);
+    // an adapter handler cannot cancel, and the plain list is still its own requests only
+    assert_eq!(answers[5]["code"], "E_APPROVAL_NOT_FOUND", "{}", answers[5]);
+    assert_eq!(
+        answers[6]["approvals"].as_array().unwrap().len(),
+        0,
+        "{}",
+        answers[6]
+    );
+    assert!(wait_adapter_state(&daemon, "ledger", "ready", 20).await);
+
+    // The requester cannot consume the one still approved; it can still read it.
+    let refused = agent(
+        &daemon,
+        Some("ai:planner"),
+        consume_handled(&second, "move row 8", &digest),
+    );
+    assert_eq!(refused["code"], "E_APPROVAL_NOT_FOUND", "{refused}");
+    assert_eq!(show(&daemon, &second)["state"], "approved");
+    assert_eq!(
+        agent(
+            &daemon,
+            Some("ai:planner"),
+            json!({"type":"approval.show","id":second})
+        )["approval"]["handler"],
+        "ledger"
+    );
+    // Once approved, a request can no longer be cancelled.
+    assert_eq!(
+        daemon.rpc(json!({"type":"approval.cancel","id":second}))["code"],
+        "E_APPROVAL_CONFLICT",
+        "an approved request can no longer be cancelled"
+    );
+
+    // A new request reaches the handler as an event that does not carry the payload.
+    let created = agent(&daemon, Some("ai:planner"), handled("ledger", "move row 9"));
+    let created = created["approval"].clone();
+    let mut event = None;
+    assert!(
+        wait_until(20, || {
+            event = service.report().into_iter().find_map(|entry| {
+                let frame = &entry["frame"];
+                (entry["dir"] == "in"
+                    && frame["method"] == "event"
+                    && frame["params"]["family"] == "approval"
+                    && frame["params"]["kind"] == "created"
+                    && frame["params"]["data"]["id"] == created["id"])
+                    .then(|| frame.clone())
+            });
+            event.is_some()
+        })
+        .await,
+        "the handler got the created event"
+    );
+    let event = event.unwrap();
+    let data = event["params"]["data"].as_object().unwrap();
+    assert_eq!(
+        data.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["expires_at", "handler", "id", "kind", "requester", "state"]
+    );
+    assert_eq!(data["handler"], "ledger");
+    assert_eq!(data["requester"], "ai:planner");
+    let events: String = service
+        .report()
+        .iter()
+        .filter(|entry| entry["dir"] == "in" && entry["frame"]["method"] == "event")
+        .map(|entry| entry["frame"].to_string())
+        .collect();
+    assert!(!events.contains("payload-text-marker"), "{events}");
+
+    // The audit log names the handler and the digest and never the text.
+    daemon.rpc(json!({"type":"kill"}));
+    assert!(daemon.wait_exit().success());
+    for file in ["audit.jsonl", "audit-security.jsonl"] {
+        let text = std::fs::read_to_string(home.join("audit").join(file)).unwrap();
+        assert!(!text.contains("payload-text-marker"), "{file}");
+        let rows: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let entry = rows
+            .iter()
+            .find(|row| row["phase"] == "approval" && row["approval"]["id"] == created["id"])
+            .unwrap_or_else(|| panic!("no audit entry in {file}"));
+        assert_eq!(entry["approval"]["handler"], "ledger");
+        assert_eq!(entry["approval"]["payload_sha256"], digest);
+    }
+}
+
+#[tokio::test]
+async fn another_adapter_sees_nothing_of_it_and_cannot_address_or_decide() {
+    use common::fixture::{install, wait_adapter_state, InstallSpec};
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let (first, _second) = seed_approved_requests(&home, "ledger");
+    let digest = digest_of(PAYLOAD);
+    let service = install(
+        &home,
+        InstallSpec {
+            perms: Some(json!({"events": ["approval"]})),
+            ..InstallSpec::service(
+                "notes",
+                json!([{"on": "initialize", "do": [
+                    "reply",
+                    host(json!({"type":"approval.list","handled_by_me":true})), pause(),
+                    host(json!({"type":"approval.list"})), pause(),
+                    host(json!({"type":"approval.show","id":first})), pause(),
+                    host(consume_handled(&first, "move row 7", &digest)), pause(),
+                    host(json!({"type":"approval.cancel","id":first})), pause(),
+                    host(handled("ledger", "move row 1")), pause(),
+                    host(decide(&first))
+                ]}]),
+            )
+        },
+    )
+    .await;
+    let vars = service.env();
+    let vars: Vec<_> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let daemon = DaemonProc::spawn_with_env(&home, &vars);
+    let answers = wait_for_answers(&service, 7).await;
+    assert_eq!(
+        answers[0]["approvals"].as_array().unwrap().len(),
+        0,
+        "{}",
+        answers[0]
+    );
+    assert_eq!(
+        answers[1]["approvals"].as_array().unwrap().len(),
+        0,
+        "{}",
+        answers[1]
+    );
+    for index in [2, 3, 4] {
+        assert_eq!(
+            answers[index]["code"], "E_APPROVAL_NOT_FOUND",
+            "{}",
+            answers[index]
+        );
+    }
+    assert_eq!(answers[5]["code"], "E_POLICY_DENIED", "{}", answers[5]);
+    assert!(answers[5]["message"]
+        .as_str()
+        .unwrap()
+        .contains("cannot address"));
+    // a handled request still needs a person on the main socket: not an adapter
+    assert_eq!(answers[6]["code"], "E_POLICY_DENIED", "{}", answers[6]);
+    assert!(wait_adapter_state(&daemon, "notes", "ready", 20).await);
+
+    // The agent socket cannot decide it either, and it is still waiting to be claimed.
+    assert_eq!(
+        agent(&daemon, Some("ai:planner"), decide(&first))["code"],
+        "E_POLICY_DENIED"
+    );
+    assert_eq!(show(&daemon, &first)["state"], "approved");
+}
+
+#[test]
+fn a_handled_request_still_needs_a_human_decision_on_the_main_socket() {
+    let tmp = TempDir::new().unwrap();
+    // Without the explicit setting nothing decides without a terminal.
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    let row = agent(&daemon, Some("ai:planner"), handled("ledger", "move row 7"));
+    let id = &row["approval"]["id"];
+    for reply in [
+        agent(&daemon, Some("ai:planner"), decide(id)),
+        agent(&daemon, None, decide(id)),
+        main_ai(&daemon, "ai:planner", decide(id)),
+        daemon.rpc(decide(id)),
+    ] {
+        assert_eq!(reply["code"], "E_POLICY_DENIED", "{reply}");
+    }
+    assert_eq!(show(&daemon, id)["state"], "pending");
+}
