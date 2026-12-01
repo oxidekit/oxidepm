@@ -27,35 +27,6 @@ pub const MAX_INPUT: usize = 1024 * 1024;
 /// The line limit of the daemon's adapter readers.
 pub const READER_MAX_LINE: usize = 256 * 1024;
 
-/// Equal as JSON, except that two floating point numbers count as equal when they are within a
-/// few units in the last place. The JSON parser does not round every long decimal exactly, so a
-/// float that is written and read again can move by one unit; that is a known property of the
-/// parser (see the ignored test in the adapter protocol crate), not what this target looks for.
-fn same_value(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => {
-            if x == y {
-                return true;
-            }
-            match (x.as_f64(), y.as_f64()) {
-                (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
-                    (x - y).abs() <= x.abs().max(y.abs()) * 1e-14
-                }
-                _ => false,
-            }
-        }
-        (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_value(x, y))
-        }
-        (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .all(|(k, v)| y.get(k).is_some_and(|w| same_value(v, w)))
-        }
-        _ => a == b,
-    }
-}
-
 /// Decode `params` as `T`. What decodes must serialise to a value that decodes to the same value.
 fn typed_roundtrip<T: Serialize + DeserializeOwned>(params: &oxidepm_adapter_proto::Params) {
     if let Ok(value) = from_params::<T>(params) {
@@ -66,9 +37,10 @@ fn typed_roundtrip<T: Serialize + DeserializeOwned>(params: &oxidepm_adapter_pro
         };
         let again: T = from_params(&map).expect("a serialised value decodes again");
         let second = serde_json::to_value(&again).expect("it serialises again");
-        assert!(
-            same_value(&first, &second),
-            "params roundtrip of {}: {first} is not {second}",
+        assert_eq!(
+            first,
+            second,
+            "params roundtrip of {}",
             std::any::type_name::<T>()
         );
     }
@@ -109,10 +81,7 @@ pub fn proto_frame(data: &[u8]) {
             "an encoded frame is one line"
         );
         let again = parse_frame(&line[..line.len() - 1]).expect("an encoded frame decodes");
-        assert!(
-            same_value(&again.to_value(), &frame.to_value()),
-            "frame roundtrip: {again:?} is not {frame:?}"
-        );
+        assert_eq!(again, frame, "frame roundtrip");
         let _ = frame.method();
         let _ = frame.encode_limited(READER_MAX_LINE);
         match &frame {
