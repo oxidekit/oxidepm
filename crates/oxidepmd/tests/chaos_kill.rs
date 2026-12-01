@@ -114,6 +114,30 @@ fn readiness(script: &str) -> HealthCheck {
     }
 }
 
+fn start(daemon: &DaemonProc, spec: AppSpec) {
+    let reply = daemon.rpc(json!({"type": "start", "spec": spec}));
+    assert_eq!(reply["type"], "started", "{reply}");
+}
+
+fn open_gate(gate: &Path) {
+    // A regular file in place of the FIFO lets the next child pass the readiness gate.
+    let open_gate = gate.with_extension("open");
+    fs::write(&open_gate, "go\n").expect("write open gate");
+    fs::rename(open_gate, gate).expect("open gate for the next child");
+}
+
+fn assert_swept_and_restored(daemon: &DaemonProc, marker: &Marker, old: &[(&str, u32, u64)]) {
+    let mut recovered = Vec::new();
+    for &(name, old_pid, old_ticks) in old {
+        let pid = expect_running(daemon, name);
+        assert_ne!(pid, old_pid, "{name} still has its old PID");
+        assert_reaped(old_pid, old_ticks);
+        recovered.push((name, pid));
+    }
+    marker.assert_pids(&recovered.iter().map(|&(_, pid)| pid).collect::<Vec<_>>());
+    assert_pid_records(daemon, &recovered);
+}
+
 #[test]
 fn kill_during_start_sweeps_the_unready_child_and_restores_one_instance() {
     for seed in SEEDS {
@@ -132,8 +156,7 @@ fn kill_during_start_sweeps_the_unready_child_and_restores_one_instance() {
         spec.health_check = Some(readiness("test -s app.ready"));
 
         let mut daemon = restart_on(&case.home);
-        let reply = daemon.rpc(json!({"type": "start", "spec": spec}));
-        assert_eq!(reply["type"], "started", "{reply}");
+        start(&daemon, spec);
         let old_pid = trigger.at(&mut daemon, "child spawned and still unready", |daemon| {
             (case.dir().join("spawned").exists() && !case.dir().join("app.ready").exists())
                 .then(|| pid_in(daemon, "app", AppStatus::Starting))
@@ -144,16 +167,89 @@ fn kill_during_start_sweeps_the_unready_child_and_restores_one_instance() {
         marker.assert_pids(&[old_pid]);
         assert_pid_records(&daemon, &[("app", old_pid)]);
 
-        // A regular file in place of the FIFO lets the next child pass the readiness gate.
-        let open_gate = case.dir().join("open-gate");
-        fs::write(&open_gate, "go\n").expect("write open gate");
-        fs::rename(open_gate, gate).expect("open gate for the next child");
+        open_gate(&gate);
         let mut recovered = restart_on(&case.home);
-        let new_pid = expect_running(&recovered, "app");
-        assert_ne!(new_pid, old_pid);
-        assert_reaped(old_pid, old_ticks);
-        marker.assert_pids(&[new_pid]);
-        assert_pid_records(&recovered, &[("app", new_pid)]);
+        assert_swept_and_restored(&recovered, &marker, &[("app", old_pid, old_ticks)]);
+        shutdown(&mut recovered);
+    }
+}
+
+#[test]
+fn kill_during_start_with_pending_probe_sweeps_and_restores_one_instance() {
+    for seed in SEEDS {
+        let trigger = Trigger::new(seed);
+        let case = Case::new();
+        let marker = Marker::new();
+        let mut spec = case.shell("app", format!("exec sleep {}", marker.duration()));
+        spec.health_check = Some(readiness(": > probe-ran; test -f probe-ready"));
+
+        let mut daemon = restart_on(&case.home);
+        start(&daemon, spec);
+        let old_pid = trigger.at(&mut daemon, "first readiness probe to run", |daemon| {
+            if case.dir().join("probe-ran").exists() {
+                pid_in(daemon, "app", AppStatus::Starting)
+            } else {
+                None
+            }
+        });
+        let old_ticks = start_ticks(old_pid);
+        marker.assert_pids(&[old_pid]);
+
+        fs::write(case.dir().join("probe-ready"), "").expect("allow the readiness probe to pass");
+        let mut recovered = restart_on(&case.home);
+        assert_swept_and_restored(&recovered, &marker, &[("app", old_pid, old_ticks)]);
+        shutdown(&mut recovered);
+    }
+}
+
+#[test]
+fn kill_during_start_of_second_cluster_instance_sweeps_and_restores_both_once() {
+    for seed in SEEDS {
+        let trigger = Trigger::new(seed);
+        let case = Case::new();
+        let gate = case.dir().join("second-ready-gate");
+        mkfifo(&gate, Mode::S_IRUSR | Mode::S_IWUSR).expect("create second instance gate");
+        let marker = Marker::new();
+        let mut spec = case.shell(
+            "cluster",
+            format!(
+                "if [ \"$OPM_INSTANCE_ID\" = 1 ]; then \
+                     : > second-spawned; read -r go < second-ready-gate; \
+                 fi; echo ready > \"$OPM_APP_NAME.ready\"; exec sleep {}",
+                marker.duration()
+            ),
+        );
+        spec.instances = 2;
+        spec.health_check = Some(readiness("test -s \"$OPM_APP_NAME.ready\""));
+
+        let mut daemon = restart_on(&case.home);
+        start(&daemon, spec);
+        let first_pid = expect_running(&daemon, "cluster-0");
+        let second_pid = trigger.at(
+            &mut daemon,
+            "the second instance to spawn and wait for readiness",
+            |daemon| {
+                if case.dir().join("second-spawned").exists() {
+                    pid_in(daemon, "cluster-1", AppStatus::Starting)
+                } else {
+                    None
+                }
+            },
+        );
+        assert!(!case.dir().join("cluster-1.ready").exists());
+        marker.assert_pids(&[first_pid, second_pid]);
+        assert_pid_records(
+            &daemon,
+            &[("cluster-0", first_pid), ("cluster-1", second_pid)],
+        );
+        let old = [
+            ("cluster-0", first_pid, start_ticks(first_pid)),
+            ("cluster-1", second_pid, start_ticks(second_pid)),
+        ];
+
+        open_gate(&gate);
+        let mut recovered = restart_on(&case.home);
+        assert_swept_and_restored(&recovered, &marker, &old);
         shutdown(&mut recovered);
     }
 }
