@@ -76,7 +76,7 @@ MOCK
             printf '%s\n' "$binary for $target" > "$input/$binary"
             chmod 0644 "$input/$binary"
         done
-        touch "$input/LICENSE-MIT" "$input/LICENSE-APACHE"
+        touch "$input/LICENSE-APACHE"
         printf '{"target":"%s"}\n' "$target" > "$input/adapters/index.json"
         (cd "$input/adapters" && sha256sum index.json > SHA256SUMS)
     done
@@ -173,7 +173,7 @@ test_pkgbuild() {
     src="$work/oxidepm-${tag#v}"
     mkdir -p "$src/target/release" "$work/pkg"
     touch "$src/target/release/oxidepm" "$src/target/release/oxidepmd" \
-        "$src/target/release/oxidepm-sandbox" "$src/LICENSE-MIT" "$src/LICENSE-APACHE"
+        "$src/target/release/oxidepm-sandbox" "$src/LICENSE-APACHE"
     printf '{}\n' > "$work/bundle/index.json"
     (cd "$work/bundle" && sha256sum index.json > SHA256SUMS)
     printf '%s\n' 'test bundle signature' > "$work/bundle/SHA256SUMS.minisig"

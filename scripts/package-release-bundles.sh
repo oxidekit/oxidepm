@@ -42,7 +42,7 @@ package_bundle() {
         "$pkg/usr/share/oxidepm/adapters" "$pkg/usr/share/doc/oxidepm"
     install -m0755 "$input/"{oxidepm,oxidepmd,oxidepm-sandbox} "$pkg/usr/bin/"
     install -m0644 "$input/adapters/"* "$pkg/usr/share/oxidepm/adapters/"
-    install -m0644 "$input/"{LICENSE-MIT,LICENSE-APACHE} "$pkg/usr/share/doc/oxidepm/"
+    install -m0644 "$input/LICENSE-APACHE" "$pkg/usr/share/doc/oxidepm/"
 
     cat > "$pkg/DEBIAN/control" <<EOF
 Package: oxidepm
@@ -84,7 +84,7 @@ EOF
 
     tar --owner=0 --group=0 --numeric-owner -czf "$input/oxidepm-$target.tar.gz" \
         -C "$pkg/usr/bin" oxidepm oxidepmd oxidepm-sandbox \
-        -C "$pkg/usr" share/oxidepm -C "$pkg/usr/share/doc/oxidepm" LICENSE-MIT LICENSE-APACHE
+        -C "$pkg/usr" share/oxidepm -C "$pkg/usr/share/doc/oxidepm" LICENSE-APACHE
     tar --owner=0 --group=0 --numeric-owner -czf "$input/oxidepm-adapters-$target.tar.gz" \
         -C "$pkg/usr/share/oxidepm/adapters" .
     printf 'dpkg\n' > "$pkg/usr/share/oxidepm/packaged-by"

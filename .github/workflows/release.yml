@@ -60,7 +60,7 @@ jobs:
         working-directory: oxidepm
         run: |
           mkdir release-input
-          cp "target/$TARGET/release/"{oxidepm,oxidepmd,oxidepm-sandbox} LICENSE-MIT LICENSE-APACHE release-input/
+          cp "target/$TARGET/release/"{oxidepm,oxidepmd,oxidepm-sandbox} LICENSE-APACHE release-input/
           cp -R share/oxidepm/adapters release-input/adapters
 
       - uses: actions/upload-artifact@v4
