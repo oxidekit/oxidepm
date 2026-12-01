@@ -23,6 +23,15 @@ pub const DEFAULT_LAUNCH_CONCURRENCY: usize = 4;
 /// Accepted values of `launch_concurrency`.
 pub const LAUNCH_CONCURRENCY_RANGE: RangeInclusive<usize> = 1..=64;
 
+/// Whether to discover job descendants through a delegated cgroup v2 hierarchy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CgroupMode {
+    #[default]
+    Off,
+    Auto,
+}
+
 /// What `daemon.toml` may contain.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +42,7 @@ struct RawDaemonConfig {
     reuse_plan: Option<bool>,
     approval_max_ttl_secs: Option<u64>,
     approval_allow_noninteractive: Option<bool>,
+    reaper_cgroup: Option<CgroupMode>,
 }
 
 /// Daemon settings with defaults applied.
@@ -54,6 +64,8 @@ pub struct DaemonConfig {
     pub approval_max_ttl_secs: u64,
     /// Allow otherwise authorized main-socket callers to decide without a terminal. Default false.
     pub approval_allow_noninteractive: bool,
+    /// Try cgroup v2 discovery for job survivors. Default off.
+    pub reaper_cgroup: CgroupMode,
 }
 
 impl Default for DaemonConfig {
@@ -65,6 +77,7 @@ impl Default for DaemonConfig {
             reuse_plan: true,
             approval_max_ttl_secs: crate::approval::HARD_MAX_TTL_SECS,
             approval_allow_noninteractive: false,
+            reaper_cgroup: CgroupMode::Off,
         }
     }
 }
@@ -122,6 +135,7 @@ impl DaemonConfig {
             reuse_plan: raw.reuse_plan.unwrap_or(true),
             approval_max_ttl_secs,
             approval_allow_noninteractive: raw.approval_allow_noninteractive.unwrap_or(false),
+            reaper_cgroup: raw.reaper_cgroup.unwrap_or_default(),
         })
     }
 }
@@ -212,6 +226,22 @@ mod tests {
     fn unknown_keys_are_errors_that_name_them() {
         let err = DaemonConfig::parse("shutdown_budget = 30").unwrap_err();
         assert!(err.to_string().contains("shutdown_budget"), "{err}");
+    }
+
+    #[test]
+    fn reaper_cgroup_accepts_off_and_auto() {
+        assert_eq!(DaemonConfig::default().reaper_cgroup, CgroupMode::Off);
+        for (value, mode) in [("off", CgroupMode::Off), ("auto", CgroupMode::Auto)] {
+            let config = DaemonConfig::parse(&format!("reaper_cgroup = \"{value}\"")).unwrap();
+            assert_eq!(config.reaper_cgroup, mode);
+        }
+        let err = DaemonConfig::parse("reaper_cgroup = \"on\"")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("reaper_cgroup") && err.contains("off") && err.contains("auto"),
+            "{err}"
+        );
     }
 
     #[test]
