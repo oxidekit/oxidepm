@@ -86,6 +86,13 @@ fn read_pid(path: PathBuf) -> u32 {
         .unwrap()
 }
 
+async fn read_app_pid(h: &Harness, file: &str) -> u32 {
+    let path = h.file(file);
+    tokio::task::spawn_blocking(move || read_pid(path))
+        .await
+        .unwrap()
+}
+
 fn membership(pid: u32) -> io::Result<String> {
     fs::read_to_string(format!("/proc/{pid}/cgroup"))
 }
@@ -441,13 +448,7 @@ async fn spawn_escaped(h: &Harness, marker: &str, auto: bool) -> (u32, u32) {
         ))
         .await
         .unwrap();
-    let ready = h.file("escaped.pid");
-    h.wait_file(&ready).await;
-    let pid = std::fs::read_to_string(ready)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = read_app_pid(h, "escaped.pid").await;
     h.sup.scan_reap_jobs();
     (id, pid)
 }
@@ -713,13 +714,7 @@ async fn a_child_started_just_after_a_quiet_period_is_still_tracked() {
         .unwrap();
     stay_quiet().await;
     std::fs::write(&go, b"\n").unwrap();
-    let ready = h.file("escaped.pid");
-    h.wait_file(&ready).await;
-    let pid: u32 = std::fs::read_to_string(ready)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = read_app_pid(&h, "escaped.pid").await;
     h.eventually(
         "the detached sleeper has started",
         Duration::from_secs(3),
@@ -737,6 +732,13 @@ async fn a_child_started_just_after_a_quiet_period_is_still_tracked() {
         .unwrap()
         .parse()
         .unwrap();
+    // Keep the parent link available until the background scan has seen the sleeper.
+    h.eventually(
+        "the reaper has tracked the sleeper",
+        common::WAIT_CAP,
+        || h.sup.reap_tracks_member(id, pid),
+    )
+    .await;
     std::fs::write(&detach_hold, b"\n").unwrap();
     h.eventually("the launcher has left", Duration::from_secs(5), || {
         has_exited(parent)
@@ -780,19 +782,9 @@ async fn a_child_that_forks_calls_setsid_and_loses_its_parent_inside_the_slow_wi
         .unwrap();
     stay_quiet().await;
     std::fs::write(&go, b"\n").unwrap();
-    let ready = h.file("escaped.pid");
-    h.wait_file(&ready).await;
-    let pid: u32 = std::fs::read_to_string(ready)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = read_app_pid(&h, "escaped.pid").await;
     // Wait until the member is gone, so the child really has lost its parent.
-    let member_pid: u32 = std::fs::read_to_string(h.file("member.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let member_pid = read_app_pid(&h, "member.pid").await;
     h.eventually("the member has left", Duration::from_secs(5), || {
         has_exited(member_pid)
     })

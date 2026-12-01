@@ -421,6 +421,11 @@ impl Supervisor {
         self.ctx.reaper.index_reads()
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub fn reap_tracks_member(&self, id: u32, pid: u32) -> bool {
+        self.ctx.reaper.tracks_member(id, pid)
+    }
+
     pub(crate) async fn reap(
         &self,
         ids: &[u32],

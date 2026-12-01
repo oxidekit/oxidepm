@@ -597,6 +597,14 @@ impl Reaper {
         self.index_reads.load(Ordering::Relaxed)
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn tracks_member(&self, id: u32, pid: u32) -> bool {
+        self.jobs
+            .lock()
+            .values()
+            .any(|job| job.app.id == id && job.members.contains_key(&pid))
+    }
+
     fn read_index(&self) -> Option<ProcIndex> {
         self.index_reads.fetch_add(1, Ordering::Relaxed);
         ProcIndex::read()
