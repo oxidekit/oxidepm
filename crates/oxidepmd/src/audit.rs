@@ -186,6 +186,12 @@ pub struct ApprovalAudit {
     pub subject_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decider: Option<String>,
+    /// The adapter the request is addressed to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handler: Option<String>,
+    /// The digest of the payload. The text itself is never logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_sha256: Option<String>,
 }
 
 impl ApprovalAudit {
@@ -198,6 +204,11 @@ impl ApprovalAudit {
             subject: truncate_chars(&row.subject, 100),
             subject_sha256: row.subject_sha256.clone(),
             decider: row.decider.clone(),
+            handler: row.handler.clone(),
+            payload_sha256: row
+                .payload
+                .as_deref()
+                .map(oxidepm_core::approval::payload_digest),
         }
     }
 }
@@ -372,6 +383,8 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "subject",
     "subject_sha256",
     "decider",
+    "handler",
+    "payload_sha256",
 ];
 
 /// `s` cut to `max` characters.
@@ -1791,6 +1804,8 @@ mod tests {
             subject: "release notes".into(),
             subject_sha256: Some("a".repeat(64)),
             decider: Some("human:operator".into()),
+            handler: Some("ledger".into()),
+            payload_sha256: Some("c".repeat(64)),
         });
         r.hold = Some(HoldAudit {
             reason_sha256: Some("a".repeat(64)),

@@ -22,7 +22,7 @@
 //! `lifecycle` events are the core's [`LifecycleEvent`]s and
 //! carry its daemon-wide sequence number. `adapter` events (an adapter started, exited, was
 //! killed, failed) have no app and no spec: they are a type of their own with their own counter
-//! ([`AdapterEvent`]). `approval` events are delivered to the requesting adapter. Each
+//! ([`AdapterEvent`]). `approval` events are delivered to the requesting adapter and to the adapter a request is addressed to. Each
 //! family has its own sequence space.
 //!
 //! What an event may hold is an allow-list written out in [`lifecycle_params`]; it is never made
@@ -759,24 +759,39 @@ impl EventHub {
         }
     }
 
-    /// An adapter may subscribe to changes to its own approvals.
+    /// An adapter may subscribe to changes to its own approvals and to the ones addressed to it.
+    /// The payload never travels in an event: the handler lists and shows the row for it.
     pub(crate) fn publish_approval(&self, approval: &Approval) {
-        let Some(name) = approval.requester.strip_prefix("adapter:") else {
-            return;
-        };
+        let requester = approval.requester.strip_prefix("adapter:");
+        if let Some(name) = requester {
+            self.offer_approval(name, approval, false);
+        }
+        if let Some(handler) = approval
+            .handler
+            .as_deref()
+            .filter(|h| Some(*h) != requester)
+        {
+            self.offer_approval(handler, approval, true);
+        }
+    }
+
+    fn offer_approval(&self, name: &str, approval: &Approval, with_handler: bool) {
         let queues = self.queues.read();
         let Some(queue) = queues.get(name).filter(|queue| queue.approval) else {
             return;
         };
         let seq = queue.approval_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        queue.offer(true, 512, || {
-            let data = Map::from_iter([
+        queue.offer(true, 576, || {
+            let mut data = Map::from_iter([
                 ("id".into(), json!(approval.id)),
                 ("kind".into(), json!(approval.kind)),
                 ("requester".into(), json!(approval.requester)),
                 ("state".into(), json!(approval.state)),
                 ("expires_at".into(), json!(approval.expires_at)),
             ]);
+            if with_handler {
+                data.insert("handler".into(), json!(approval.handler));
+            }
             Payload::Approval(Box::new(EventParams {
                 seq,
                 kind: match approval.state {
