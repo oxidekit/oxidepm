@@ -159,7 +159,7 @@ mod tests {
 
     fn handled() -> Value {
         let mut frame = create();
-        frame["handler"] = json!("ledger");
+        frame["handler"] = json!("mover");
         frame["payload"] = json!(r#"{"move":"row-7"}"#);
         frame
     }
@@ -172,15 +172,15 @@ mod tests {
             concat!(
                 r#"{"type":"approval.request","kind":"repo.publish","subject":"release-notes","#,
                 r#""subject_sha256":null,"purpose":"Publish the release notes","ttl_secs":null,"#,
-                r#""handler":"ledger","payload":"{\"move\":\"row-7\"}"}"#
+                r#""handler":"mover","payload":"{\"move\":\"row-7\"}"}"#
             )
         );
         let mut only_handler = create();
-        only_handler["handler"] = json!("ledger");
+        only_handler["handler"] = json!("mover");
         let request: Request = serde_json::from_value(only_handler).unwrap();
         let text = serde_json::to_string(&request).unwrap();
         assert!(
-            text.ends_with(r#""ttl_secs":null,"handler":"ledger"}"#),
+            text.ends_with(r#""ttl_secs":null,"handler":"mover"}"#),
             "{text}"
         );
         assert!(!text.contains("payload"));
@@ -203,11 +203,11 @@ mod tests {
         assert!(serde_json::from_value::<Request>(over).is_err());
         for bad in [
             "",
-            "-ledger",
-            "_ledger",
-            "Ledger",
-            "led ger",
-            "led.ger",
+            "-mover",
+            "_mover",
+            "Mover",
+            "mo ver",
+            "mo.ver",
             &"a".repeat(65),
         ] {
             let mut frame = handled();

@@ -641,7 +641,7 @@ fn digest_of(text: &str) -> String {
 fn handled(handler: &str, subject: &str) -> Value {
     json!({
         "type":"approval.request",
-        "kind":"ledger.move",
+        "kind":"rows.move",
         "subject":subject,
         "purpose":"Move one row",
         "handler":handler,
@@ -650,7 +650,7 @@ fn handled(handler: &str, subject: &str) -> Value {
 }
 
 fn consume_handled(id: &Value, subject: &str, digest: &str) -> Value {
-    json!({"type":"approval.consume","id":id,"kind":"ledger.move","subject":subject,
+    json!({"type":"approval.consume","id":id,"kind":"rows.move","subject":subject,
            "subject_sha256":digest})
 }
 
@@ -662,10 +662,10 @@ fn main_ai(daemon: &DaemonProc, claim: &str, request: Value) -> Value {
 fn an_agent_can_address_a_request_to_an_adapter_with_a_payload() {
     let tmp = TempDir::new().unwrap();
     let daemon = spawn_with_noninteractive_decisions(&tmp.path().join("home"));
-    let reply = agent(&daemon, Some("ai:planner"), handled("ledger", "move row 7"));
+    let reply = agent(&daemon, Some("ai:planner"), handled("mover", "move row 7"));
     assert_eq!(reply["type"], "approval", "{reply}");
     let row = &reply["approval"];
-    assert_eq!(row["handler"], "ledger");
+    assert_eq!(row["handler"], "mover");
     assert_eq!(row["payload"], PAYLOAD);
     assert_eq!(row["subject_sha256"], digest_of(PAYLOAD));
     assert_eq!(row["state"], "pending");
@@ -691,7 +691,7 @@ fn an_agent_can_address_a_request_to_an_adapter_with_a_payload() {
     );
     let listed = daemon.rpc(json!({"type":"approval.list"}));
     assert_eq!(listed["approvals"][0]["payload"], PAYLOAD, "{listed}");
-    assert_eq!(listed["approvals"][0]["handler"], "ledger", "{listed}");
+    assert_eq!(listed["approvals"][0]["handler"], "mover", "{listed}");
 
     // A request that names no handler is stored without the new fields.
     let plain = agent(&daemon, Some("ai:planner"), request("release-notes"));
@@ -703,11 +703,11 @@ fn an_agent_can_address_a_request_to_an_adapter_with_a_payload() {
 fn the_payload_digest_is_set_and_must_match_when_given_over_the_socket() {
     let tmp = TempDir::new().unwrap();
     let daemon = DaemonProc::spawn(&tmp.path().join("home"));
-    let mut given = handled("ledger", "move row 7");
+    let mut given = handled("mover", "move row 7");
     given["subject_sha256"] = json!(digest_of(PAYLOAD).to_uppercase());
     let ok = agent(&daemon, Some("ai:planner"), given);
     assert_eq!(ok["approval"]["subject_sha256"], digest_of(PAYLOAD), "{ok}");
-    let mut wrong = handled("ledger", "move row 7");
+    let mut wrong = handled("mover", "move row 7");
     wrong["subject_sha256"] = json!("a".repeat(64));
     let refused = agent(&daemon, Some("ai:planner"), wrong);
     assert_eq!(refused["code"], "E_INVALID_SPEC", "{refused}");
@@ -723,12 +723,12 @@ fn handler_and_payload_frames_are_checked_at_the_socket() {
     let daemon = DaemonProc::spawn(&tmp.path().join("home"));
     let mut orphan = request("release-notes");
     orphan["payload"] = json!("text");
-    let mut bad_name = handled("Ledger", "x");
-    bad_name["handler"] = json!("-ledger");
-    let mut long = handled("ledger", "x");
+    let mut bad_name = handled("Mover", "x");
+    bad_name["handler"] = json!("-mover");
+    let mut long = handled("mover", "x");
     long["payload"] = json!("x".repeat(1025));
-    let mut unknown = handled("ledger", "x");
-    unknown["owner"] = json!("ledger");
+    let mut unknown = handled("mover", "x");
+    unknown["owner"] = json!("mover");
     for frame in [orphan, bad_name, long, unknown] {
         assert_eq!(
             agent(&daemon, Some("ai:planner"), frame)["code"],
@@ -759,7 +759,7 @@ fn handler_pending_cap_is_enforced_over_the_sockets() {
     let tmp = TempDir::new().unwrap();
     let daemon = DaemonProc::spawn(&tmp.path().join("home"));
     for n in 0..16 {
-        let frame = handled("ledger", &format!("move row {n}"));
+        let frame = handled("mover", &format!("move row {n}"));
         let reply = if n % 2 == 0 {
             agent(&daemon, Some("ai:planner"), frame)
         } else {
@@ -767,7 +767,7 @@ fn handler_pending_cap_is_enforced_over_the_sockets() {
         };
         assert_eq!(reply["type"], "approval", "{n}: {reply}");
     }
-    let late = daemon.rpc(handled("ledger", "move row 99"));
+    let late = daemon.rpc(handled("mover", "move row 99"));
     assert_eq!(late["code"], "E_RATE_LIMITED", "{late}");
     assert!(late["message"]
         .as_str()
@@ -840,14 +840,14 @@ async fn only_the_named_adapter_can_list_show_and_consume_a_handled_request() {
 
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("home");
-    let (first, second) = seed_approved_requests(&home, "ledger");
+    let (first, second) = seed_approved_requests(&home, "mover");
     let digest = digest_of(PAYLOAD);
     let service = install(
         &home,
         InstallSpec {
             perms: Some(json!({"events": ["approval"]})),
             ..InstallSpec::service(
-                "ledger",
+                "mover",
                 json!([{"on": "initialize", "do": [
                     "reply",
                     host(json!({"type":"approval.list","handled_by_me":true})), pause(),
@@ -871,7 +871,7 @@ async fn only_the_named_adapter_can_list_show_and_consume_a_handled_request() {
     assert_eq!(listed.len(), 2, "{}", answers[0]);
     assert!(listed
         .iter()
-        .all(|row| row["handler"] == "ledger" && row["payload"] == PAYLOAD));
+        .all(|row| row["handler"] == "mover" && row["payload"] == PAYLOAD));
     assert_eq!(answers[1]["approval"]["id"], first, "{}", answers[1]);
     assert_eq!(answers[1]["approval"]["payload"], PAYLOAD);
     assert_eq!(answers[2]["code"], "E_APPROVAL_CONFLICT", "{}", answers[2]);
@@ -889,7 +889,7 @@ async fn only_the_named_adapter_can_list_show_and_consume_a_handled_request() {
         "{}",
         answers[6]
     );
-    assert!(wait_adapter_state(&daemon, "ledger", "ready", 20).await);
+    assert!(wait_adapter_state(&daemon, "mover", "ready", 20).await);
 
     // The requester cannot consume the one still approved; it can still read it.
     let refused = agent(
@@ -905,7 +905,7 @@ async fn only_the_named_adapter_can_list_show_and_consume_a_handled_request() {
             Some("ai:planner"),
             json!({"type":"approval.show","id":second})
         )["approval"]["handler"],
-        "ledger"
+        "mover"
     );
     // Once approved, a request can no longer be cancelled.
     assert_eq!(
@@ -915,7 +915,7 @@ async fn only_the_named_adapter_can_list_show_and_consume_a_handled_request() {
     );
 
     // A new request reaches the handler as an event that does not carry the payload.
-    let created = agent(&daemon, Some("ai:planner"), handled("ledger", "move row 9"));
+    let created = agent(&daemon, Some("ai:planner"), handled("mover", "move row 9"));
     let created = created["approval"].clone();
     let mut event = None;
     assert!(
@@ -940,7 +940,7 @@ async fn only_the_named_adapter_can_list_show_and_consume_a_handled_request() {
         data.keys().map(String::as_str).collect::<Vec<_>>(),
         ["expires_at", "handler", "id", "kind", "requester", "state"]
     );
-    assert_eq!(data["handler"], "ledger");
+    assert_eq!(data["handler"], "mover");
     assert_eq!(data["requester"], "ai:planner");
     let events: String = service
         .report()
@@ -964,7 +964,7 @@ async fn only_the_named_adapter_can_list_show_and_consume_a_handled_request() {
             .iter()
             .find(|row| row["phase"] == "approval" && row["approval"]["id"] == created["id"])
             .unwrap_or_else(|| panic!("no audit entry in {file}"));
-        assert_eq!(entry["approval"]["handler"], "ledger");
+        assert_eq!(entry["approval"]["handler"], "mover");
         assert_eq!(entry["approval"]["payload_sha256"], digest);
     }
 }
@@ -975,7 +975,7 @@ async fn another_adapter_sees_nothing_of_it_and_cannot_address_or_decide() {
 
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("home");
-    let (first, _second) = seed_approved_requests(&home, "ledger");
+    let (first, _second) = seed_approved_requests(&home, "mover");
     let digest = digest_of(PAYLOAD);
     let service = install(
         &home,
@@ -990,7 +990,7 @@ async fn another_adapter_sees_nothing_of_it_and_cannot_address_or_decide() {
                     host(json!({"type":"approval.show","id":first})), pause(),
                     host(consume_handled(&first, "move row 7", &digest)), pause(),
                     host(json!({"type":"approval.cancel","id":first})), pause(),
-                    host(handled("ledger", "move row 1")), pause(),
+                    host(handled("mover", "move row 1")), pause(),
                     host(decide(&first))
                 ]}]),
             )
@@ -1042,7 +1042,7 @@ fn a_handled_request_still_needs_a_human_decision_on_the_main_socket() {
     let tmp = TempDir::new().unwrap();
     // Without the explicit setting nothing decides without a terminal.
     let daemon = DaemonProc::spawn(&tmp.path().join("home"));
-    let row = agent(&daemon, Some("ai:planner"), handled("ledger", "move row 7"));
+    let row = agent(&daemon, Some("ai:planner"), handled("mover", "move row 7"));
     let id = &row["approval"]["id"];
     for reply in [
         agent(&daemon, Some("ai:planner"), decide(id)),

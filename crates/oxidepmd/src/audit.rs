@@ -1804,7 +1804,7 @@ mod tests {
             subject: "release notes".into(),
             subject_sha256: Some("a".repeat(64)),
             decider: Some("human:operator".into()),
-            handler: Some("ledger".into()),
+            handler: Some("mover".into()),
             payload_sha256: Some("c".repeat(64)),
         });
         r.hold = Some(HoldAudit {

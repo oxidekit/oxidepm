@@ -790,7 +790,7 @@ mod tests {
 
     fn addressed(handler: &str, payload: &str) -> Request {
         Request::ApprovalRequest(ApprovalInput {
-            kind: "ledger.move".into(),
+            kind: "rows.move".into(),
             subject: "move row 7".into(),
             subject_sha256: None,
             purpose: "Move the row".into(),
@@ -824,18 +824,15 @@ mod tests {
         let rig = Rig::new().await;
         let agent = ctx(Via::Agent, Some("ai:planner"));
         let payload = r#"{"row":"r7","to":"done"}"#;
-        let row = rig
-            .call(&agent, addressed("ledger", payload))
-            .await
-            .unwrap();
+        let row = rig.call(&agent, addressed("mover", payload)).await.unwrap();
         assert_eq!(row.payload.as_deref(), Some(payload));
-        assert_eq!(row.handler.as_deref(), Some("ledger"));
+        assert_eq!(row.handler.as_deref(), Some("mover"));
         assert_eq!(
             row.subject_sha256.as_deref(),
             Some(payload_digest(payload).as_str())
         );
 
-        let Request::ApprovalRequest(mut input) = addressed("ledger", payload) else {
+        let Request::ApprovalRequest(mut input) = addressed("mover", payload) else {
             unreachable!()
         };
         input.subject_sha256 = Some(payload_digest(payload));
@@ -851,7 +848,7 @@ mod tests {
         assert!(error.to_string().contains("does not match the payload"));
         // Control characters are removed before the digest is taken.
         let cleaned = rig
-            .call(&agent, addressed("ledger", "a\nb\u{202e}c"))
+            .call(&agent, addressed("mover", "a\nb\u{202e}c"))
             .await
             .unwrap();
         assert_eq!(cleaned.payload.as_deref(), Some("abc"));
@@ -866,7 +863,7 @@ mod tests {
     async fn an_adapter_cannot_address_another_adapter() {
         let rig = Rig::new().await;
         let error = rig
-            .call(&adapter("notes"), addressed("ledger", "{}"))
+            .call(&adapter("notes"), addressed("mover", "{}"))
             .await
             .unwrap_err();
         assert_eq!(error.code(), ErrorCode::PolicyDenied);
@@ -879,7 +876,7 @@ mod tests {
             ctx(Via::Main, Some("ai:planner")),
             ctx(Via::Agent, Some("ai:planner")),
         ] {
-            rig.call(&caller, addressed("ledger", "{}")).await.unwrap();
+            rig.call(&caller, addressed("mover", "{}")).await.unwrap();
         }
         rig.audit.close(Duration::from_secs(3)).await;
     }
@@ -889,17 +886,14 @@ mod tests {
         let rig = Rig::new().await;
         let agent = ctx(Via::Agent, Some("ai:planner"));
         let human = ctx(Via::Main, Some("human:operator"));
-        let (ledger, other) = (adapter("ledger"), adapter("notes"));
-        let row = rig.call(&agent, addressed("ledger", "{}")).await.unwrap();
+        let (mover, other) = (adapter("mover"), adapter("notes"));
+        let row = rig.call(&agent, addressed("mover", "{}")).await.unwrap();
         let show = Request::ApprovalShow { id: row.id.clone() };
 
-        assert_eq!(
-            listed(&rig, &ledger, true).await.unwrap(),
-            vec![row.clone()]
-        );
-        assert_eq!(rig.call(&ledger, show.clone()).await.unwrap(), row);
+        assert_eq!(listed(&rig, &mover, true).await.unwrap(), vec![row.clone()]);
+        assert_eq!(rig.call(&mover, show.clone()).await.unwrap(), row);
         // The label's own list is unchanged: the handler is not the requester.
-        assert!(listed(&rig, &ledger, false).await.unwrap().is_empty());
+        assert!(listed(&rig, &mover, false).await.unwrap().is_empty());
         assert_eq!(
             listed(&rig, &agent, false).await.unwrap(),
             vec![row.clone()]
@@ -924,7 +918,7 @@ mod tests {
         }
         // an adapter handler cannot cancel
         assert_eq!(
-            rig.call(&ledger, Request::ApprovalCancel { id: row.id.clone() })
+            rig.call(&mover, Request::ApprovalCancel { id: row.id.clone() })
                 .await
                 .unwrap_err()
                 .code(),
@@ -933,7 +927,7 @@ mod tests {
 
         // still pending: a claim needs a decision first
         assert_eq!(
-            rig.call(&ledger, Request::ApprovalConsume(binding(&row)))
+            rig.call(&mover, Request::ApprovalConsume(binding(&row)))
                 .await
                 .unwrap_err()
                 .code(),
@@ -959,19 +953,19 @@ mod tests {
         let mut wrong = binding(&row);
         wrong.subject_sha256 = Some("b".repeat(64));
         assert_eq!(
-            rig.call(&ledger, Request::ApprovalConsume(wrong))
+            rig.call(&mover, Request::ApprovalConsume(wrong))
                 .await
                 .unwrap_err()
                 .code(),
             ErrorCode::ApprovalConflict
         );
         let consumed = rig
-            .call(&ledger, Request::ApprovalConsume(binding(&row)))
+            .call(&mover, Request::ApprovalConsume(binding(&row)))
             .await
             .unwrap();
         assert_eq!(consumed.state, ApprovalState::Consumed);
         assert_eq!(
-            rig.call(&ledger, Request::ApprovalConsume(binding(&row)))
+            rig.call(&mover, Request::ApprovalConsume(binding(&row)))
                 .await
                 .unwrap_err()
                 .code(),
@@ -985,7 +979,7 @@ mod tests {
         };
         match rig
             .inbox
-            .handle(&ledger, consumed_only, &rig.audit, None)
+            .handle(&mover, consumed_only, &rig.audit, None)
             .await
             .unwrap()
         {
@@ -1019,13 +1013,10 @@ mod tests {
             } else {
                 ctx(Via::Main, Some("ai:planner"))
             };
-            rig.call(&caller, addressed("ledger", "{}")).await.unwrap();
+            rig.call(&caller, addressed("mover", "{}")).await.unwrap();
         }
         let late = ctx(Via::Main, Some("human:operator"));
-        let error = rig
-            .call(&late, addressed("ledger", "{}"))
-            .await
-            .unwrap_err();
+        let error = rig.call(&late, addressed("mover", "{}")).await.unwrap_err();
         assert_eq!(error.code(), ErrorCode::RateLimited);
         assert!(error
             .to_string()

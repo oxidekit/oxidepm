@@ -191,17 +191,17 @@ async fn handler_and_payload_are_stored_and_listed_for_the_handler_only() {
     let db = Database::new(&dir.path().join("state.db")).await.unwrap();
     let repo = db.approvals();
     let plain = pending(1);
-    let mine = handled(2, "ledger");
+    let mine = handled(2, "mover");
     let other = handled(3, "other");
     for row in [&plain, &mine, &other] {
         repo.create(row, "publisher").await.unwrap();
     }
     assert_eq!(repo.get(&mine.id).await.unwrap(), Some(mine.clone()));
     assert_eq!(repo.get(&plain.id).await.unwrap(), Some(plain.clone()));
-    let listed = repo.list_handled("ledger", None, 0).await.unwrap();
+    let listed = repo.list_handled("mover", None, 0).await.unwrap();
     assert_eq!(listed, vec![mine.clone()]);
     assert!(repo
-        .list_handled("ledger", Some(Approved), 0)
+        .list_handled("mover", Some(Approved), 0)
         .await
         .unwrap()
         .is_empty());
@@ -220,11 +220,11 @@ async fn handler_pending_cap_is_enforced_in_the_repository() {
     let db = Database::new(&dir.path().join("state.db")).await.unwrap();
     let repo = db.approvals();
     for index in 0..16 {
-        repo.create(&handled(index, "ledger"), &format!("actor{index}"))
+        repo.create(&handled(index, "mover"), &format!("actor{index}"))
             .await
             .unwrap();
     }
-    match repo.create(&handled(99, "ledger"), "someone").await {
+    match repo.create(&handled(99, "mover"), "someone").await {
         Err(Error::RateLimited(text)) => {
             assert_eq!(text, "the handler has too many pending approvals")
         }
@@ -235,11 +235,11 @@ async fn handler_pending_cap_is_enforced_in_the_repository() {
         .unwrap();
     repo.create(&pending(101), "someone").await.unwrap();
     // A row that is no longer pending frees a place.
-    let first = handled(0, "ledger");
+    let first = handled(0, "mover");
     let mut cancelled = first.clone();
     cancelled.state = Cancelled;
     repo.transition(&cancelled, Pending, || true).await.unwrap();
-    repo.create(&handled(102, "ledger"), "someone")
+    repo.create(&handled(102, "mover"), "someone")
         .await
         .unwrap();
     db.close().await;

@@ -111,10 +111,10 @@ mod tests {
 
     #[test]
     fn handler_names_follow_the_adapter_name_syntax() {
-        for good in ["ledger", "a", "my-adapter_2", &"a".repeat(64)] {
+        for good in ["mover", "a", "my-adapter_2", &"a".repeat(64)] {
             assert!(valid_handler(good), "{good}");
         }
-        for bad in ["", "-a", "_a", "Ledger", "a b", "a.b", "é", &"a".repeat(65)] {
+        for bad in ["", "-a", "_a", "Mover", "a b", "a.b", "é", &"a".repeat(65)] {
             assert!(!valid_handler(bad), "{bad}");
         }
     }

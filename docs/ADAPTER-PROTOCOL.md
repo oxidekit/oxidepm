@@ -144,7 +144,7 @@ An adapter lists the approval requests addressed to it with `approval.list` and 
 
 ```json
 {"jsonrpc":"2.0","id":5,"method":"host.request","params":{"request":{"type":"approval.list","state":"approved","offset":0,"handled_by_me":true}}}
-{"jsonrpc":"2.0","id":6,"method":"host.request","params":{"request":{"type":"approval.request","kind":"ledger.move","subject":"Move row 7 to done","subject_sha256":null,"purpose":"Close the finished row","ttl_secs":null,"handler":"ledger","payload":"{\"move\":\"row-7\",\"to\":\"done\"}"}}}
+{"jsonrpc":"2.0","id":6,"method":"host.request","params":{"request":{"type":"approval.request","kind":"rows.move","subject":"Move row 7 to done","subject_sha256":null,"purpose":"Close the finished row","ttl_secs":null,"handler":"mover","payload":"{\"move\":\"row-7\",\"to\":\"done\"}"}}}
 ```
 
 ## Events

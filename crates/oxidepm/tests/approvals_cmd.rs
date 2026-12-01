@@ -242,7 +242,7 @@ fn terminal_decisions_display_the_request_and_require_confirmation() {
 
 fn handled_row() -> Approval {
     let mut approval = row();
-    approval.handler = Some("ledg\u{202e}er".into());
+    approval.handler = Some("mov\u{202e}er".into());
     approval.payload = Some(format!(
         "{{\"row\":\"r\u{1b}[31m7\",\"note\":\"a\u{2066}b\u{9d}\",\"text\":\"{}\"}}",
         "x".repeat(150)
@@ -266,13 +266,13 @@ fn human_cli_shows_handler_and_payload_and_strips_control_characters() {
     let list = home.cmd().args(["approvals", "list"]).output().unwrap();
     assert!(list.status.success(), "{list:?}");
     let list = String::from_utf8(list.stdout).unwrap();
-    assert!(list.contains("repo.publish  ledger  release"), "{list:?}");
+    assert!(list.contains("repo.publish  mover  release"), "{list:?}");
     assert!(list.contains("repo.publish  -  release"), "{list:?}");
 
     let show = home.cmd().args(["approvals", "show", ID]).output().unwrap();
     assert!(show.status.success(), "{show:?}");
     let show = String::from_utf8(show.stdout).unwrap();
-    assert!(show.contains("Handler:     ledger\n"), "{show:?}");
+    assert!(show.contains("Handler:     mover\n"), "{show:?}");
     let payload = sanitized_payload();
     let digest = oxidepm_core::approval::payload_digest(&payload);
     let header = format!(
@@ -308,7 +308,7 @@ fn human_cli_shows_handler_and_payload_and_strips_control_characters() {
         .output()
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(json["handler"], "ledger");
+    assert_eq!(json["handler"], "mover");
     assert_eq!(json["payload"], payload);
     assert_eq!(daemon.request_count(), 3);
 }
@@ -351,7 +351,7 @@ fn the_confirmation_screen_shows_the_payload_being_approved() {
     let _ = writeln!(master, "no");
     assert!(!wait(&mut child).success());
     let seen = String::from_utf8(seen).unwrap();
-    for detail in ["Handler:     ledger", "Payload (", "> {\"row\":\"r[31m7\""] {
+    for detail in ["Handler:     mover", "Payload (", "> {\"row\":\"r[31m7\""] {
         assert!(seen.contains(detail), "{seen:?}");
     }
     assert!(!seen.contains(['\x1b', '\u{2066}', '\u{202e}']), "{seen:?}");
