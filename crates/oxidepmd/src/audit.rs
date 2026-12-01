@@ -19,7 +19,7 @@
 
 use chrono::{SecondsFormat, Utc};
 use oxidepm_core::actor::{ActorClass, ActorId};
-use oxidepm_core::audit_chain::{link, GENESIS};
+use oxidepm_core::audit_chain::{link, GENESIS, TORN_WRITE_SUFFIX};
 use oxidepm_core::{Error, Paths, Tier};
 use oxidepm_ipc::protocol::ReapVia;
 use parking_lot::{Condvar, Mutex};
@@ -1038,9 +1038,11 @@ impl Writer {
             .open(&path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         let size = file.metadata().map_err(|e| e.to_string())?.len();
-        // a torn last line (the daemon died mid-write) must not swallow the next record
+        // Keep the interrupted bytes and mark them before appending the next record. A bare
+        // newline could turn a partial write that parses as JSON into an apparent record.
         if size > 0 && !ends_with_newline(&path) {
-            file.write_all(b"\n").map_err(|e| e.to_string())?;
+            file.write_all(TORN_WRITE_SUFFIX)
+                .map_err(|e| e.to_string())?;
         }
         self.size = file.metadata().map(|m| m.len()).unwrap_or(size);
         self.file = Some(file);
@@ -1871,6 +1873,80 @@ mod tests {
                 "{torn:?}"
             );
             assert_eq!(serde_json::from_str::<Record>(last).unwrap().seq, 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_torn_write_followed_by_a_restart_verifies_with_a_warning() {
+        use oxidepm_core::audit_chain::verify;
+        use serde_json::Value;
+
+        for valid_json in [false, true] {
+            for rotate in [false, true] {
+                let tmp = TempDir::new().unwrap();
+                let mut config = WriterConfig::main(tmp.path());
+                let budget = Duration::from_secs(5);
+                let writer = AuditWriter::start(config.clone());
+                let record = Record::new(Phase::Note);
+                writer.write_acked(record.clone(), budget).await.unwrap();
+                assert!(writer.close(budget).await);
+
+                let path = tmp.path().join("audit.jsonl");
+                let first = std::fs::read(&path).unwrap();
+                let first_hash = link(first.strip_suffix(b"\n").unwrap());
+                let mut interrupted = record.clone();
+                interrupted.seq = 2;
+                interrupted.prev = Some(first_hash.clone());
+                let valid_tail = interrupted.to_line();
+                let torn = if valid_json {
+                    valid_tail.as_bytes()
+                } else {
+                    b"{\"seq\":2,\"text\":\"\xe2"
+                };
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap()
+                    .write_all(torn)
+                    .unwrap();
+                if rotate {
+                    config.max_bytes = (first.len() + torn.len()) as u64;
+                }
+                let writer = AuditWriter::start(config);
+                writer.write_acked(record, budget).await.unwrap();
+                assert!(writer.close(budget).await);
+
+                let mut lines = Vec::new();
+                for file in ["audit.1.jsonl", "audit.jsonl"] {
+                    let path = tmp.path().join(file);
+                    if !path.exists() {
+                        continue;
+                    }
+                    let contents = std::fs::read(path).unwrap();
+                    lines.extend(
+                        contents
+                            .split_inclusive(|&byte| byte == b'\n')
+                            .enumerate()
+                            .map(|(index, line)| (file.to_owned(), index + 1, line.to_vec())),
+                    );
+                }
+                let verdict = verify(&lines);
+                assert!(verdict.broken.is_none(), "{verdict:?}");
+                assert_eq!(verdict.lines, 2);
+                let [warning] = verdict.torn_writes.as_slice() else {
+                    panic!("expected one warning: {verdict:?}");
+                };
+                let file = if rotate {
+                    "audit.1.jsonl"
+                } else {
+                    "audit.jsonl"
+                };
+                assert_eq!((warning.file.as_str(), warning.line), (file, 2));
+                assert!(warning.recovered);
+                let last: Value = serde_json::from_slice(&lines.last().unwrap().2).unwrap();
+                assert_eq!(last["seq"], 2);
+                assert_eq!(last["prev"], first_hash);
+            }
         }
     }
 

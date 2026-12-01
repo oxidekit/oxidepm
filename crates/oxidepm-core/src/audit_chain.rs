@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 /// The previous hash for the first record in a new series.
 pub const GENESIS: &str = "00000000000000000000000000000000";
 
+/// Appended to an interrupted write before the writer resumes appending records.
+pub const TORN_WRITE_SUFFIX: &[u8] = b"\t[interrupted audit write]\n";
+
 /// The first 32 lowercase hex digits of the SHA-256 of a line, excluding its newline.
 pub fn link(line: &[u8]) -> String {
     let mut hex = format!("{:x}", Sha256::digest(line));
@@ -73,6 +76,13 @@ pub struct Break {
     pub reason: &'static str,
 }
 
+#[derive(Debug)]
+pub struct TornWrite {
+    pub file: String,
+    pub line: usize,
+    pub recovered: bool,
+}
+
 /// The retained records and the first problem found in the series, if any.
 #[derive(Debug, Default)]
 pub struct Verdict {
@@ -83,62 +93,101 @@ pub struct Verdict {
     pub last_record: Option<Location>,
     pub broken: Option<Break>,
     pub window_starts_after_rotation: bool,
-    pub torn_last_lines: Vec<(String, usize)>,
+    pub torn_writes: Vec<TornWrite>,
 }
 
-/// Check raw audit lines ordered by file age and line number. The text excludes LF.
-pub fn verify(lines: &[(String, usize, String)]) -> Verdict {
+fn recovery_continues(next: &[u8], previous: Option<(u64, &str)>) -> bool {
+    let Some(next) = next.strip_suffix(b"\n") else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(next) else {
+        return false;
+    };
+    let (Some(seq), Some(prev)) = (value["seq"].as_u64(), value["prev"].as_str()) else {
+        return false;
+    };
+    match previous {
+        Some((previous_seq, text)) => {
+            previous_seq.checked_add(1) == Some(seq) && prev == link(text.as_bytes())
+        }
+        // The interrupted write can be the first retained line. In that case the next
+        // complete line supplies the anchor, and first_break checks its hash format.
+        None => (seq == 1 && prev == GENESIS) || (seq > 1 && prev != GENESIS),
+    }
+}
+
+/// Check raw audit lines ordered by file age and line number, retaining their LF if present.
+pub fn verify(lines: &[(String, usize, impl AsRef<[u8]>)]) -> Verdict {
     let mut verdict = Verdict::default();
     let mut records = Vec::new();
     let mut sources = Vec::new();
     let mut previous = None;
     let mut first_problem = None;
+    let mut previous_was_torn = false;
 
-    for (index, (file, line, text)) in lines.iter().enumerate() {
+    for (index, (file, line, bytes)) in lines.iter().enumerate() {
         let at = |seq| Location {
             file: file.clone(),
             line: *line,
             seq,
         };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-            if lines.get(index + 1).is_none_or(|next| next.0 != *file) {
-                verdict.torn_last_lines.push((file.clone(), *line));
-                continue;
-            }
+        let mut report = |seq, reason| {
             first_problem.get_or_insert_with(|| {
                 (
                     index,
                     Break {
-                        at: at(None),
-                        reason: "invalid JSON",
+                        at: at(seq),
+                        reason,
                     },
                 )
             });
+        };
+        let bytes = bytes.as_ref();
+        let complete = bytes.strip_suffix(b"\n");
+        let marked = bytes.ends_with(TORN_WRITE_SUFFIX);
+        if complete.is_none() || marked {
+            let next = lines.get(index + 1);
+            if previous_was_torn {
+                report(None, "consecutive torn writes");
+            } else if complete.is_none() && next.is_some_and(|next| next.0 == *file) {
+                report(None, "missing newline inside audit file");
+            } else {
+                let recovered = marked && next.is_some();
+                let anchor = previous
+                    .zip(records.last())
+                    .map(|((_, _, seq), &text)| (seq, text));
+                if recovered
+                    && !next.is_some_and(|next| recovery_continues(next.2.as_ref(), anchor))
+                {
+                    report(None, "torn write recovery does not continue the chain");
+                } else {
+                    verdict.torn_writes.push(TornWrite {
+                        file: file.clone(),
+                        line: *line,
+                        recovered,
+                    });
+                }
+            }
+            previous_was_torn = true;
+            continue;
+        }
+        previous_was_torn = false;
+
+        let Some((text, value)) = complete.and_then(|bytes| {
+            let text = std::str::from_utf8(bytes).ok()?;
+            let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
+            Some((text, value))
+        }) else {
+            report(None, "invalid JSON");
             continue;
         };
         let Some(seq) = value["seq"].as_u64() else {
-            first_problem.get_or_insert_with(|| {
-                (
-                    index,
-                    Break {
-                        at: at(None),
-                        reason: "invalid or missing sequence number",
-                    },
-                )
-            });
+            report(None, "invalid or missing sequence number");
             continue;
         };
         if let Some((previous_file, _, previous_seq)) = previous {
             if previous_file == file && u64::checked_add(previous_seq, 1) != Some(seq) {
-                first_problem.get_or_insert_with(|| {
-                    (
-                        index,
-                        Break {
-                            at: at(Some(seq)),
-                            reason: "sequence gap",
-                        },
-                    )
-                });
+                report(Some(seq), "sequence gap");
             }
         }
 
@@ -151,7 +200,7 @@ pub fn verify(lines: &[(String, usize, String)]) -> Verdict {
         }
         verdict.last_ts = ts;
         previous = Some((file, *line, seq));
-        records.push(text.as_str());
+        records.push(text);
         sources.push((index, seq));
     }
 

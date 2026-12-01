@@ -3,7 +3,7 @@
 mod common;
 
 use common::TestHome;
-use oxidepm_core::audit_chain::{link, GENESIS};
+use oxidepm_core::audit_chain::{link, GENESIS, TORN_WRITE_SUFFIX};
 use serde_json::{json, Value};
 use std::process::Output;
 
@@ -135,6 +135,71 @@ fn a_torn_last_line_is_a_warning_not_a_break() {
 }
 
 #[test]
+fn a_valid_json_tail_without_a_newline_is_skipped() {
+    let home = TestHome::new();
+    let [first, second, _] = chain();
+    let checkpoint = link(first.as_bytes());
+    write(&home, MAIN, format!("{first}\n{second}"));
+
+    let output = verify(&home, &["--expect-head", &checkpoint]);
+    assert_exit(&output, 0);
+    assert!(stderr(&output).contains("audit.jsonl:2: torn last line skipped"));
+    assert!(
+        stdout(&output).contains("checkpoint found at line 1 of audit.jsonl (0 records follow)")
+    );
+}
+
+#[test]
+fn a_recovered_torn_write_is_skipped_when_locating_checkpoints() {
+    let home = TestHome::new();
+    let [first, second, _] = chain();
+    let checkpoint = link(first.as_bytes());
+    let mut bytes = format!("{first}\n{{\"text\":\"").into_bytes();
+    bytes.push(0xe2);
+    bytes.extend_from_slice(TORN_WRITE_SUFFIX);
+    bytes.extend_from_slice(second.as_bytes());
+    bytes.push(b'\n');
+    write(&home, MAIN, bytes);
+
+    let output = verify(&home, &["--expect-head", &checkpoint, "--json"]);
+    assert_exit(&output, 0);
+    assert!(stderr(&output).contains("recovered torn write at audit.jsonl:2"));
+    assert!(
+        stderr(&output).contains("checkpoint found at line 1 of audit.jsonl (1 record follows)")
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["lines"], 2);
+    assert_eq!(value["head"], link(second.as_bytes()));
+}
+
+#[test]
+fn a_link_that_skips_a_complete_record_is_still_a_break() {
+    let home = TestHome::new();
+    let [first, second, _] = chain();
+    let third = record(3, &link(first.as_bytes()));
+    write(&home, MAIN, format!("{first}\n{second}\n{third}\n"));
+    let output = verify(&home, &[]);
+    assert_exit(&output, 3);
+    assert!(stdout(&output).contains("line 3 of audit.jsonl: previous hash does not match"));
+}
+
+#[test]
+fn two_torn_lines_in_a_row_are_a_break() {
+    let home = TestHome::new();
+    let [first, second, _] = chain();
+    write(&home, "audit.1.jsonl", format!("{first}\n{{"));
+    write(&home, MAIN, "{");
+    assert_exit(&verify(&home, &[]), 3);
+
+    let mut bytes = b"{".to_vec();
+    bytes.extend_from_slice(TORN_WRITE_SUFFIX);
+    bytes.extend_from_slice(second.as_bytes());
+    bytes.push(b'\n');
+    write(&home, MAIN, bytes);
+    assert_exit(&verify(&home, &[]), 3);
+}
+
+#[test]
 fn malformed_json_in_the_middle_is_reported() {
     let home = TestHome::new();
     let [first, second, _] = chain();
@@ -145,6 +210,36 @@ fn malformed_json_in_the_middle_is_reported() {
         stdout(&output),
         "audit chain BROKEN at line 2 of audit.jsonl: invalid JSON\n"
     );
+}
+
+#[test]
+fn an_interior_bad_line_without_recovery_is_still_a_break() {
+    let home = TestHome::new();
+    let [first, second, _] = chain();
+    write(&home, MAIN, format!("{first}\nnot JSON\n{second}\n"));
+    let output = verify(&home, &[]);
+    assert_exit(&output, 3);
+    assert!(stdout(&output).contains("line 2 of audit.jsonl: invalid JSON"));
+    assert!(!stderr(&output).contains("recovered torn write"));
+}
+
+#[test]
+fn a_marked_torn_write_requires_the_next_sequence_and_hash() {
+    let home = TestHome::new();
+    let [first, _, _] = chain();
+    let hash = link(first.as_bytes());
+    for next in [record(3, &hash), record(2, GENESIS)] {
+        write(
+            &home,
+            "audit.1.jsonl",
+            [first.as_bytes(), b"\n{", TORN_WRITE_SUFFIX].concat(),
+        );
+        write(&home, MAIN, format!("{next}\n"));
+        let output = verify(&home, &[]);
+        assert_exit(&output, 3);
+        assert!(stdout(&output)
+            .contains("line 2 of audit.1.jsonl: torn write recovery does not continue the chain"));
+    }
 }
 
 #[test]

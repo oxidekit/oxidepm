@@ -5,7 +5,7 @@
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
-use oxidepm_core::audit_chain::{self, Break, Location};
+use oxidepm_core::audit_chain::{self, Break, Location, TornWrite};
 use oxidepm_core::constants::{AUDIT_LOG_FILE, AUDIT_SECURITY_FILE};
 use oxidepm_core::Paths;
 use serde_json::{json, Value};
@@ -114,9 +114,9 @@ fn absent_if_missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-type RawLine = (String, usize, String);
+type RawLine = (String, usize, Vec<u8>);
 
-/// Read retained files oldest first, keeping their line numbers and exact UTF-8 text.
+/// Read retained files oldest first, keeping their line numbers and exact bytes.
 fn read_series_raw(dir: &Path, file: &str) -> Result<Vec<RawLine>> {
     let paths: Vec<_> = series_names(file).map(|name| dir.join(name)).collect();
     for _ in 0..3 {
@@ -171,17 +171,16 @@ fn read_series_raw(dir: &Path, file: &str) -> Result<Vec<RawLine>> {
         let mut lines = Vec::new();
         for ((name, path), file) in series_names(file).zip(&paths).zip(opened) {
             let Some(file) = file else { continue };
-            for (index, bytes) in BufReader::new(file).split(b'\n').enumerate() {
-                let bytes = bytes.with_context(|| {
+            let mut reader = BufReader::new(file);
+            for line in 1.. {
+                let mut bytes = Vec::new();
+                let count = reader.read_until(b'\n', &mut bytes).with_context(|| {
                     format!("cannot read {}", sanitize_terminal(&path.to_string_lossy()))
                 })?;
-                // Invalid UTF-8 cannot be an audit record. Leave a bad line at its original
-                // position so an interrupted character at EOF can be reported as a torn write.
-                lines.push((
-                    name.clone(),
-                    index + 1,
-                    String::from_utf8(bytes).unwrap_or_default(),
-                ));
+                if count == 0 {
+                    break;
+                }
+                lines.push((name.clone(), line, bytes));
             }
         }
         return Ok(lines);
@@ -192,14 +191,14 @@ fn read_series_raw(dir: &Path, file: &str) -> Result<Vec<RawLine>> {
 /// Search a verified window from newest to oldest, counting only complete records.
 fn find_checkpoint<'a>(
     lines: &'a [RawLine],
-    torn_last_lines: &[(String, usize)],
+    torn_writes: &[TornWrite],
     prefix: &str,
 ) -> Option<(&'a str, usize, usize)> {
-    let mut torn = torn_last_lines.iter().rev().peekable();
+    let mut torn = torn_writes.iter().rev().peekable();
     let complete = lines.iter().rev().filter(|(file, line, _)| {
         if torn
             .peek()
-            .is_some_and(|(torn_file, torn_line)| file == torn_file && line == torn_line)
+            .is_some_and(|torn| *file == torn.file && *line == torn.line)
         {
             torn.next();
             return false;
@@ -208,8 +207,8 @@ fn find_checkpoint<'a>(
     });
     complete
         .enumerate()
-        .find_map(|(following, (file, line, text))| {
-            audit_chain::link(text.as_bytes())
+        .find_map(|(following, (file, line, bytes))| {
+            audit_chain::link(bytes.strip_suffix(b"\n")?)
                 .starts_with(prefix)
                 .then_some((file.as_str(), *line, following))
         })
@@ -226,9 +225,7 @@ fn verify_series(dir: &Path, file: &str, expected: Option<&str>) -> Result<Audit
     let mut verdict = audit_chain::verify(&lines);
     let checkpoint = expected
         .filter(|_| verdict.broken.is_none())
-        .and_then(|head| {
-            find_checkpoint(&lines, &verdict.torn_last_lines, &head.to_ascii_lowercase())
-        });
+        .and_then(|head| find_checkpoint(&lines, &verdict.torn_writes, &head.to_ascii_lowercase()));
     let checkpoint_missing = expected.is_some() && verdict.broken.is_none() && checkpoint.is_none();
     let checkpoint_outside_window = checkpoint_missing && verdict.window_starts_after_rotation;
     if checkpoint_missing && !checkpoint_outside_window {
@@ -299,11 +296,18 @@ fn verify_series(dir: &Path, file: &str, expected: Option<&str>) -> Result<Audit
             println!("{warning}");
         }
     }
-    for (file, line) in verdict.torn_last_lines {
-        eprintln!(
-            "{}:{line}: torn last line skipped",
-            sanitize_terminal(&file)
-        );
+    for TornWrite {
+        file,
+        line,
+        recovered,
+    } in verdict.torn_writes
+    {
+        let file = sanitize_terminal(&file);
+        if recovered {
+            eprintln!("recovered torn write at {file}:{line}");
+        } else {
+            eprintln!("{file}:{line}: torn last line skipped");
+        }
     }
     if let Some((file, line, following)) = checkpoint {
         let file = sanitize_terminal(file);
