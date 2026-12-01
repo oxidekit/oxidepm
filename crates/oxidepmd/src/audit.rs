@@ -54,6 +54,8 @@ pub const REOPEN_INTERVAL: Duration = Duration::from_secs(5);
 /// How often written records are forced to disk when nobody waits for them.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(1);
 
+const CHECKPOINT_RECORDS: usize = 200;
+
 /// How long a shutdown waits for the queue to drain.
 pub const DRAIN_BUDGET: Duration = Duration::from_secs(1);
 
@@ -728,6 +730,7 @@ impl AuditWriter {
             size: 0,
             seq,
             last_hash,
+            since_checkpoint: 0,
             last_failure: None,
             last_sync: Instant::now(),
             dirty: false,
@@ -835,6 +838,7 @@ struct Writer {
     size: u64,
     seq: u64,
     last_hash: String,
+    since_checkpoint: usize,
     /// When the file last failed to open or write; `None` while all is well.
     last_failure: Option<Instant>,
     last_sync: Instant,
@@ -860,8 +864,7 @@ impl Writer {
                             }
                         }
                         Msg::Close(done) => {
-                            self.tick(true);
-                            self.sync_if_dirty(true);
+                            self.finish();
                             let _ = done.send(());
                             return;
                         }
@@ -872,12 +875,33 @@ impl Writer {
                     self.sync_if_dirty(false);
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    self.tick(true);
-                    self.sync_if_dirty(true);
+                    self.finish();
                     return;
                 }
             }
         }
+    }
+
+    fn finish(&mut self) {
+        self.tick(true);
+        self.sync_if_dirty(true);
+        if !self.dirty {
+            self.checkpoint();
+        }
+    }
+
+    fn checkpoint(&mut self) {
+        if self.seq == 0 {
+            return;
+        }
+        info!(
+            target: "oxidepmd::audit",
+            "audit checkpoint file={} seq={} head={}",
+            self.config.file,
+            self.seq,
+            self.last_hash,
+        );
+        self.since_checkpoint = 0;
     }
 
     /// Write the folded lines that are due (all of them when `all`).
@@ -950,6 +974,10 @@ impl Writer {
         self.seq = seq;
         self.size += line.len() as u64;
         self.dirty = true;
+        self.since_checkpoint += 1;
+        if self.since_checkpoint == CHECKPOINT_RECORDS {
+            self.checkpoint();
+        }
         Ok(())
     }
 
@@ -1040,6 +1068,7 @@ impl Writer {
             std::fs::remove_file(&live)
                 .map_err(|e| format!("cannot remove {}: {e}", live.display()))?;
         }
+        self.checkpoint();
         self.size = 0;
         self.ensure_open()
     }

@@ -525,6 +525,76 @@ fn kill_is_recorded_with_its_result_before_the_daemon_exits() {
     }
 }
 
+#[tokio::test]
+async fn a_checkpoint_line_is_logged_every_200_records_and_on_rotation() {
+    use oxidepm_core::audit_chain::{link, GENESIS};
+    use oxidepmd::audit::{AuditWriter, Phase, Record, WriterConfig};
+
+    let tmp = TempDir::new().unwrap();
+    let capture = tmp.path().join("checkpoints.log");
+    let log = std::fs::File::create(&capture).unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_env_filter("oxidepmd=info,oxidepm_db=info")
+        .with_writer(move || log.try_clone().unwrap())
+        .finish();
+    // The writer runs on its own thread. The other tests use separate daemon processes.
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+
+    let dir = tmp.path().join("audit");
+    let mut config = WriterConfig::main(&dir);
+    let mut record = Record::new(Phase::Note);
+    record.prev = Some(GENESIS.into());
+    config.max_bytes = (1..=201)
+        .map(|seq| {
+            record.seq = seq;
+            record.to_line().len() as u64 + 1
+        })
+        .sum();
+    let writer = AuditWriter::start(config);
+    let budget = Duration::from_secs(5);
+    let checkpoints = || {
+        std::fs::read_to_string(&capture)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("audit checkpoint"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let assert_checkpoint = |index: usize, seq: u64, file: &str| {
+        let lines = checkpoints();
+        let event = &lines[index];
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let head = link(text.lines().last().unwrap().as_bytes());
+        assert!(
+            event.contains("INFO oxidepmd::audit:")
+                && event.ends_with(&format!(
+                    "audit checkpoint file=audit.jsonl seq={seq} head={head}"
+                )),
+            "{event}"
+        );
+    };
+
+    for _ in 0..199 {
+        writer.write_acked(record.clone(), budget).await.unwrap();
+    }
+    assert!(checkpoints().is_empty());
+    writer.write_acked(record.clone(), budget).await.unwrap();
+    assert_eq!(checkpoints().len(), 1);
+    assert_checkpoint(0, 200, "audit.jsonl");
+
+    writer.write_acked(record.clone(), budget).await.unwrap();
+    assert_eq!(checkpoints().len(), 1);
+    writer.write_acked(record, budget).await.unwrap();
+    assert_eq!(checkpoints().len(), 2);
+    assert_checkpoint(1, 201, "audit.1.jsonl");
+
+    assert!(writer.close(budget).await);
+    assert_eq!(checkpoints().len(), 3);
+    assert_checkpoint(2, 202, "audit.jsonl");
+}
+
 /// Repeated polls of a non-human actor are held back to one line a minute; the daemon writes the
 /// line when it goes, so nothing counted is lost.
 #[test]
