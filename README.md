@@ -1,6 +1,172 @@
-# OxidePM
+<div align="center">
 
-OxidePM is a process manager written in Rust for any runtime. Adapters add language runtimes, tooling, and integrations.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/logo-dark.svg">
+  <img src="docs/assets/readme/logo-light.svg" alt="OxidePM logo" width="64" height="64">
+</picture>
+
+<h1>OxidePM</h1>
+
+<h3>Your apps stay up. Your AI agents stay in bounds.</h3>
+
+<p>A process manager for Linux, written in Rust, for any runtime.<br>Adapters add language runtimes, tooling, and integrations.</p>
+
+<p>
+  <a href="https://oxidepm.com/">Website</a> &nbsp;·&nbsp;
+  <a href="https://oxidepm.com/docs/">Docs</a> &nbsp;·&nbsp;
+  <a href="https://oxidepm.com/demos/">Demos</a> &nbsp;·&nbsp;
+  <a href="https://github.com/oxidekit/oxidepm-adapters">Adapters</a> &nbsp;·&nbsp;
+  <a href="SECURITY.md">Security</a>
+</p>
+
+<p>
+  <a href="https://github.com/oxidekit/oxidepm/releases/latest"><img alt="Latest stable release" src="https://img.shields.io/github/v/release/oxidekit/oxidepm?label=stable"></a>
+  <a href="https://github.com/oxidekit/oxidepm/releases"><img alt="Latest pre-release" src="https://img.shields.io/github/v/release/oxidekit/oxidepm?include_prereleases&label=pre-release"></a>
+  <a href="https://github.com/oxidekit/oxidepm/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/oxidekit/oxidepm/ci.yml?branch=prod&label=CI"></a>
+  <img alt="Licence: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
+  <img alt="Linux x86_64 and aarch64" src="https://img.shields.io/badge/Linux-x86__64%20%7C%20aarch64-informational">
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
+  <img src="docs/assets/readme/hero-light.svg" alt="Terminal recording: an app crashes, OxidePM restarts it, and the log shows it" width="820">
+</picture>
+
+<sub>A real terminal session, recorded from a 0.5.0-rc.4 development build (commit 20ac3b6), which is not released yet. v0.4.0 prints plainer output.</sub>
+
+</div>
+
+<p align="center">
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#see-it-run">See it run</a> ·
+  <a href="#release-status">Release status</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#runtimes">Runtimes</a> ·
+  <a href="#optional-adapters">Adapters</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#comparison-with-pm2">Comparison</a>
+</p>
+
+OxidePM runs on Linux only (x86_64 and aarch64, glibc). The latest stable release is
+[v0.4.0](https://github.com/oxidekit/oxidepm/releases/tag/v0.4.0). A 0.5.0 pre-release is
+under way; see [Release status](#release-status).
+
+## What it does
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <b>Supervises your apps</b><br>
+      Daemon supervision with configurable restart policies and crash-loop protection. Apps keep running after the terminal closes.
+    </td>
+    <td width="33%" valign="top">
+      <b>Keeps the logs</b><br>
+      Per-process rotation, gzip compression, tail, follow and grep filtering.
+    </td>
+    <td width="33%" valign="top">
+      <b>Survives a reboot</b><br>
+      <code>save</code>, <code>resurrect</code> and <code>startup</code> bring the apps that should be running back after a restart.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <b>Adapters in a sandbox</b><br>
+      Language runtimes and integrations are separate programs. They run under Landlock and seccomp where the kernel supports them.
+    </td>
+    <td width="33%" valign="top">
+      <b>Agents kept in bounds</b><br>
+      Agents get their own socket, where a protected app is read-only for anything but a person. In the 0.5.0 pre-releases an agent request can wait in the <a href="docs/APPROVALS.md">approval inbox</a> for your decision.
+    </td>
+    <td width="33%" valign="top">
+      <b>Signed releases</b><br>
+      Releases from 0.4.0-rc.4 are signed. <code>oxidepm update</code> verifies the signature and checksums before it installs.
+    </td>
+  </tr>
+</table>
+
+## Quick start
+
+**1. Install**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/oxidekit/oxidepm/prod/scripts/install.sh | sh
+```
+
+**2. Start an app**
+
+```bash
+oxidepm start app.js
+```
+
+**3. Check on it**
+
+```bash
+oxidepm status
+```
+
+<details>
+<summary>More start examples: Python, Go, directories, memory limits, logs, deploy</summary>
+
+```bash
+# Start a Node.js app
+oxidepm start app.js
+
+# Start a Python app (auto-detects virtualenv)
+oxidepm start app.py
+
+# Start a Go project
+oxidepm start ./my-go-project
+
+# Start from a directory (auto-detects project type)
+oxidepm start ./my-project
+
+# Start with a memory limit
+oxidepm start ./my-project --max-memory 512
+
+# Generate a config and start a project (requires the init adapter)
+oxidepm init ./my-project
+oxidepm start ./my-project/oxidepm.config.toml
+
+# Clone and start from GitHub (requires the git-start adapter)
+oxidepm git-start https://github.com/user/repo
+
+# View status
+oxidepm status
+
+# Real-time resource monitor
+oxidepm top
+
+# View logs (with follow)
+oxidepm logs my-app -f
+
+# Deploy to production (requires the deploy adapter)
+oxidepm deploy user@server --cwd /srv/myapp --post "npm run build"
+
+# Stop a process
+oxidepm stop my-app
+```
+
+</details>
+
+Other install routes are under [Installation](#installation).
+
+## See it run
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agent-denied-dark.svg">
+  <img src="docs/assets/readme/agent-denied-light.svg" alt="Terminal recording: an AI agent asks to stop a protected app and the daemon refuses, then the audit log shows the refusal" width="820">
+</picture>
+</p>
+<p align="center"><sub>An agent is refused when it tries to stop a protected app, and the audit log records it. From a 0.5.0-rc.4 development build. More recordings: <a href="https://oxidepm.com/demos/">oxidepm.com/demos</a>.</sub></p>
+
+Recordings of the real tool, with screens generated from it, are at
+[oxidepm.com/demos](https://oxidepm.com/demos/). The [Linux install recipe](docs/recipes/install-on-linux.md)
+and the [status, hold and approval recipe](docs/recipes/core-status-hold-approve.md) walk through the
+same commands in text.
+
+The status table as a text sample:
 
 ```
 ╭────┬────────┬───────┬───────┬───┬────────┬──────┬────────┬────────╮
@@ -11,41 +177,6 @@ OxidePM is a process manager written in Rust for any runtime. Adapters add langu
 │  2 │ worker │ node  │ 12347 │ 0 │ online │ 0.1% │ 45.0M  │ 1d     │
 ╰────┴────────┴───────┴───────┴───┴────────┴──────┴────────┴────────╯
 ```
-
-OxidePM runs on Linux only (x86_64 and aarch64, glibc). The latest stable release is
-[v0.4.0](https://github.com/oxidekit/oxidepm/releases/tag/v0.4.0). A 0.5.0 pre-release is
-under way; see [Release status](#release-status).
-
-## See it run
-
-Recordings of the real tool, with screens generated from it, are at
-[oxidepm.com/demos](https://oxidepm.com/demos/). The [Linux install recipe](docs/recipes/install-on-linux.md)
-and the [status, hold and approval recipe](docs/recipes/core-status-hold-approve.md) walk through the
-same commands in text.
-
-## Features
-
-- **Multi-runtime support** — Node.js, Python, Go, Cargo, Rust, npm/pnpm/yarn, and any shell command; the language runtimes are [adapters](#runtimes) that a release carries
-- **Daemon supervision** — Processes persist across terminal sessions
-- **Auto-restart** — Configurable restart policies with crash-loop protection
-- **Process dependencies** — `depends_on` waits until the apps it names are running, and fails closed when they are not
-- **Cron restarts** — Schedule periodic restarts via cron expressions
-- **Clustering** — Run multiple instances with automatic port assignment
-- **Health checks** — HTTP, TCP and script-based health monitoring
-- **Log management** — Per-process rotation, gzip compression, tail, follow, grep filtering
-- **TUI dashboard** — Real-time monitoring with the `monit` command, from the `ui-tui` adapter
-- **Web API + Prometheus** — REST API and WebSocket from the `ui-web` adapter; the `/metrics` endpoint for Grafana comes from the `exporter-prometheus` adapter
-- **Multi-channel notifications** — Telegram, Discord, Slack, and signed HTTP webhooks, from the `notifier` adapter
-- **Self-update** — `oxidepm update` verifies and installs signed releases
-- **JSON output** — `--json` flag for machine-readable output on most commands; [`status --json`](docs/STATUS-JSON.md) is versioned
-- **Process operations** — [Inspect status, reap job survivors, hold starts and approve agent requests](docs/recipes/core-status-hold-approve.md)
-- **Procfile import** — `oxidepm import procfile` turns a `Procfile` or `Procfile.dev` into a config ([guide](docs/PROCFILE.md))
-- **Approval inbox** — Agents and adapters can ask; you decide in the terminal with `oxidepm approvals` ([guide](docs/APPROVALS.md))
-- **Git clone & start** — The `git-start` adapter clones and launches projects, with optional dependency installation
-
-**Recipes** — [Install on Linux](docs/recipes/install-on-linux.md) · [Check processes, hold a start and approve an agent request](docs/recipes/core-status-hold-approve.md) · [Share a prebuilt engine checkout with OverlayFS](docs/recipes/engine-views.md)
-
-**More docs** — [Run a Procfile](docs/PROCFILE.md) · [Reaping job survivors](docs/REAPER.md) · [Approval inbox](docs/APPROVALS.md) · [JSON process status](docs/STATUS-JSON.md) · [AI safety](docs/AI-SAFETY.md) · [Adapter protocol](docs/ADAPTER-PROTOCOL.md) · [Testing](docs/TESTING.md) · [Benchmarks](docs/BENCHMARKS.md)
 
 ## Release status
 
@@ -69,6 +200,35 @@ that names held and waiting apps; a [container test script](docs/TESTING.md); an
 socket in `fuzz/`; concurrency stress tests; and the [Linux install recipe](docs/recipes/install-on-linux.md).
 Build from the `prod` branch to try them.
 
+## Features
+
+<details>
+<summary>All features</summary>
+
+- **Multi-runtime support** — Node.js, Python, Go, Cargo, Rust, npm/pnpm/yarn, and any shell command; the language runtimes are [adapters](#runtimes) that a release carries
+- **Daemon supervision** — Processes persist across terminal sessions
+- **Auto-restart** — Configurable restart policies with crash-loop protection
+- **Process dependencies** — `depends_on` waits until the apps it names are running, and fails closed when they are not
+- **Cron restarts** — Schedule periodic restarts via cron expressions
+- **Clustering** — Run multiple instances with automatic port assignment
+- **Health checks** — HTTP, TCP and script-based health monitoring
+- **Log management** — Per-process rotation, gzip compression, tail, follow, grep filtering
+- **TUI dashboard** — Real-time monitoring with the `monit` command, from the `ui-tui` adapter
+- **Web API + Prometheus** — REST API and WebSocket from the `ui-web` adapter; the `/metrics` endpoint for Grafana comes from the `exporter-prometheus` adapter
+- **Multi-channel notifications** — Telegram, Discord, Slack, and signed HTTP webhooks, from the `notifier` adapter
+- **Self-update** — `oxidepm update` verifies and installs signed releases
+- **JSON output** — `--json` flag for machine-readable output on most commands; [`status --json`](docs/STATUS-JSON.md) is versioned
+- **Process operations** — [Inspect status, reap job survivors, hold starts and approve agent requests](docs/recipes/core-status-hold-approve.md)
+- **Procfile import** — `oxidepm import procfile` turns a `Procfile` or `Procfile.dev` into a config ([guide](docs/PROCFILE.md))
+- **Approval inbox** — Agents and adapters can ask; you decide in the terminal with `oxidepm approvals` ([guide](docs/APPROVALS.md))
+- **Git clone & start** — The `git-start` adapter clones and launches projects, with optional dependency installation
+
+</details>
+
+**Recipes** — [Install on Linux](docs/recipes/install-on-linux.md) · [Check processes, hold a start and approve an agent request](docs/recipes/core-status-hold-approve.md) · [Share a prebuilt engine checkout with OverlayFS](docs/recipes/engine-views.md)
+
+**More docs** — [Run a Procfile](docs/PROCFILE.md) · [Reaping job survivors](docs/REAPER.md) · [Approval inbox](docs/APPROVALS.md) · [JSON process status](docs/STATUS-JSON.md) · [AI safety](docs/AI-SAFETY.md) · [Adapter protocol](docs/ADAPTER-PROTOCOL.md) · [Testing](docs/TESTING.md) · [Benchmarks](docs/BENCHMARKS.md)
+
 ## Installation
 
 ### Quick Install
@@ -86,7 +246,8 @@ release older than 0.4.0-rc.4, and only when GitHub returns HTTP 404 for the sig
 Set `OXIDEPM_VERSION` to the version or tag, for example
 `OXIDEPM_VERSION=0.3.2 sh install.sh`. The script still checks SHA-256.
 
-### APT (Debian/Ubuntu)
+<details>
+<summary><b>APT (Debian/Ubuntu)</b></summary>
 
 Download the `.deb` from the [Releases page](https://github.com/oxidekit/oxidepm/releases):
 
@@ -98,11 +259,17 @@ sudo dpkg -i oxidepm_0.4.0_amd64.deb
 sudo dpkg -i oxidepm_0.4.0_arm64.deb
 ```
 
-### Arch Linux
+</details>
+
+<details>
+<summary><b>Arch Linux</b></summary>
 
 OxidePM is not in the AUR yet, and there is no pacman repository. A PKGBUILD is generated for each release by `scripts/render-pkgbuild.sh`; none is published for the stable v0.4.0. The file under `dist/aur` is a template with placeholders and does not build from a clone. On Arch, use the [install script](#quick-install) or the release tarball, or build from source as described below.
 
-### From Source
+</details>
+
+<details>
+<summary><b>From source</b></summary>
 
 Use the Rust toolchain listed under [Requirements](#requirements).
 
@@ -121,7 +288,10 @@ A source build supports the `cmd` runtime. To use the language runtimes, copy
 `share/oxidepm/adapters` from the release archive to the same path under your installation
 prefix and import them as described under [Runtimes](#runtimes).
 
-### Download binaries
+</details>
+
+<details>
+<summary><b>Download binaries and verify a release</b></summary>
 
 Pre-built binaries available on the [Releases page](https://github.com/oxidekit/oxidepm/releases):
 
@@ -172,7 +342,12 @@ When upgrading from 0.3.2, keep a copy of your app configuration and stop the ol
 before installing. The new daemon uses `state.db` and a versioned `saved.json`. Start
 your apps from their configs and run `oxidepm save` to record the new state.
 
+</details>
+
 ## Runtimes
+
+<details>
+<summary>How runtimes work and how to import them</summary>
 
 `cmd` (a program and its arguments) is the one runtime the daemon runs by itself. `node`, `npm`,
 `pnpm`, `yarn`, `python`, `go`, `rust` and `cargo` are provided by adapters (`runtime-node`,
@@ -207,7 +382,12 @@ digest of a built native executable before launching it from its on-disk file. T
 `/proc/self/exe` and `$ORIGIN`-relative library paths. A script that does not exist is reported by
 the program that runs it, in the app's log.
 
+</details>
+
 ## Optional adapters
+
+<details>
+<summary>Import, search and update adapters</summary>
 
 Import and enable any adapter from the installed release bundle. For example:
 
@@ -249,48 +429,12 @@ oxidepm adapter import ./watch-0.4.0.tar.gz --sha256 <digest> --allow-reserved-n
 
 Use `--allow-reserved-name` for locally built adapters with reserved names, as shown above.
 
-## Quick Start
-
-```bash
-# Start a Node.js app
-oxidepm start app.js
-
-# Start a Python app (auto-detects virtualenv)
-oxidepm start app.py
-
-# Start a Go project
-oxidepm start ./my-go-project
-
-# Start from a directory (auto-detects project type)
-oxidepm start ./my-project
-
-# Start with a memory limit
-oxidepm start ./my-project --max-memory 512
-
-# Generate a config and start a project (requires the init adapter)
-oxidepm init ./my-project
-oxidepm start ./my-project/oxidepm.config.toml
-
-# Clone and start from GitHub (requires the git-start adapter)
-oxidepm git-start https://github.com/user/repo
-
-# View status
-oxidepm status
-
-# Real-time resource monitor
-oxidepm top
-
-# View logs (with follow)
-oxidepm logs my-app -f
-
-# Deploy to production (requires the deploy adapter)
-oxidepm deploy user@server --cwd /srv/myapp --post "npm run build"
-
-# Stop a process
-oxidepm stop my-app
-```
+</details>
 
 ## Commands
+
+<details>
+<summary>Full command table, dry runs and selectors</summary>
 
 | Command | Description |
 |---------|-------------|
@@ -346,7 +490,12 @@ The `init`, `git-start`, `deploy` and `diff` adapters run their previews through
 
 **Selectors:** Process name, ID, `all`, or `@tag` for groups.
 
+</details>
+
 ## Start Options
+
+<details>
+<summary>Git clone, config, watch, clusters, states, holds, reaping, restarts, dependencies, limits, health checks and hooks</summary>
 
 ### Git clone and start
 
@@ -489,7 +638,12 @@ oxidepm start ./app \
 
 The command line has the four hooks above; a config file also has `on_error`, which runs when the app ends `errored` or turns `unhealthy`. A hook runs as `sh -c` in its own process group and is killed with everything it started after 30 seconds. Its output is appended to `~/.oxidepm/logs/<name>-hooks.log`. It gets `PATH`, `HOME` and a few other basics from the daemon, the app's own `env`, and `OPM_APP_ID`, `OPM_APP_NAME`, `OPM_EVENT`, `OPM_PID`, `OPM_EXIT_CODE`, `OPM_REASON` and `OPM_RESTARTS` (where they apply); the daemon's other environment variables are not passed on, not even with `--env-inherit`. Script health checks run the same way, in the app's directory.
 
+</details>
+
 ## Configuration File
+
+<details>
+<summary>Config file reference</summary>
 
 To import an existing `Procfile` or `Procfile.dev`, see [Run a Procfile with OxidePM](docs/PROCFILE.md).
 
@@ -572,7 +726,12 @@ saved plan. Set `reuse_plan = false` to require fresh preparation on every launc
 start or restart always requests fresh preparation. An unknown key or a value out of range
 keeps the daemon from starting.
 
+</details>
+
 ## Project init
+
+<details>
+<summary>Generate a project config</summary>
 
 Start the daemon and enable the [`init` adapter](#optional-adapters).
 It detects Cargo, Node.js, Python and Go projects and writes `oxidepm.config.toml` within
@@ -583,7 +742,12 @@ oxidepm --dry-run init ./my-project
 oxidepm init ./my-project
 ```
 
+</details>
+
 ## Deploy
+
+<details>
+<summary>Deploy over SSH</summary>
 
 Start the daemon and enable the [`deploy` adapter](#optional-adapters).
 Both `deploy` and `diff` require noninteractive SSH authentication and a host key already in
@@ -603,7 +767,12 @@ selector (default `all`) using `oxidepm` or the path given by `--remote-bin`. A 
 failure exits with status 3 after any successful pull and post-deploy command. A dry run
 shows the SSH commands without connecting.
 
+</details>
+
 ## Environment Management
+
+<details>
+<summary>Environment keys and values</summary>
 
 ```bash
 # List environment variables for a process
@@ -618,7 +787,12 @@ oxidepm env unset my-app DEBUG
 
 `status`, `show`, `describe` and `env list` do not show environment values: the daemon replaces every value with `<redacted>` (keys stay visible), and hook and health-check scripts show as `<set>`. `oxidepm show <name> --reveal` is the one way to see them; the daemon writes a line to its log each time it is asked to.
 
+</details>
+
 ## Preflight checks
+
+<details>
+<summary>Check project readiness</summary>
 
 Start the daemon and enable the [`check` adapter](#optional-adapters).
 It checks dependencies, lockfiles and environment files, and reports configured ports.
@@ -637,7 +811,12 @@ For a config file, run `check` on the project separately. `--fix` can install No
 and create `.env` from a template. `--set-env KEY=VALUE` sets an entry in `.env`.
 Run these write options from the project directory or a parent directory.
 
+</details>
+
 ## Notifications
+
+<details>
+<summary>Telegram, Discord, Slack and webhooks</summary>
 
 [Import and enable the `notifier` adapter](#optional-adapters) to send notifications.
 
@@ -675,7 +854,12 @@ oxidepm notify status    # the channels, the filters, and whether the file is us
 
 Without the adapter `oxidepm notify` prints how to install it and no notifications are sent.
 
+</details>
+
 ## Web API & Prometheus
+
+<details>
+<summary>REST API, WebSocket and metrics</summary>
 
 The REST API and the WebSocket are served by the `ui-web` adapter, a separate program that `oxidepmd` supervises. Every call it receives is passed to the daemon as the actor `adapter:ui-web`, so the daemon's policy and audit log apply to it. [Import and enable the adapter](#optional-adapters).
 
@@ -735,7 +919,12 @@ scrape_configs:
       - targets: ['127.0.0.1:9616']
 ```
 
+</details>
+
 ## VS Code Extension
+
+<details>
+<summary>Editor extension</summary>
 
 Manage OxidePM processes directly from VS Code with the [OxidePM extension](https://github.com/oxidekit/oxidepm-vscode):
 
@@ -758,7 +947,12 @@ npx vsce package && code --install-extension oxidepm-*.vsix
 
 Requires the `ui-web` adapter to be running (`oxidepm web` shows where it listens and prints its access key once).
 
+</details>
+
 ## TUI Dashboard
+
+<details>
+<summary>Terminal dashboard</summary>
 
 The dashboard is the `ui-tui` adapter, a separate program that `oxidepmd` starts on your terminal for as long as the dashboard is open. It stops and restarts apps as the actor `adapter:ui-tui`, so the daemon's policy and audit log apply to it, and it asks for `y` or `n` before it does either.
 
@@ -774,7 +968,12 @@ Real-time monitoring dashboard with:
 
 It needs a terminal for both input and output, and it takes no arguments.
 
+</details>
+
 ## Shell Completions
+
+<details>
+<summary>Bash, Zsh and Fish completions</summary>
 
 ```bash
 # Bash
@@ -787,7 +986,12 @@ oxidepm completions zsh > ~/.zfunc/_oxidepm
 oxidepm completions fish > ~/.config/fish/completions/oxidepm.fish
 ```
 
+</details>
+
 ## Backup & Restore
+
+<details>
+<summary>Back up and restore daemon state</summary>
 
 Migrate the saved process list, state database and adapter registry to another machine:
 
@@ -802,7 +1006,12 @@ ssh user@newserver "oxidepm restore my-server-backup.tar.gz && oxidepm resurrect
 
 A backup holds the adapter registry but not the adapter programs. After a restore every adapter is disabled and has no rights until you enable it again.
 
+</details>
+
 ## Remote Diff
+
+<details>
+<summary>Compare a remote checkout</summary>
 
 Use the enabled deploy adapter to show recent commits, status and a diff summary over SSH.
 
@@ -811,7 +1020,12 @@ oxidepm diff user@myserver --cwd /srv/myapp --count 10
 oxidepm --dry-run diff user@myserver --cwd /srv/myapp
 ```
 
+</details>
+
 ## Docker
+
+<details>
+<summary>Run OxidePM in a container</summary>
 
 ```bash
 docker build -t oxidepm .
@@ -822,7 +1036,12 @@ For a build with the bundled runtimes, pass the release download directory as
 `--build-arg ADAPTER_BUNDLE_URL=<release-download-url>` and import the runtimes inside the container.
 Install the interpreters and toolchains your apps use.
 
+</details>
+
 ## Architecture
+
+<details>
+<summary>Crates, IPC and sockets</summary>
 
 ```
 oxidepm (CLI) ──IPC──> oxidepmd (daemon)
@@ -850,7 +1069,12 @@ Use `oxidepm approvals list` to find expiring, single-use requests from agents a
 
 **IPC:** the CLI and the daemon talk over the Unix socket `daemon.sock` (mode 0600; the daemon drops connections from any other user; `OXIDEPM_SOCKET` names another socket for the CLI). A request is one line of JSON in an envelope that carries the protocol version (2) and a request id, and the answer is one line; a line may be up to 10 MiB and a connection that sends nothing for 5 minutes is closed. The daemon also binds `agent.sock`, whose every connection counts as an AI agent (see [AI-SAFETY](docs/AI-SAFETY.md)); there a line may be up to 1 MiB, 32 connections are served at a time and a connection that sends nothing for 60 seconds is closed. A config file is sent as one `StartBatch` request that answers per app, so the CLI and the daemon must come from the same release for `oxidepm start <config file>`. The daemon takes an exclusive lock on `oxidepmd.lock`, so there is one daemon per home.
 
+</details>
+
 ## Data Directory
+
+<details>
+<summary>What lives under the data directory</summary>
 
 All data stored in `~/.oxidepm/` (the `OXIDEPM_HOME` environment variable names another directory):
 
@@ -875,7 +1099,12 @@ All data stored in `~/.oxidepm/` (the `OXIDEPM_HOME` environment variable names 
     └── app-hooks.log   # output of the app's hooks
 ```
 
+</details>
+
 ## Comparison with PM2
+
+<details>
+<summary>Feature table against PM2</summary>
 
 ### Feature Comparison
 
@@ -945,6 +1174,8 @@ The PM2 column reflects PM2's documented features as we understand them; check P
 - Require Windows support
 - Have existing PM2 configurations you don't want to migrate
 - Need PM2-specific features like the APM dashboard
+
+</details>
 
 ## Requirements
 

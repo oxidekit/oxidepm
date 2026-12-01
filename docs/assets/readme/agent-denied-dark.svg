@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 856 250" role="img" aria-labelledby="title desc caption">
+<title id="title">An agent&#x27;s request is denied</title>
+<desc id="desc">$ env OXIDEPM_SOCKET=/demo/oxidepm/agent.sock OXIDEPM_ACTOR=ai:demo-agent oxidepm logs web --lines 3
+│ [2026-12-01 02:14:45.061] Listening on http://127.0.0.1:8080
+│ [2026-12-01 02:14:45.207] 127.0.0.1 - - [01/Dec/2026 02:14:45] "GET / HTTP/1.1" 200 -
+
+$ env OXIDEPM_SOCKET=/demo/oxidepm/agent.sock OXIDEPM_ACTOR=ai:demo-agent oxidepm stop web
+✗ ai:demo-agent may not stop protected app(s): web. A protected app is read-only for anything but a pers
+on
+
+$ oxidepm audit --security --actor ai:demo-agent --op stop
+2026-12-01T02:14:46.031Z #3      ai:demo-agent stop [caution] DENIED E_PROTECTED: ai:demo-agent may not
+stop protected app(s): web. A protected app is read-only for anything but a person web</desc>
+<style>text{font-family:ui-monospace,"DejaVu Sans Mono",monospace;font-size:13px;font-variant-ligatures:none;white-space:pre}.still{display:none}@media(prefers-reduced-motion:reduce){.playback{display:none}.still{display:inline}}</style>
+<rect width="856" height="250" rx="8" fill="#1a2733"/>
+<g class="playback">
+<g visibility="hidden">
+<set attributeName="visibility" to="visible" begin="0.000000s" dur="1.112574s"/>
+</g>
+<g visibility="hidden">
+<set attributeName="visibility" to="visible" begin="1.112574s" dur="0.811205s"/>
+<text x="12" y="23" fill="#e7e7ea" textLength="800" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ env OXIDEPM_SOCKET=/demo/oxidepm/agent.sock OXIDEPM_ACTOR=ai:demo-agent oxidepm logs web --lines 3</text>
+<text x="12" y="40" fill="#e7e7ea" opacity="0.76" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="40" fill="#e7e7ea" textLength="488" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:45.061] Listening on http://127.0.0.1:8080</text>
+<text x="12" y="57" fill="#e68383" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="57" fill="#e7e7ea" textLength="688" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:45.207] 127.0.0.1 - - [01/Dec/2026 02:14:45] "GET / HTTP/1.1" 200 -</text>
+</g>
+<g visibility="hidden">
+<set attributeName="visibility" to="visible" begin="1.923779s" dur="0.909650s"/>
+<text x="12" y="23" fill="#e7e7ea" textLength="800" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ env OXIDEPM_SOCKET=/demo/oxidepm/agent.sock OXIDEPM_ACTOR=ai:demo-agent oxidepm logs web --lines 3</text>
+<text x="12" y="40" fill="#e7e7ea" opacity="0.76" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="40" fill="#e7e7ea" textLength="488" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:45.061] Listening on http://127.0.0.1:8080</text>
+<text x="12" y="57" fill="#e68383" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="57" fill="#e7e7ea" textLength="688" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:45.207] 127.0.0.1 - - [01/Dec/2026 02:14:45] "GET / HTTP/1.1" 200 -</text>
+<text x="12" y="91" fill="#e7e7ea" textLength="720" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ env OXIDEPM_SOCKET=/demo/oxidepm/agent.sock OXIDEPM_ACTOR=ai:demo-agent oxidepm stop web</text>
+<text x="12" y="108" fill="#e68383" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">✗</text>
+<text x="20" y="108" fill="#e7e7ea" textLength="824" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> ai:demo-agent may not stop protected app(s): web. A protected app is read-only for anything but a pers</text>
+<text x="12" y="125" fill="#e7e7ea" textLength="16" lengthAdjust="spacingAndGlyphs" xml:space="preserve">on</text>
+</g>
+<g visibility="hidden">
+<set attributeName="visibility" to="visible" begin="2.833429s" fill="freeze"/>
+<text x="12" y="23" fill="#e7e7ea" textLength="800" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ env OXIDEPM_SOCKET=/demo/oxidepm/agent.sock OXIDEPM_ACTOR=ai:demo-agent oxidepm logs web --lines 3</text>
+<text x="12" y="40" fill="#e7e7ea" opacity="0.76" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="40" fill="#e7e7ea" textLength="488" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:45.061] Listening on http://127.0.0.1:8080</text>
+<text x="12" y="57" fill="#e68383" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="57" fill="#e7e7ea" textLength="688" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:45.207] 127.0.0.1 - - [01/Dec/2026 02:14:45] "GET / HTTP/1.1" 200 -</text>
+<text x="12" y="91" fill="#e7e7ea" textLength="720" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ env OXIDEPM_SOCKET=/demo/oxidepm/agent.sock OXIDEPM_ACTOR=ai:demo-agent oxidepm stop web</text>
+<text x="12" y="108" fill="#e68383" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">✗</text>
+<text x="20" y="108" fill="#e7e7ea" textLength="824" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> ai:demo-agent may not stop protected app(s): web. A protected app is read-only for anything but a pers</text>
+<text x="12" y="125" fill="#e7e7ea" textLength="16" lengthAdjust="spacingAndGlyphs" xml:space="preserve">on</text>
+<text x="12" y="159" fill="#e7e7ea" textLength="464" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ oxidepm audit --security --actor ai:demo-agent --op stop</text>
+<text x="12" y="176" fill="#e7e7ea" opacity="0.76" textLength="216" lengthAdjust="spacingAndGlyphs" xml:space="preserve">2026-12-01T02:14:46.031Z #3</text>
+<text x="268" y="176" fill="#e68383" textLength="568" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> ai:demo-agent stop [caution] DENIED E_PROTECTED: ai:demo-agent may not</text>
+<text x="12" y="193" fill="#e68383" textLength="688" lengthAdjust="spacingAndGlyphs" xml:space="preserve">stop protected app(s): web. A protected app is read-only for anything but a person web</text>
+</g>
+</g>
+<g class="still">
+<text x="12" y="23" fill="#e7e7ea" textLength="800" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ env OXIDEPM_SOCKET=/demo/oxidepm/agent.sock OXIDEPM_ACTOR=ai:demo-agent oxidepm logs web --lines 3</text>
+<text x="12" y="40" fill="#e7e7ea" opacity="0.76" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="40" fill="#e7e7ea" textLength="488" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:45.061] Listening on http://127.0.0.1:8080</text>
+<text x="12" y="57" fill="#e68383" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="57" fill="#e7e7ea" textLength="688" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:45.207] 127.0.0.1 - - [01/Dec/2026 02:14:45] "GET / HTTP/1.1" 200 -</text>
+<text x="12" y="91" fill="#e7e7ea" textLength="720" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ env OXIDEPM_SOCKET=/demo/oxidepm/agent.sock OXIDEPM_ACTOR=ai:demo-agent oxidepm stop web</text>
+<text x="12" y="108" fill="#e68383" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">✗</text>
+<text x="20" y="108" fill="#e7e7ea" textLength="824" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> ai:demo-agent may not stop protected app(s): web. A protected app is read-only for anything but a pers</text>
+<text x="12" y="125" fill="#e7e7ea" textLength="16" lengthAdjust="spacingAndGlyphs" xml:space="preserve">on</text>
+<text x="12" y="159" fill="#e7e7ea" textLength="464" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ oxidepm audit --security --actor ai:demo-agent --op stop</text>
+<text x="12" y="176" fill="#e7e7ea" opacity="0.76" textLength="216" lengthAdjust="spacingAndGlyphs" xml:space="preserve">2026-12-01T02:14:46.031Z #3</text>
+<text x="268" y="176" fill="#e68383" textLength="568" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> ai:demo-agent stop [caution] DENIED E_PROTECTED: ai:demo-agent may not</text>
+<text x="12" y="193" fill="#e68383" textLength="688" lengthAdjust="spacingAndGlyphs" xml:space="preserve">stop protected app(s): web. A protected app is read-only for anything but a person web</text>
+</g>
+<a href="https://github.com/oxidekit/oxidepm.com/blob/main/scripts/capture/session.sh"><text id="caption" x="12" y="237" fill="#e7e7ea">Recorded from a real run · Session script</text></a>
+</svg>

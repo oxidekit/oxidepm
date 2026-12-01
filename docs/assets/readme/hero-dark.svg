@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 856 352" role="img" aria-labelledby="title desc caption">
+<title id="title">Watch a worker back off and restart</title>
+<desc id="desc">$ touch worker.job
+$ oxidepm status
+ID  NAME    STATUS   ↺   CPU  MEM  UPTIME  PID  MODE
+ 1  web     online   0  0.0%   0B      0s   40  cmd
+ 2  worker  backoff  1  0.0%   0B      0s    -  cmd
+ 3  digest  online   0  0.0%   0B      0s   39  cmd
+
+$ oxidepm status
+ID  NAME    STATUS  ↺   CPU    MEM  UPTIME  PID  MODE
+ 1  web     online  0  0.0%  19.9M      3s   40  cmd
+ 2  worker  online  1  0.0%     0B      0s  180  cmd
+ 3  digest  online  0  0.0%  19.1M      3s   39  cmd
+
+$ oxidepm logs worker --lines 8
+│ [2026-12-01 02:14:30.355] Worker ready for the first job
+│ [2026-12-01 02:14:30.506] Job failed. Exiting with code 1.
+│ [2026-12-01 02:14:33.539] Worker restarted. Resuming the queue.</desc>
+<style>text{font-family:ui-monospace,"DejaVu Sans Mono",monospace;font-size:13px;font-variant-ligatures:none;white-space:pre}.still{display:none}@media(prefers-reduced-motion:reduce){.playback{display:none}.still{display:inline}}</style>
+<rect width="856" height="352" rx="8" fill="#1a2733"/>
+<text x="12" y="23" fill="#e7e7ea" textLength="144" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ touch worker.job</text>
+<text x="12" y="40" fill="#e7e7ea" textLength="128" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ oxidepm status</text>
+<text x="12" y="57" fill="#e7e7ea" textLength="416" lengthAdjust="spacingAndGlyphs" xml:space="preserve">ID  NAME    STATUS   ↺   CPU  MEM  UPTIME  PID  MODE</text>
+<text x="12" y="74" fill="#e7e7ea" textLength="408" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> 1  web     online   0  0.0%   0B      0s   40  cmd</text>
+<text x="12" y="91" fill="#e7e7ea" textLength="408" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> 2  worker  backoff  1  0.0%   0B      0s    -  cmd</text>
+<text x="12" y="108" fill="#e7e7ea" textLength="408" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> 3  digest  online   0  0.0%   0B      0s   39  cmd</text>
+<text x="12" y="142" fill="#e7e7ea" textLength="128" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ oxidepm status</text>
+<text x="12" y="159" fill="#e7e7ea" textLength="424" lengthAdjust="spacingAndGlyphs" xml:space="preserve">ID  NAME    STATUS  ↺   CPU    MEM  UPTIME  PID  MODE</text>
+<text x="12" y="176" fill="#e7e7ea" textLength="416" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> 1  web     online  0  0.0%  19.9M      3s   40  cmd</text>
+<text x="12" y="193" fill="#e7e7ea" textLength="416" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> 2  worker  online  1  0.0%     0B      0s  180  cmd</text>
+<text x="12" y="210" fill="#e7e7ea" textLength="416" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> 3  digest  online  0  0.0%  19.1M      3s   39  cmd</text>
+<text x="12" y="244" fill="#e7e7ea" textLength="248" lengthAdjust="spacingAndGlyphs" xml:space="preserve">$ oxidepm logs worker --lines 8</text>
+<text x="12" y="261" fill="#e7e7ea" opacity="0.76" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="261" fill="#e7e7ea" textLength="456" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:30.355] Worker ready for the first job</text>
+<text x="12" y="278" fill="#e7e7ea" opacity="0.76" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="278" fill="#e7e7ea" textLength="472" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:30.506] Job failed. Exiting with code 1.</text>
+<text x="12" y="295" fill="#e7e7ea" opacity="0.76" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">│</text>
+<text x="20" y="295" fill="#e7e7ea" textLength="512" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> [2026-12-01 02:14:33.539] Worker restarted. Resuming the queue.</text>
+<a href="https://github.com/oxidekit/oxidepm.com/blob/main/scripts/capture/session.sh"><text id="caption" x="12" y="339" fill="#e7e7ea">Recorded from a real run · Session script</text></a>
+</svg>
