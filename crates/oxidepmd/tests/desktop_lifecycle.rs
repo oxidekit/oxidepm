@@ -5,10 +5,11 @@ mod common;
 use common::daemon::{DaemonProc, Signal};
 use common::Harness;
 use nix::unistd::{getsid, Pid};
-use oxidepm_core::{AppSpec, Runtime};
+use oxidepm_core::{constants::EXIT_ALREADY_RUNNING, AppSpec, Runtime};
 use serde_json::{json, Value};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::thread;
@@ -174,4 +175,63 @@ fn daemon_sigkill_apps_are_swept_and_resurrected_at_next_boot() {
     let mut second = second;
     second.signal(Signal::SIGTERM);
     assert!(second.wait_exit().success());
+}
+
+#[test]
+fn stale_socket_and_unlocked_lock_file_are_recovered() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    DirBuilder::new().mode(0o700).create(&home).unwrap();
+    let socket = home.join("daemon.sock");
+    drop(UnixListener::bind(&socket).unwrap());
+    assert_eq!(
+        UnixStream::connect(&socket).unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionRefused
+    );
+    let stale_socket = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(&socket)
+        .unwrap();
+    let lock = home.join("oxidepmd.lock");
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&lock)
+        .unwrap();
+
+    let daemon = DaemonProc::spawn(&home);
+    daemon.wait_for_boot();
+    assert_eq!(daemon.rpc(json!({"type": "ping"}))["type"], "pong");
+    assert_ne!(
+        fs::metadata(&socket).unwrap().ino(),
+        stale_socket.metadata().unwrap().ino()
+    );
+    assert_eq!(
+        fs::read_to_string(lock).unwrap().trim(),
+        daemon.pid().to_string()
+    );
+}
+
+#[test]
+fn daemon_refuses_to_replace_a_socket_with_a_live_listener() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    DirBuilder::new().mode(0o700).create(&home).unwrap();
+    let socket = home.join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let inode = fs::metadata(&socket).unwrap().ino();
+
+    let mut daemon = DaemonProc::spawn_unready(&home);
+    let exit = daemon.wait_exit();
+    assert_eq!(exit.code(), Some(EXIT_ALREADY_RUNNING));
+    let stderr = daemon.stderr();
+    assert!(stderr.contains("oxidepmd is already running"), "{stderr}");
+    assert_eq!(fs::metadata(&socket).unwrap().ino(), inode);
+    listener.set_nonblocking(true).unwrap();
+    // The daemon's probe reached this listener. A fresh client must reach it too.
+    listener.accept().expect("accept daemon probe");
+    let _stream = UnixStream::connect(&socket).expect("connect to original listener");
+    listener.accept().expect("accept fresh client");
 }
