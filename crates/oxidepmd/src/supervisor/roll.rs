@@ -218,6 +218,15 @@ async fn roll(
         }
         let instance = child.snapshot();
         let index = instance.spec.instance_id.unwrap_or(position as u32);
+        let check_backoff = || {
+            if child.snapshot().state.status == AppStatus::Backoff {
+                return Err(Error::Busy(format!(
+                    "reload aborted for '{app}': instance {index} is waiting for its automatic restart"
+                )));
+            }
+            Ok(())
+        };
+        check_backoff()?;
         let other_running = || {
             children
                 .iter()
@@ -233,6 +242,7 @@ async fn roll(
             if held() {
                 return Err(held_restart(app));
             }
+            check_backoff()?;
             if !other_running() {
                 return Err(Error::Busy(format!(
                     "reload aborted for '{app}': no other instance is running; instance {index} was not restarted"

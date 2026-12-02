@@ -414,3 +414,69 @@ async fn a_reload_with_only_one_running_instance_aborts_before_touching_it() {
         h.stop("web").await.unwrap();
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instance_that_crashes_while_waiting_its_turn_restarts_under_its_own_policy() {
+    use nix::sys::signal::{kill, Signal};
+    use nix::unistd::Pid;
+
+    for recover_before_turn in [false, true] {
+        let h = Harness::new().await;
+        let id = h
+            .start(h.cmd_with(
+                "web",
+                &format!("exec sleep {}", h.marker()),
+                json!({
+                    "instances": 2,
+                    "restart_policy": { "restart_delay_ms": 3000 },
+                    "reload": {
+                        "ready_cmd": "echo \"$OXIDEPM_RELOAD_INSTANCE\" >> readies; while [ ! -f proceed ]; do sleep 0.05; done"
+                    }
+                }),
+            ))
+            .await
+            .unwrap();
+        let original = h.pid_of("web-1").await;
+        let check = async {
+            h.wait_file(&h.file("readies")).await;
+            kill(Pid::from_raw(original as i32), Signal::SIGKILL).unwrap();
+            let backoff = h.wait_status("web-1", AppStatus::Backoff).await;
+            assert_eq!(backoff.last_exit_signal, Some(9));
+            let recovered_pid = if recover_before_turn {
+                let recovered = h.wait_status("web-1", AppStatus::Running).await;
+                assert_ne!(recovered.pid, Some(original));
+                assert_eq!(recovered.restarts, 1);
+                Some(recovered.pid.unwrap())
+            } else {
+                None
+            };
+            assert_eq!(fs::read_to_string(h.file("readies")).unwrap(), "0\n");
+            fs::write(h.file("proceed"), "").unwrap();
+            recovered_pid
+        };
+        let (outcome, recovered_pid) = tokio::time::timeout(WAIT_CAP, async {
+            tokio::join!(h.sup.reload_outcome(id), check)
+        })
+        .await
+        .expect("reload returned after the first ready command");
+        if let Some(recovered_pid) = recovered_pid {
+            assert_eq!(outcome.unwrap().unwrap().status, AppStatus::Running);
+            assert_eq!(fs::read_to_string(h.file("readies")).unwrap(), "0\n1\n");
+            let last = h.state("web-1").await;
+            assert_eq!(last.status, AppStatus::Running);
+            assert_ne!(last.pid, Some(recovered_pid));
+            assert_eq!(last.restarts, 2);
+        } else {
+            let error = outcome.unwrap_err();
+            assert!(
+                matches!(&error, Error::Busy(message) if message.contains("instance 1 is waiting for its automatic restart")),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(h.file("readies")).unwrap(), "0\n");
+            let recovered = h.wait_status("web-1", AppStatus::Running).await;
+            assert_ne!(recovered.pid, Some(original));
+            assert_eq!(recovered.restarts, 1);
+        }
+        h.stop("web").await.unwrap();
+    }
+}
