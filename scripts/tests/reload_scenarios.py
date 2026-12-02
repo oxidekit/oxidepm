@@ -362,7 +362,7 @@ class Scenario:
     def reload_with_a_failing_ready_check_aborts(self):
         old = self.start_cluster()
         Path(f"fail-ready.{PORTS[0]}").touch()
-        with self.traffic(10, 50) as start:
+        with self.traffic(15, 50) as start:
             sleep_until(start + 1)
             began = time.monotonic()
             result = self.reload()
@@ -397,7 +397,7 @@ restart = "never"
         self.require_success(self.command("oxidepm", "start", "single.toml", "--json"))
         wait_for("original listener", lambda: any(event[0] == "listen" for event in self.events(port)))
         old = self.pids(("single",))["single"]
-        with ThreadPoolExecutor(max_workers=1) as pool, self.traffic(4, 50, port, keepalive=False) as start:
+        with ThreadPoolExecutor(max_workers=1) as pool, self.traffic(12, 50, port, keepalive=False) as start:
             sleep_until(start + 1)
             began = time.monotonic()
             pending = pool.submit(self.reload, "single")
@@ -408,7 +408,7 @@ restart = "never"
 
             try:
                 wait_for("replacement to start", lambda: any(event[0] == "start" and event[2] == 2
-                                                             for event in self.events(port)), timeout=5)
+                                                             for event in self.events(port)), timeout=8)
                 wait_for("client to see the interruption", observed_interruption, timeout=3)
             finally:
                 Path(f"allow-start.{port}").touch()

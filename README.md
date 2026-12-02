@@ -632,7 +632,8 @@ with no running instances, reload falls back to restart with a warning.
 To try a rolling reload locally, copy
 [`ref_router.py`](scripts/tests/ref_router.py) and
 [`reload_backend.py`](scripts/tests/reload_backend.py) into a working directory.
-Run the reference router on `127.0.0.1:8080` in one terminal.
+The example uses Python 3 and `curl`. Run the reference router on
+`127.0.0.1:8080` in one terminal.
 
 ```sh
 printf '%s\n' 8100 8101 8102 > ports
@@ -652,15 +653,22 @@ port = 8100
 restart = "never"
 
 [apps.health_check]
-script = 'python3 reload_backend.py check "$PORT"'
+script = 'curl --fail --silent --max-time 1 "http://127.0.0.1:$PORT/health"'
 interval_secs = 1
 start_period_secs = 1
 retries = 1
 
 [apps.reload]
-drain_cmd = 'touch "drain.$PORT" && python3 ref_router.py wait-drained "$PORT"'
+drain_cmd = '''
+touch "drain.$PORT" || exit 1
+while count=$(curl -fsS --max-time 1 "http://127.0.0.1:8080/in-flight/$PORT"); do
+    [ "$count" = 0 ] && exit 0
+    sleep 0.02
+done
+exit 1
+'''
 ready_cmd = 'rm "drain.$PORT"'
-ready_timeout_secs = 5
+ready_timeout_secs = 8
 ```
 
 ```sh

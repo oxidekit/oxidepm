@@ -8,7 +8,6 @@ from pathlib import Path
 import socket
 import sys
 from threading import Lock
-import time
 
 HOST = "127.0.0.1"
 PORT = 8080
@@ -87,6 +86,13 @@ class Route(Handler):
         if self.path == "/stats":
             self.reply(200, json.dumps(router.snapshot()).encode())
             return
+        if self.path.startswith("/in-flight/"):
+            port = self.path.rsplit("/", 1)[1]
+            counts = router.snapshot()["in_flight"]
+            values = {str(port): count for port, count in counts.items()}
+            status, count = (200, values[port]) if port in values else (404, None)
+            self.reply(status, json.dumps(count).encode())
+            return
 
         # An optional routing key lets the test send its slow request to a known port.
         port = router.select(self.headers.get("X-Route-Key"))
@@ -111,27 +117,8 @@ class Route(Handler):
                         router.served[port] += 1
 
 
-def wait_drained(port):
-    if not Path(f"drain.{port}").exists():
-        raise RuntimeError(f"drain.{port} is required")
-    while True:
-        conn = HTTPConnection(HOST, PORT, timeout=2)
-        try:
-            status, body, error = fetch(conn, "/stats", {"Connection": "close"})
-        finally:
-            conn.close()
-        if status != 200:
-            raise RuntimeError(f"cannot read in-flight count: {error or status}")
-        if json.loads(body)["in_flight"][port] == 0:
-            return
-        time.sleep(0.02)
-
-
 if __name__ == "__main__":
-    if sys.argv[1:] == ["serve"]:
-        with Router() as router:
-            router.serve_forever()
-    elif len(sys.argv) == 3 and sys.argv[1] == "wait-drained":
-        wait_drained(sys.argv[2])
-    else:
-        sys.exit("Usage: ref_router.py serve | wait-drained PORT")
+    if sys.argv[1:] != ["serve"]:
+        sys.exit("Usage: ref_router.py serve")
+    with Router() as router:
+        router.serve_forever()

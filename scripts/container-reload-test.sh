@@ -96,6 +96,8 @@ main() {
         scripts/tests/reload_scenarios.py README.md || return
     cat > "$work/context/Dockerfile" <<'EOF' || return
 FROM python:3.13-slim-trixie
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
 ENV PATH=/opt/oxidepm:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY . /proof/
 ENTRYPOINT ["python3", "/proof/reload_scenarios.py"]

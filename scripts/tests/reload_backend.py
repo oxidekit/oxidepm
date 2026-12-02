@@ -1,15 +1,13 @@
 """HTTP backend for the rolling reload container test."""
 
 import fcntl
-from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
 import signal
-import sys
 import time
 
-from ref_router import fetch, Handler, HOST, Server
+from ref_router import Handler, HOST, Server
 
 
 def record(port, event, generation, when=None):
@@ -73,16 +71,5 @@ def serve(port):
         record(port, "exit", generation)
 
 
-def check(port):
-    conn = HTTPConnection(HOST, port, timeout=1)
-    try:
-        status, _, _ = fetch(conn, "/health", {"Connection": "close"})
-        return 0 if status == 200 else 1
-    finally:
-        conn.close()
-
-
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "check":
-        sys.exit(check(int(sys.argv[2])))
     serve(int(os.environ["PORT"]))
