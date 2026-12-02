@@ -650,3 +650,198 @@ fn two_homes_do_not_interfere() {
         "stopping an app in home B affected home A"
     );
 }
+
+struct TerminalChild(std::process::Child);
+
+impl Drop for TerminalChild {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            let _ = nix::sys::signal::killpg(Pid::from_raw(self.0.id() as i32), Signal::SIGKILL);
+            let _ = self.0.wait();
+        }
+    }
+}
+
+struct TerminalApp<'a>(&'a Path);
+
+impl Drop for TerminalApp<'_> {
+    fn drop(&mut self) {
+        if let Some(pid) = fs::read_to_string(self.0.join("app.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok())
+            .filter(|pid| *pid > 0)
+        {
+            if fs::read_link(format!("/proc/{pid}/cwd")).as_deref().ok() == Some(self.0) {
+                let _ = nix::sys::signal::kill(Pid::from_raw(pid), Signal::SIGKILL);
+            }
+        }
+    }
+}
+
+fn terminal_command(program: &Path, home: &Path, work: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command
+        .env("HOME", home)
+        .env("OXIDEPM_HOME", home)
+        .env_remove("OXIDEPM_SOCKET")
+        .env_remove("OXIDEPM_ACTOR")
+        .env_remove("SUDO_USER")
+        .current_dir(work)
+        .stdin(std::process::Stdio::null());
+    command
+}
+
+#[tokio::test]
+async fn closed_terminal_does_not_stop_daemon_or_apps() {
+    use common::adapter_kit::cli_bin;
+    use nix::sys::signal::{killpg, sigaction, sigprocmask, SaFlags, SigAction, SigHandler};
+    use nix::sys::signal::{SigSet, SigmaskHow};
+    use nix::unistd::getpgid;
+    use std::os::unix::process::CommandExt;
+
+    // Keep the original terminal group occupied after start returns. The shell
+    // replaces itself with the real CLI following the app's logs.
+    const SESSION: &str = r#"
+"$1" start /bin/sh --mode cmd --cwd . --name terminal-app --no-autorestart -- -c "$2"
+exec "$1" logs terminal-app --follow --out
+"#;
+    const APP: &str = r#"printf '%s\n' "$$" > app.pid; echo app-ready; exec sleep 300"#;
+
+    let cli = cli_bin();
+    let daemon = daemon_bin().canonicalize().unwrap();
+    for signal in [Signal::SIGHUP, Signal::SIGINT] {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().canonicalize().unwrap();
+        let home = work.join("home");
+        DirBuilder::new().mode(0o700).create(&home).unwrap();
+        let socket = home.join("daemon.sock");
+        let _app = TerminalApp(&work);
+        let _daemon = AutostartCleanup {
+            home: &home,
+            binary: &daemon,
+        };
+        let capture = work.join("terminal.out");
+        let output = fs::File::create(&capture).unwrap();
+        let stderr = output.try_clone().unwrap();
+        let mut session = terminal_command(Path::new("/bin/sh"), &home, &work);
+        session
+            .args(["-ec", SESSION, "terminal"])
+            .arg(cli)
+            .arg(APP)
+            .env("OXIDEPM_DAEMON_BIN", &daemon)
+            .stdout(output)
+            .stderr(stderr);
+        // SAFETY: the child uses only async-signal-safe calls before exec.
+        unsafe {
+            session.pre_exec(|| {
+                nix::unistd::setpgid(Pid::from_raw(0), Pid::from_raw(0))?;
+                // A detached test runner can inherit ignored or blocked terminal signals.
+                let default = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+                let mut signals = SigSet::empty();
+                for signal in [Signal::SIGHUP, Signal::SIGINT] {
+                    sigaction(signal, &default)?;
+                    signals.add(signal);
+                }
+                sigprocmask(SigmaskHow::SIG_UNBLOCK, Some(&signals), None).map_err(Into::into)
+            })
+        };
+        let mut terminal = TerminalChild(session.spawn().unwrap());
+        let group = Pid::from_raw(terminal.0.id() as i32);
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let log = fs::read_to_string(&capture).unwrap();
+            assert!(terminal.0.try_wait().unwrap().is_none(), "{log}");
+            if log
+                .lines()
+                .any(|line| line.split_whitespace().last() == Some("app-ready"))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "terminal did not follow the app log: {log}"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+        let socket_peer = || async {
+            tokio::net::UnixStream::connect(&socket)
+                .await
+                .unwrap()
+                .peer_cred()
+                .unwrap()
+                .pid()
+                .expect("daemon peer pid")
+        };
+        let peer = socket_peer().await;
+        let app = fs::read_to_string(work.join("app.pid"))
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        assert!(Harness::pid_alive(app));
+        killpg(group, signal).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let exit = loop {
+            if let Some(exit) = terminal.0.try_wait().unwrap() {
+                break exit;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "terminal did not exit after {signal}"
+            );
+            tokio::time::sleep(POLL).await;
+        };
+        assert!(
+            exit.signal() == Some(signal as i32) || (signal == Signal::SIGINT && exit.success()),
+            "terminal exited with {exit} after {signal}"
+        );
+
+        assert_eq!(socket_peer().await, peer, "daemon changed after {signal}");
+        assert_ne!(
+            getpgid(Some(Pid::from_raw(peer))).unwrap(),
+            group,
+            "daemon still belongs to the terminal group"
+        );
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio::process::Command::from(terminal_command(cli, &home, &work))
+                .args(["--json", "status"])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("status did not finish")
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let running = &status["apps"][0];
+        assert_eq!(running["name"], "terminal-app", "{status}");
+        assert_eq!(running["state"], "running", "{status}");
+        assert_eq!(running["pid"], app, "{status}");
+        assert_eq!(running["restarts"], 0, "{status}");
+        assert!(Harness::pid_alive(app), "app did not survive {signal}");
+        assert_eq!(socket_peer().await, peer);
+
+        let client =
+            IpcClient::new(socket).with_timeouts(Duration::from_secs(10), Duration::from_secs(10));
+        assert!(matches!(
+            client.send(&Request::Kill).await.unwrap(),
+            Response::Ok { .. }
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Harness::pid_alive(peer as u32) {
+            assert!(Instant::now() < deadline, "daemon did not exit");
+            tokio::time::sleep(POLL).await;
+        }
+        assert!(
+            !Harness::pid_alive(app),
+            "daemon shutdown did not stop the app"
+        );
+    }
+}
