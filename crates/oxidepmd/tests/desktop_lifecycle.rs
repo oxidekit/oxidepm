@@ -15,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(20);
+const DETACH: &str = "setsid sh -c 'echo $$ > detached.pid; exec sleep 300' </dev/null & wait";
 
 fn app_pid(status: &Value, name: &str) -> u32 {
     let app = status["apps"]
@@ -53,6 +54,62 @@ fn wait_for_detached_pid(path: &Path) -> u32 {
     }
 }
 
+fn wait_for_tracking(daemon: &DaemonProc, pid: u32) {
+    // Reap lists survivors of finished runs only. The open pidfd shows the live run's
+    // descendant is already tracked without ending the run or changing the reap API.
+    let fdinfo = format!("/proc/{}/fdinfo", daemon.pid());
+    let expected = format!("Pid:\t{pid}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fs::read_dir(&fdinfo).unwrap().flatten().any(|fd| {
+        fs::read_to_string(fd.path()).is_ok_and(|text| text.lines().any(|line| line == expected))
+    }) {
+        assert!(Instant::now() < deadline, "daemon never tracked PID {pid}");
+        thread::sleep(POLL);
+    }
+}
+
+fn read_pids(home: &Path) -> Value {
+    serde_json::from_slice(&fs::read(home.join("pids.json")).unwrap()).unwrap()
+}
+
+fn wait_for_member(home: &Path, leader: u32, pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let expected = json!({
+        "leader_pid": leader, "leader_start_ticks": oxidepmd::supervisor::start_ticks(leader),
+        "pid": pid, "start_ticks": oxidepmd::supervisor::start_ticks(pid),
+    });
+    while !read_pids(home)["members"]
+        .as_array()
+        .is_some_and(|members| members.contains(&expected))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "pids.json never recorded PID {pid}"
+        );
+        thread::sleep(POLL);
+    }
+}
+
+#[test]
+fn pids_file_tracks_detached_members_until_the_app_stops() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    DirBuilder::new().mode(0o700).create(&home).unwrap();
+    let daemon = DaemonProc::spawn(&home);
+    daemon.wait_for_boot();
+    let leader = start_app(&daemon, root.path(), "wrapper", DETACH);
+    let detached = wait_for_detached_pid(&root.path().join("detached.pid"));
+    wait_for_member(&home, leader, detached);
+
+    let stopped = daemon.rpc(json!({ "type": "stop", "selector": { "by": "all" } }));
+    assert_eq!(stopped["type"], "stopped", "{stopped}");
+    assert_eq!(read_pids(&home)["members"], json!([]));
+    assert!(
+        Harness::pid_alive(detached),
+        "normal stop leaves detached survivors for reap"
+    );
+}
+
 #[test]
 fn daemon_sigkill_apps_are_swept_and_resurrected_at_next_boot() {
     let root = tempfile::tempdir().expect("private test directory");
@@ -64,13 +121,9 @@ fn daemon_sigkill_apps_are_swept_and_resurrected_at_next_boot() {
     let mut first = DaemonProc::spawn(&home);
     first.wait_for_boot();
     let worker = start_app(&first, &work, "worker", "exec sleep 300");
-    let wrapper = start_app(
-        &first,
-        &work,
-        "wrapper",
-        "setsid sh -c 'echo $$ > detached.pid; exec sleep 300' </dev/null & wait",
-    );
+    let wrapper = start_app(&first, &work, "wrapper", DETACH);
     let detached = wait_for_detached_pid(&work.join("detached.pid"));
+    wait_for_tracking(&first, detached);
     let old_pids = [worker, wrapper, detached];
 
     // Keep the original filesystem inode open so it cannot be reused by the new socket.

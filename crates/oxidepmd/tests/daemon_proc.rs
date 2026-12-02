@@ -1222,6 +1222,14 @@ fn orphans_are_swept_after_sigkilled_daemon() {
         "SIGKILL of the daemon leaves its children running"
     );
 
+    // A file written by an older daemon records app groups only.
+    let path = home.join("pids.json");
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file.as_object_mut().unwrap().remove("members");
+    file.as_object_mut().unwrap().remove("members_dropped");
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+
     let second = DaemonProc::spawn(&home);
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {

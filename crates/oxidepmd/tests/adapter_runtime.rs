@@ -473,6 +473,12 @@ fn reap_lists_survivors_of_a_finished_build() {
     assert_eq!(listed["jobs"][0]["pids"], json!([pid]), "{listed}");
     assert_ne!(listed["jobs"][0]["pgid"], pid);
     assert_eq!(listed["jobs"][0]["session"], listed["jobs"][0]["pgid"]);
+    let file: Value =
+        serde_json::from_slice(&std::fs::read(rig.daemon().home().join("pids.json")).unwrap())
+            .unwrap();
+    assert!(file["members"]
+        .as_array()
+        .is_none_or(|members| members.iter().all(|member| member["pid"] != pid)));
     let ended = reap(false);
     assert_eq!(ended["jobs"][0]["remaining"], json!([]), "{ended}");
     assert_eq!(rig.pid_of("build-worker"), Some(app_pid));
