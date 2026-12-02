@@ -465,3 +465,129 @@ fn frozen_daemon_resumes_without_touching_apps() {
         status = daemon.rpc(json!({"type": "status"}));
     }
 }
+
+#[test]
+fn restart_storm_is_bounded_and_daemon_stays_responsive() {
+    const APP_COUNT: usize = 12;
+    const MAX_RESTARTS: u32 = 5;
+    const RESTART_DELAY_MS: u64 = 100;
+    const SCRIPT: &str = r#"read -r uptime idle < /proc/uptime
+printf '%s %s\n' "$$" "$uptime" >> launches
+while [ ! -f ../release ]; do sleep 0.02; done
+exit 1"#;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    DirBuilder::new().mode(0o700).create(&home).unwrap();
+    let daemon = DaemonProc::spawn(&home);
+    daemon.wait_for_boot();
+    let apps: Vec<_> = (0..APP_COUNT)
+        .map(|index| {
+            let name = format!("storm-{index}");
+            let work = root.path().join(&name);
+            fs::create_dir(&work).unwrap();
+            let mut spec = shell_app(&work, &name, SCRIPT);
+            spec.restart_mode = oxidepm_core::RestartMode::Always;
+            spec.restart_policy.max_restarts = MAX_RESTARTS;
+            spec.restart_policy.restart_delay_ms = RESTART_DELAY_MS;
+            submit_start(&daemon, &spec);
+            (name, work.join("launches"))
+        })
+        .collect();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !apps
+        .iter()
+        .all(|(_, path)| fs::read_to_string(path).is_ok_and(|text| text.ends_with('\n')))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "initial app launches did not finish"
+        );
+        thread::sleep(POLL);
+    }
+
+    thread::scope(|scope| {
+        let daemon = &daemon;
+        let (done, stop) = std::sync::mpsc::channel::<()>();
+        let (sampling, started) = std::sync::mpsc::channel();
+        let pings = scope.spawn(move || {
+            let interval = Duration::from_millis(100);
+            let timeout = Duration::from_secs(1);
+            let mut sampling = Some(sampling);
+            loop {
+                let start = Instant::now();
+                let pong = daemon.rpc_with_timeout(json!({"type": "ping"}), timeout);
+                let elapsed = start.elapsed();
+                assert_eq!(pong["type"], "pong", "{pong}");
+                assert!(elapsed <= timeout, "ping took {elapsed:?}");
+                if let Some(sampling) = sampling.take() {
+                    sampling.send(()).unwrap();
+                }
+                let wait = interval.saturating_sub(start.elapsed());
+                if stop.recv_timeout(wait) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    return;
+                }
+            }
+        });
+
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        fs::write(root.path().join("release"), "").unwrap();
+        loop {
+            let status = daemon.rpc(json!({"type": "status"}));
+            if apps.iter().all(|(name, _)| {
+                let state = app_state(&status, name);
+                state["status"] == "errored"
+                    && state["restarts"] == MAX_RESTARTS
+                    && state["last_error"]
+                        .as_str()
+                        .is_some_and(|error| error.starts_with("crash loop:"))
+                    && state["pid"].is_null()
+            }) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "restart budgets did not settle: {status}"
+            );
+            thread::sleep(POLL);
+        }
+        drop(done);
+        pings.join().expect("ping thread");
+    });
+
+    for (name, path) in apps {
+        let launches = fs::read_to_string(path).unwrap();
+        assert_eq!(
+            launches.lines().count(),
+            1 + MAX_RESTARTS as usize,
+            "{name}: {launches}"
+        );
+        let mut previous_launch = None;
+        for (index, line) in launches.lines().enumerate() {
+            let (pid, time) = line.split_once(' ').unwrap();
+            let pid = pid.parse().unwrap();
+            assert!(
+                !Harness::pid_alive(pid),
+                "{name} still has a live process {pid}"
+            );
+            let (seconds, centiseconds) = time.split_once('.').unwrap();
+            let launch_ms =
+                seconds.parse::<u64>().unwrap() * 1000 + centiseconds.parse::<u64>().unwrap() * 10;
+            if let Some(previous) = previous_launch {
+                // The actor waits for the crash tracker's delay before relaunching. It
+                // doubles from 100 ms to 1600 ms over these five attempts. Allow 20%
+                // slack for timer jitter and the 10 ms resolution of /proc/uptime.
+                let delay_ms = RESTART_DELAY_MS << (index - 1);
+                let minimum_ms = delay_ms * 4 / 5;
+                assert!(
+                    launch_ms >= previous + minimum_ms,
+                    "{name} restart {index}: launches at {previous} and {launch_ms} ms, \
+                     expected a gap of at least {minimum_ms} ms (delay {delay_ms} ms)"
+                );
+            }
+            previous_launch = Some(launch_ms);
+        }
+    }
+}
