@@ -7,7 +7,7 @@ use super::handle::{RestartKind, RestartOutcome};
 use super::holds::held_restart;
 use chrono::Utc;
 use oxidepm_core::{AppSpec, AppStatus, Error, ReloadSpec, Result};
-use oxidepm_runtime::{run_script, script_env, ScriptOutcome, ScriptSpec};
+use oxidepm_runtime::{run_script, script_env, ScriptGroupCleanup, ScriptOutcome, ScriptSpec};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
@@ -330,6 +330,7 @@ async fn run_phase_cmd(
         cwd: Some(instance.cwd.clone()),
         env,
         timeout,
+        group_cleanup: ScriptGroupCleanup::OnExitOrTimeout,
         output: None,
     })
     .await;

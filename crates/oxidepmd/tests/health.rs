@@ -43,6 +43,46 @@ async fn script_probe_failure_keeps_child_alive_and_reports_unhealthy() {
     assert_eq!(Harness::procs_with_cmdline(&needle), vec![pid]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_successful_script_probe_ends_its_background_child() {
+    let h = Harness::new().await;
+    let marker = h.marker();
+    let probe = format!("sleep {marker} & echo $! > probe-pid; exit 0");
+    h.start(h.cmd_with(
+        "probe-exit",
+        &format!("exec sleep {}", h.marker()),
+        json!({ "health_check": {
+            "script": probe,
+            "expected_status": [200],
+            "interval_secs": 60,
+            "timeout_secs": 5,
+            "start_period_secs": 0,
+            "retries": 1
+        } }),
+    ))
+    .await
+    .expect("start");
+
+    let state = h
+        .wait_until_for("probe-exit", "running", Duration::from_secs(10), |s| {
+            s.status == AppStatus::Running && s.healthy
+        })
+        .await;
+    let pid = h
+        .wait_file(&h.file("probe-pid"))
+        .await
+        .trim()
+        .parse()
+        .unwrap();
+    h.eventually(
+        "the probe's background child to exit",
+        Duration::from_secs(3),
+        || !Harness::pid_alive(pid),
+    )
+    .await;
+    assert!(Harness::pid_alive(state.pid.unwrap()));
+}
+
 /// A probe that hangs is killed with everything it started when its timeout is up. (The first
 /// sleep is the probe's: every later one is too, so the test follows one pid.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

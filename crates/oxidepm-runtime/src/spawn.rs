@@ -708,7 +708,16 @@ pub async fn terminate_group(child: &mut GroupChild, timeout: Duration) -> Termi
     }
 }
 
-/// A shell script to run: a lifecycle hook or a script health probe.
+/// When to end the process group of a shell script.
+#[derive(Debug, Clone, Copy)]
+pub enum ScriptGroupCleanup {
+    /// Kill the group on timeout. Background processes may continue after a shell exit.
+    OnTimeout,
+    /// End the group on shell exit or timeout, allowing up to 500 ms after SIGTERM.
+    OnExitOrTimeout,
+}
+
+/// A shell script to run.
 #[derive(Debug, Clone)]
 pub struct ScriptSpec {
     /// The text handed to `sh -c`.
@@ -719,6 +728,8 @@ pub struct ScriptSpec {
     pub env: ChildEnv,
     /// How long the shell may run before process group cleanup begins.
     pub timeout: Duration,
+    /// When the runner ends the script's process group.
+    pub group_cleanup: ScriptGroupCleanup,
     /// File that gets stdout and stderr (opened for append, created with mode 0600). The file
     /// itself is the child's stdio, so no pipe can fill and a background process that outlives
     /// the script cannot block the caller. `None` sends both to `/dev/null`.
@@ -745,9 +756,8 @@ impl ScriptOutcome {
 
 /// Run a script with `sh -c` in its own process group and wait for it.
 ///
-/// On shell exit or timeout, send SIGTERM to its group, allow up to 500 ms for it to
-/// leave, then SIGKILL the group and reap the shell. Dropping the future kills the
-/// group immediately.
+/// The caller selects when to clean up the process group. Dropping the future while the
+/// script is running or cleanup is in progress kills the group immediately.
 pub async fn run_script(spec: ScriptSpec) -> ScriptOutcome {
     run_script_with(spec, |_| {}).await
 }
@@ -795,10 +805,21 @@ pub async fn run_script_with(spec: ScriptSpec, on_spawn: impl FnOnce(i32)) -> Sc
         }
         Err(_) => true,
     };
-    match (child.finish_script_group().await, timed_out) {
-        (Ok(status), false) => ScriptOutcome::Exited(status),
-        (Ok(_), true) => ScriptOutcome::TimedOut,
-        (Err(e), _) => ScriptOutcome::SpawnFailed(format!("cleaning up the script failed: {e}")),
+    let status = match (spec.group_cleanup, timed_out) {
+        (ScriptGroupCleanup::OnTimeout, false) => child.wait().await,
+        (ScriptGroupCleanup::OnTimeout, true) => {
+            child.kill_and_wait().await;
+            return ScriptOutcome::TimedOut;
+        }
+        (ScriptGroupCleanup::OnExitOrTimeout, _) => child.finish_script_group().await,
+    };
+    match status {
+        Ok(_) if timed_out => ScriptOutcome::TimedOut,
+        Ok(status) => {
+            child.disarm();
+            ScriptOutcome::Exited(status)
+        }
+        Err(e) => ScriptOutcome::SpawnFailed(format!("finishing the script failed: {e}")),
     }
 }
 
@@ -1063,6 +1084,7 @@ mod tests {
             cwd: None,
             env: ChildEnv::inherit(Vec::new()),
             timeout,
+            group_cleanup: ScriptGroupCleanup::OnExitOrTimeout,
             output,
         }
     }
@@ -1071,11 +1093,14 @@ mod tests {
     async fn run_script_kills_group_on_timeout() {
         let m = marker(10);
         let started = Instant::now();
-        let outcome = run_script(script(
-            &format!("sleep {m} & wait"),
-            Duration::from_millis(400),
-            None,
-        ))
+        let outcome = run_script(ScriptSpec {
+            group_cleanup: ScriptGroupCleanup::OnTimeout,
+            ..script(
+                &format!("sleep {m} & wait"),
+                Duration::from_millis(400),
+                None,
+            )
+        })
         .await;
         assert!(matches!(outcome, ScriptOutcome::TimedOut), "{outcome:?}");
         assert!(
@@ -1176,25 +1201,30 @@ mod tests {
         let mut pgid = None;
         let started = Instant::now();
         let outcome = run_script_with(
-            script(
-                &format!(
-                    "sleep {m} & while [ \"$(cat /proc/$!/comm)\" != sleep ]; do sleep 0.01; done; echo started"
-                ),
-                Duration::from_secs(10),
-                Some(log.clone()),
-            ),
+            ScriptSpec {
+                group_cleanup: ScriptGroupCleanup::OnTimeout,
+                ..script(
+                    &format!(
+                        "sleep {m} & while [ \"$(cat /proc/$!/comm)\" != sleep ]; do sleep 0.01; done; echo started"
+                    ),
+                    Duration::from_secs(10),
+                    Some(log.clone()),
+                )
+            },
             |id| pgid = Some(id),
         )
         .await;
         let elapsed = started.elapsed();
+        let background = procs_with(&m);
+        if !background.is_empty() {
+            kill_group(pgid.expect("the script started"), Signal::SIGKILL).unwrap();
+        }
+
         assert!(outcome.success(), "{outcome:?}");
         assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
         assert_eq!(std::fs::read_to_string(log).unwrap(), "started\n");
-        let background_gone = gone(&m).await;
-        if !background_gone {
-            kill_group(pgid.expect("the script started"), Signal::SIGKILL).unwrap();
-        }
-        assert!(background_gone, "the background sleep survived");
+        assert_eq!(background.len(), 1, "the background child should survive");
+        assert!(gone(&m).await);
     }
 
     #[tokio::test]

@@ -8,7 +8,9 @@ mod http;
 
 use chrono::{DateTime, Utc};
 use oxidepm_core::HealthCheck;
-use oxidepm_runtime::{run_script, script_base_env, ChildEnv, ScriptOutcome, ScriptSpec};
+use oxidepm_runtime::{
+    run_script, script_base_env, ChildEnv, ScriptGroupCleanup, ScriptOutcome, ScriptSpec,
+};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -171,8 +173,7 @@ impl HealthChecker {
         }
     }
 
-    /// Perform script-based health check. The script runs in its own process group, which is
-    /// killed (with everything the script started) when the timeout is up.
+    /// Perform a script-based health check and end its process group on exit or timeout.
     async fn check_script(&self, script: &str, timeout_duration: Duration) -> HealthCheckResult {
         let start = std::time::Instant::now();
 
@@ -181,6 +182,7 @@ impl HealthChecker {
             cwd: self.script.cwd.clone(),
             env: self.script.env.clone(),
             timeout: timeout_duration,
+            group_cleanup: ScriptGroupCleanup::OnExitOrTimeout,
             output: None,
         })
         .await;

@@ -3,12 +3,14 @@
 //!
 //! A hook is `sh -c <script>` in its own process group (through `oxidepm_runtime::run_script`),
 //! with stdout and stderr appended to `{logs}/{name}-hooks.log`. When it runs longer than the
-//! timeout the whole group is killed, so a hung `sleep 1000 &` does not leak. A hook never
-//! affects the state of its app: the result is logged and that is all.
+//! timeout the whole group is killed. Background work may continue after the hook shell exits.
+//! A hook's result goes to the log and leaves the app's state alone.
 
 use nix::sys::signal::Signal;
 use oxidepm_core::{AppSpec, HookEvent, Paths};
-use oxidepm_runtime::{run_script_with, script_env, ChildEnv, ScriptOutcome, ScriptSpec};
+use oxidepm_runtime::{
+    run_script_with, script_env, ChildEnv, ScriptGroupCleanup, ScriptOutcome, ScriptSpec,
+};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -156,6 +158,7 @@ impl HookRunner {
             cwd: None,
             env,
             timeout: self.timeout,
+            group_cleanup: ScriptGroupCleanup::OnTimeout,
             output: Some(log_path),
         };
         let mut group = None;
@@ -184,7 +187,7 @@ impl HookRunner {
     }
 
     /// Wait up to `grace` for the running hooks. When the time is up the process group of
-    /// every hook that is still running gets SIGKILL, so no hook outlives the daemon.
+    /// every hook that is still running gets SIGKILL.
     pub async fn drain(&self, grace: Duration) {
         let mut rx = self.running.subscribe();
         if tokio::time::timeout(grace, rx.wait_for(|n| *n == 0))
@@ -342,6 +345,41 @@ mod tests {
         .await;
         assert!(outcome.success());
         assert_eq!(log.trim(), "hello world");
+    }
+
+    #[tokio::test]
+    async fn a_hook_can_leave_a_child_running_after_it_exits() {
+        let tmp = TmpHome::new();
+        let release = tmp.0.path().join("release");
+        let finished = tmp.0.path().join("finished");
+        let (outcome, _) = run_hook(
+            &tmp,
+            &format!(
+                "cd '{}' || exit 1
+                 (for i in $(seq 500); do
+                      if [ -f release ]; then touch finished; exit; fi
+                      sleep 0.02
+                  done) &
+                 exit 0",
+                tmp.0.path().display()
+            ),
+            1,
+            "test-app",
+            "start",
+            None,
+            None,
+        )
+        .await;
+
+        std::fs::write(release, "").unwrap();
+        assert!(outcome.success(), "{outcome:?}");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !finished.is_file() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the hook's child finished after the hook returned");
     }
 
     #[tokio::test]

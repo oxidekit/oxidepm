@@ -14,7 +14,7 @@ pub use resolve::{
 pub use spawn::{
     group_command, group_exists, kill_group, run_launcher_selftest, run_script, run_script_with,
     spawn_adapter, spawn_group, terminate_group, AdapterLaunch, ChildEnv, GroupChild,
-    SandboxLaunch, ScriptOutcome, ScriptSpec, Terminated,
+    SandboxLaunch, ScriptGroupCleanup, ScriptOutcome, ScriptSpec, Terminated,
 };
 pub use traits::{BuiltinRuntimes, LaunchPlan, Origin, PrepareResult, Runner, RuntimeSource};
 
