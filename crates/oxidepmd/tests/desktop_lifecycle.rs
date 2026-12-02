@@ -7,7 +7,7 @@ use common::Harness;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::{getsid, Pid};
-use oxidepm_core::{constants::EXIT_ALREADY_RUNNING, AppSpec, Runtime};
+use oxidepm_core::{constants::EXIT_ALREADY_RUNNING, AppSpec, HealthCheck, Runtime};
 use oxidepm_ipc::{IpcClient, Request, Response};
 use serde_json::{json, Value};
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -22,25 +22,39 @@ use std::time::{Duration, Instant};
 const POLL: Duration = Duration::from_millis(20);
 const DETACH: &str = "setsid sh -c 'echo $$ > detached.pid; exec sleep 300' </dev/null & wait";
 
-fn app_pid(status: &Value, name: &str) -> u32 {
+fn app_state<'a>(status: &'a Value, name: &str) -> &'a Value {
     let app = status["apps"]
         .as_array()
         .expect("status lists apps")
         .iter()
         .find(|app| app["spec"]["name"] == name)
         .unwrap_or_else(|| panic!("{name} is missing from status: {status}"));
-    assert_eq!(app["state"]["status"], "running", "{app}");
-    let pid = app["state"]["pid"].as_u64().expect("running app pid") as u32;
+    &app["state"]
+}
+
+fn app_pid(status: &Value, name: &str) -> u32 {
+    let state = app_state(status, name);
+    assert_eq!(state["status"], "running", "{state}");
+    let pid = state["pid"].as_u64().expect("running app pid") as u32;
     assert!(Harness::pid_alive(pid), "{name} pid {pid} is not live");
     pid
 }
 
 fn start_app(daemon: &DaemonProc, work: &Path, name: &str, script: &str) -> u32 {
+    let spec = shell_app(work, name, script);
+    submit_start(daemon, &spec);
+    app_pid(&daemon.rpc(json!({"type": "status"})), name)
+}
+
+fn shell_app(work: &Path, name: &str, script: &str) -> AppSpec {
     let mut spec = AppSpec::new(name.to_owned(), Runtime::CMD, "sh".into(), work.into());
     spec.args = vec!["-c".into(), script.into()];
+    spec
+}
+
+fn submit_start(daemon: &DaemonProc, spec: &AppSpec) {
     let started = daemon.rpc(json!({ "type": "start", "spec": spec }));
     assert_eq!(started["type"], "started", "{started}");
-    app_pid(&daemon.rpc(json!({"type": "status"})), name)
 }
 
 fn wait_for_detached_pid(path: &Path) -> u32 {
@@ -342,5 +356,112 @@ async fn simultaneous_autostart_yields_one_daemon() {
     while Harness::pid_alive(peer) {
         assert!(Instant::now() < deadline, "daemon {peer} did not exit");
         tokio::time::sleep(POLL).await;
+    }
+}
+
+#[test]
+fn frozen_daemon_resumes_without_touching_apps() {
+    const HEALTHY_APPS: [&str; 2] = ["steady-one", "steady-two"];
+    const CRASH_APP: &str = "exits-during-freeze";
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    DirBuilder::new().mode(0o700).create(&home).unwrap();
+    let daemon = DaemonProc::spawn(&home);
+    daemon.wait_for_boot();
+
+    let crashed = start_app(&daemon, root.path(), CRASH_APP, "exec sleep 300");
+    for name in HEALTHY_APPS {
+        let mut spec = shell_app(root.path(), name, "exec sleep 300");
+        spec.health_check = Some(HealthCheck {
+            interval_secs: 1,
+            timeout_secs: 1,
+            retries: 1,
+            start_period_secs: 0,
+            ..HealthCheck::script("exit 0")
+        });
+        submit_start(&daemon, &spec);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let healthy_pids = loop {
+        let status = daemon.rpc(json!({"type": "status"}));
+        if HEALTHY_APPS.iter().all(|name| {
+            let state = app_state(&status, name);
+            state["status"] == "running"
+                && state["healthy"] == true
+                && state["last_health_check"].is_string()
+        }) {
+            break HEALTHY_APPS.map(|name| app_pid(&status, name));
+        }
+        assert!(
+            Instant::now() < deadline,
+            "health checks did not start: {status}"
+        );
+        thread::sleep(POLL);
+    };
+
+    daemon.signal(Signal::SIGSTOP);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = Pid::from_raw(daemon.pid() as i32);
+    let wait_flags = nix::sys::wait::WaitPidFlag::WUNTRACED | nix::sys::wait::WaitPidFlag::WNOHANG;
+    loop {
+        match nix::sys::wait::waitpid(pid, Some(wait_flags)).unwrap() {
+            nix::sys::wait::WaitStatus::Stopped(_, Signal::SIGSTOP) => break,
+            nix::sys::wait::WaitStatus::StillAlive => {}
+            status => panic!("daemon did not stop: {status:?}"),
+        }
+        assert!(Instant::now() < deadline, "daemon did not stop");
+        thread::sleep(POLL);
+    }
+    let frozen_until = Instant::now() + Duration::from_secs(6);
+    nix::sys::signal::kill(Pid::from_raw(crashed as i32), Signal::SIGKILL).unwrap();
+    while Instant::now() < frozen_until {
+        for pid in healthy_pids {
+            assert!(
+                Harness::pid_alive(pid),
+                "app {pid} exited while the daemon was frozen"
+            );
+        }
+        thread::sleep(POLL);
+    }
+    assert!(!Harness::pid_alive(crashed), "app did not exit before thaw");
+
+    let thawed_at = chrono::Utc::now().timestamp_millis();
+    let thaw = Instant::now();
+    let status_timeout = Duration::from_secs(2);
+    daemon.signal(Signal::SIGCONT);
+    let status = daemon.rpc_with_timeout(json!({"type": "status"}), status_timeout);
+    assert!(
+        thaw.elapsed() <= status_timeout,
+        "status took {:?}",
+        thaw.elapsed()
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut status = status;
+    loop {
+        let mut probes_finished = true;
+        for (name, pid) in HEALTHY_APPS.into_iter().zip(healthy_pids) {
+            let state = app_state(&status, name);
+            assert_eq!(app_pid(&status, name), pid, "{state}");
+            assert_eq!(state["restarts"], 0, "{state}");
+            assert_eq!(state["healthy"], true, "{state}");
+            assert_eq!(state["health_check_failures"], 0, "{state}");
+            let last_check = state["last_health_check"].as_str().unwrap();
+            let last_check = chrono::DateTime::parse_from_rfc3339(last_check).unwrap();
+            probes_finished &= last_check.timestamp_millis() >= thawed_at;
+        }
+        let restarted = app_state(&status, CRASH_APP);
+        assert!(restarted["restarts"].as_u64().unwrap() <= 1, "{restarted}");
+        if probes_finished && restarted["status"] == "running" && restarted["restarts"] == 1 {
+            assert_ne!(app_pid(&status, CRASH_APP), crashed);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "apps did not settle after thaw: {status}"
+        );
+        thread::sleep(POLL);
+        status = daemon.rpc(json!({"type": "status"}));
     }
 }
