@@ -47,7 +47,7 @@ run_container() (
     fi
     cargo build "$@" || exit
 
-    docker build --platform "linux/$platform" --tag "$image" "$work/context" || exit
+    docker build --platform "linux/$platform" --target "$platform" --tag "$image" "$work/context" || exit
     image_built=1
     docker image inspect "$image" --format 'Image {{.Id}} ({{.Os}}/{{.Architecture}})' || exit
     mkdir -m 700 "$work/$arch" || exit
@@ -95,12 +95,29 @@ main() {
     install -m 0644 -t "$work/context" scripts/tests/ref_router.py scripts/tests/reload_backend.py \
         scripts/tests/reload_scenarios.py README.md || return
     cat > "$work/context/Dockerfile" <<'EOF' || return
-FROM python:3.13-slim-trixie
+ARG BUILDPLATFORM=linux/amd64
+FROM --platform=$BUILDPLATFORM python:3.13-slim-trixie AS native-python
+FROM python:3.13-slim-trixie AS proof
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 ENV PATH=/opt/oxidepm:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY . /proof/
 ENTRYPOINT ["python3", "/proof/reload_scenarios.py"]
+
+FROM proof AS amd64
+
+FROM proof AS arm64
+COPY --from=native-python /usr/local /opt/fixture/usr/local
+COPY --from=native-python /usr/lib/x86_64-linux-gnu /opt/fixture/usr/lib/x86_64-linux-gnu
+COPY --chmod=0755 fixture-python /opt/fixture/bin/python3
+ENV PATH=/opt/fixture/bin:$PATH
+EOF
+    cat > "$work/context/fixture-python" <<'EOF' || return
+#!/bin/sh
+export PYTHONHOME=/opt/fixture/usr/local
+exec /opt/fixture/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 \
+    --library-path /opt/fixture/usr/local/lib:/opt/fixture/usr/lib/x86_64-linux-gnu \
+    /opt/fixture/usr/local/bin/python3.13 "$@"
 EOF
 
     failed=0

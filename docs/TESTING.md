@@ -22,8 +22,10 @@ and the README example. [Reload example](../README.md#reload)
 With aarch64 emulation registered, the script also builds and tests
 `aarch64-unknown-linux-gnu`. Install that Rust target and point
 `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER` and `CC_aarch64_unknown_linux_gnu`
-at your aarch64 GNU toolchain. Docker needs the Python base image and access to
-the Debian package repository on a cold image build.
+at your aarch64 GNU toolchain. For the aarch64 run, the container runs OxidePM
+under emulation and runs the Python fixtures on the host architecture to sustain
+the request rate. Docker needs the Python base image and access to the Debian
+package repository on a cold image build.
 
 The script prints a result for each scenario and the path to its results file.
 The per-architecture logs include client and router counts and reload outcomes.
