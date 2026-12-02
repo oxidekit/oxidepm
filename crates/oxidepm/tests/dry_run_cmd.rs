@@ -125,7 +125,7 @@ fn dry_run_is_sent_by_every_write_command_and_the_plan_is_shown() {
     let cases: Vec<(Vec<&str>, &str)> = vec![
         (vec!["stop", "web"], "stop"),
         (vec!["restart", "web"], "restart"),
-        (vec!["reload", "web"], "restart"),
+        (vec!["reload", "web"], "reload"),
         (vec!["delete", "web"], "delete"),
         (vec!["flush", "web"], "flush"),
         (vec!["save"], "save"),
