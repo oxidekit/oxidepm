@@ -1,3 +1,29 @@
 # Testing
 
 Run `scripts/container-core-test.sh <private-work-directory> <cargo-target-directory>` on an x86_64 Linux host with Docker, Rust, and CPUs 0 and 1 available to `taskset`. Use a dedicated Cargo target directory. The script builds the locked workspace release binaries for a fresh Debian container, checks the core workflows and runs the documented status, hold and approval recipe. It also tests aarch64 when Docker Buildx and aarch64 emulation are available, then repeats the host timing tests. The script prints the path to its results file in the private work directory.
+
+## Rolling reload in Docker
+
+Run the reload test on x86_64 Linux as a regular user with Docker access and a
+Rust toolchain. Give the script a private work directory and a dedicated Cargo
+target directory.
+
+```sh
+scripts/container-reload-test.sh /path/to/private-work-directory /path/to/cargo-target-directory
+```
+
+The script builds the locked release binaries on the host and runs them in a
+fresh Debian container with loopback networking and a separate OxidePM home
+for each scenario. The cluster test sends 200 requests per second for 40 seconds
+across fresh and keep-alive connections. The other checks cover successive
+reloads, a readiness timeout, the single-app restart fallback, fixture cleanup
+and the README example. [Reload example](../README.md#reload)
+
+With aarch64 emulation registered, the script also builds and tests
+`aarch64-unknown-linux-gnu`. Install that Rust target and point
+`CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER` and `CC_aarch64_unknown_linux_gnu`
+at your aarch64 GNU toolchain. Docker needs the Python base image and access to
+the Debian package repository on a cold image build.
+
+The script prints a result for each scenario and the path to its results file.
+The per-architecture logs include client and router counts and reload outcomes.
