@@ -5,19 +5,25 @@
 //! `pids.json` and the next daemon kills what is still there before it starts anything. Without
 //! it the `resurrect` that follows would start duplicates fighting over the same ports.
 //!
+//! After a crash, the sweep also ends descendants that left their app's process group if the
+//! old daemon recorded them. The reaper tracks up to 128 members per run. Descendants that
+//! escaped tracking or were awaiting a write when the daemon crashed can survive.
+//!
 //! The in-memory map and the file are updated under one mutex, so concurrent actors cannot lose
-//! an update. The file is rewritten as a whole (a few hundred bytes) through a temporary file
+//! an update. The file is rewritten as a whole through a temporary file
 //! and a rename; it is not fsynced, because the one thing it must survive is the death of the
 //! daemon process, and after a reboot its boot id no longer matches.
 //!
 //! The sweep needs a mounted `/proc`.
 
 use super::persist;
+use super::reaper::Process;
 use nix::sys::signal::Signal;
+use nix::unistd::{geteuid, Uid};
 use oxidepm_runtime::kill_group;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,8 +31,10 @@ use tracing::{debug, info, warn};
 
 pub(super) use crate::adapters::peer::stat_fields;
 
-/// How long a swept group gets between SIGTERM and SIGKILL.
+/// How long a swept group or member gets between SIGTERM and SIGKILL.
 const SWEEP_GRACE: Duration = Duration::from_secs(5);
+const MEMBER_WRITE_INTERVAL: Duration = Duration::from_millis(250);
+const MAX_FILE_MEMBERS: usize = 4096;
 
 /// One live app process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +48,41 @@ pub struct PidRecord {
     pub start_ticks: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct MemberRecord {
+    pub leader_pid: u32,
+    pub leader_start_ticks: u64,
+    pub pid: u32,
+    pub start_ticks: u64,
+}
+
+impl MemberRecord {
+    fn belongs_to(&self, app: &PidRecord) -> bool {
+        self.leader_pid == app.pid && self.leader_start_ticks == app.start_ticks
+    }
+
+    fn live(&self) -> bool {
+        read_proc(self.pid)
+            .is_some_and(|process| !process.zombie && process.start_ticks == self.start_ticks)
+    }
+
+    fn signal(&self, signal: Signal, uid: Uid) -> bool {
+        let Some(process) = Process::from_record(self.pid, self.start_ticks) else {
+            return false;
+        };
+        match process.signal_for_uid(signal, uid) {
+            Ok(sent) => sent,
+            Err(error) => {
+                warn!(
+                    "Orphan sweep: cannot send {signal} to PID {}: {error}",
+                    self.pid
+                );
+                false
+            }
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct PidsFile {
     #[serde(default)]
@@ -48,6 +91,10 @@ struct PidsFile {
     boot_id: String,
     #[serde(default)]
     apps: Vec<PidRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    members: Vec<MemberRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    members_dropped: Option<usize>,
 }
 
 /// The kernel's id of this boot; empty where there is none.
@@ -61,7 +108,21 @@ fn boot_id() -> String {
 pub struct PidTable {
     path: PathBuf,
     boot_id: String,
-    records: Mutex<BTreeMap<u32, (PidRecord, bool)>>,
+    records: Mutex<Records>,
+}
+
+#[derive(Default)]
+struct Records {
+    apps: BTreeMap<u32, (PidRecord, bool)>,
+    /// Sorted by process start time. Only the newest entries are written to disk.
+    members: Vec<MemberRecord>,
+    last_member_check: Option<Instant>,
+    write_pending: bool,
+}
+
+fn retained_members(members: &[MemberRecord]) -> (&[MemberRecord], usize) {
+    let dropped = members.len().saturating_sub(MAX_FILE_MEMBERS);
+    (&members[dropped..], dropped)
 }
 
 /// Removes its app's record when dropped: held by the actor next to its child, so the record
@@ -82,7 +143,7 @@ impl PidTable {
         Arc::new(Self {
             path,
             boot_id: boot_id(),
-            records: Mutex::new(BTreeMap::new()),
+            records: Mutex::default(),
         })
     }
 
@@ -100,8 +161,10 @@ impl PidTable {
     ) -> PidGuard {
         let app_id = record.app_id;
         let mut records = self.records.lock();
-        records.insert(app_id, (record, read_only));
-        self.write(&records);
+        if let Some((old, _)) = records.apps.insert(app_id, (record, read_only)) {
+            records.members.retain(|member| !member.belongs_to(&old));
+        }
+        self.write(&mut records);
         PidGuard {
             table: Arc::clone(self),
             app_id,
@@ -110,22 +173,51 @@ impl PidTable {
 
     fn remove(&self, app_id: u32) {
         let mut records = self.records.lock();
-        if records.remove(&app_id).is_some() {
-            self.write(&records);
+        if let Some((app, _)) = records.apps.remove(&app_id) {
+            records.members.retain(|member| !member.belongs_to(&app));
+            self.write(&mut records);
         }
+    }
+
+    /// Mirror the reaper's view of app runs. The leader identity ties the snapshot to the
+    /// current guard, even when a scan overlaps an app stop or restart.
+    pub(super) fn sync_members(&self, members: impl Iterator<Item = (u32, MemberRecord)>) {
+        let mut records = self.records.lock();
+        let now = Instant::now();
+        if records
+            .last_member_check
+            .is_some_and(|last| now.duration_since(last) < MEMBER_WRITE_INTERVAL)
+        {
+            return;
+        }
+        let mut members: Vec<_> = members
+            .filter_map(|(id, member)| {
+                let (app, _) = records.apps.get(&id)?;
+                member.belongs_to(app).then_some(member)
+            })
+            .collect();
+        members
+            .sort_unstable_by_key(|m| (m.start_ticks, m.pid, m.leader_start_ticks, m.leader_pid));
+        let changed = retained_members(&records.members) != retained_members(&members);
+        records.members = members;
+        if changed || records.write_pending {
+            self.write(&mut records);
+        }
+        records.last_member_check = Some(Instant::now());
     }
 
     /// The records now, by app id: the processes that are alive and recorded.
     pub fn snapshot(&self) -> Vec<PidRecord> {
         self.records
             .lock()
+            .apps
             .values()
             .map(|(record, _)| record.clone())
             .collect()
     }
 
     pub(crate) fn snapshot_with_host_access(&self) -> Vec<(PidRecord, bool)> {
-        self.records.lock().values().cloned().collect()
+        self.records.lock().apps.values().cloned().collect()
     }
 
     /// The records, by app id.
@@ -135,15 +227,23 @@ impl PidTable {
     }
 
     /// Write the file from `records`; the caller holds the lock, so no writer overtakes another.
-    fn write(&self, records: &BTreeMap<u32, (PidRecord, bool)>) {
+    fn write(&self, records: &mut Records) {
+        let (members, dropped) = retained_members(&records.members);
         let file = PidsFile {
             version: 1,
             boot_id: self.boot_id.clone(),
-            apps: records.values().map(|(record, _)| record.clone()).collect(),
+            apps: records
+                .apps
+                .values()
+                .map(|(record, _)| record.clone())
+                .collect(),
+            members: members.to_vec(),
+            members_dropped: (dropped != 0).then_some(dropped),
         };
         let result = serde_json::to_vec_pretty(&file)
             .map_err(oxidepm_core::Error::from)
             .and_then(|bytes| persist::write_atomic(&self.path, &bytes, false));
+        records.write_pending = result.is_err();
         if let Err(e) = result {
             warn!("Could not write {}: {}", self.path.display(), e);
         }
@@ -157,6 +257,8 @@ pub struct SweepReport {
     pub recorded: usize,
     /// Process groups that had members and were killed.
     pub killed: Vec<i32>,
+    /// Recorded members that exited after receiving a signal.
+    pub members_killed: usize,
     /// Records whose pid now belongs to another process (left alone).
     pub recycled: usize,
 }
@@ -216,6 +318,14 @@ fn group_members(pgid: i32, leader_start: u64) -> Vec<ProcInfo> {
 ///
 /// Blocking: the daemon runs it on a blocking thread before it starts anything.
 pub fn sweep(path: &Path) -> SweepReport {
+    sweep_file(path, true)
+}
+
+pub(crate) fn sweep_adapter_groups(path: &Path) -> SweepReport {
+    sweep_file(path, false)
+}
+
+fn sweep_file(path: &Path, sweep_app_members: bool) -> SweepReport {
     let mut report = SweepReport::default();
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
@@ -259,8 +369,8 @@ pub fn sweep(path: &Path) -> SweepReport {
         return report;
     }
 
-    let mut groups: Vec<(PidRecord, Vec<ProcInfo>)> = Vec::new();
-    for record in file.apps {
+    let mut groups = Vec::new();
+    for record in &file.apps {
         if let Some(leader) = read_proc(record.pid) {
             if !leader.zombie && leader.start_ticks != record.start_ticks {
                 info!(
@@ -319,8 +429,41 @@ pub fn sweep(path: &Path) -> SweepReport {
     {
         std::thread::sleep(Duration::from_millis(20));
     }
+    if sweep_app_members && !current.is_empty() && !file.members.is_empty() {
+        let leaders: HashSet<_> = file
+            .apps
+            .iter()
+            .map(|app| (app.pid, app.start_ticks))
+            .collect();
+        let mut seen = HashSet::new();
+        let members = file.members.into_iter().take(MAX_FILE_MEMBERS).filter(|m| {
+            m.pid != m.leader_pid
+                && m.start_ticks >= m.leader_start_ticks
+                && leaders.contains(&(m.leader_pid, m.leader_start_ticks))
+                && seen.insert((m.pid, m.start_ticks))
+        });
+        report.members_killed = sweep_members(members, geteuid());
+    }
     clear(path);
     report
+}
+
+fn sweep_members(members: impl Iterator<Item = MemberRecord>, uid: Uid) -> usize {
+    let signalled: Vec<_> = members
+        .filter(|member| member.signal(Signal::SIGTERM, uid))
+        .collect();
+    let wait = |grace: Duration| {
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline && signalled.iter().any(MemberRecord::live) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait(SWEEP_GRACE);
+    for member in signalled.iter().filter(|member| member.live()) {
+        member.signal(Signal::SIGKILL, uid);
+    }
+    wait(Duration::from_secs(2));
+    signalled.iter().filter(|member| !member.live()).count()
 }
 
 /// The file after a sweep: no records.
@@ -328,7 +471,7 @@ fn clear(path: &Path) {
     let empty = PidsFile {
         version: 1,
         boot_id: boot_id(),
-        apps: Vec::new(),
+        ..PidsFile::default()
     };
     let result = serde_json::to_vec_pretty(&empty)
         .map_err(oxidepm_core::Error::from)
@@ -458,5 +601,94 @@ mod tests {
         let after: PidsFile =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(after.apps.is_empty());
+    }
+
+    fn check_member_skip(wrong_record: impl FnOnce(MemberRecord) -> MemberRecord, uid: Uid) {
+        use std::os::unix::process::CommandExt;
+
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        // SAFETY: the callback only calls the async-signal-safe setsid syscall.
+        unsafe {
+            command.pre_exec(|| {
+                nix::unistd::setsid()?;
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let record = MemberRecord {
+            leader_pid: std::process::id(),
+            leader_start_ticks: start_ticks(std::process::id()),
+            pid: child.id(),
+            start_ticks: start_ticks(child.id()),
+        };
+        let skipped = sweep_members(std::iter::once(wrong_record(record)), uid);
+        let still_running = child.try_wait().unwrap().is_none();
+        let ended = sweep_members(std::iter::once(record), geteuid());
+        if child.try_wait().unwrap().is_none() {
+            child.kill().unwrap();
+        }
+        child.wait().unwrap();
+
+        assert_eq!(skipped, 0);
+        assert!(still_running);
+        assert_eq!(ended, 1, "the correct identity can be swept");
+    }
+
+    #[test]
+    fn member_sweep_skips_a_recycled_pid() {
+        check_member_skip(
+            |mut record| {
+                record.start_ticks += 1;
+                record
+            },
+            geteuid(),
+        );
+    }
+
+    #[test]
+    fn member_sweep_skips_a_different_uid() {
+        // Compare the child's real /proc ownership against a different sweeping UID.
+        let other = Uid::from_raw(geteuid().as_raw().wrapping_add(1));
+        check_member_skip(|record| record, other);
+    }
+
+    #[test]
+    fn member_file_keeps_the_newest_records_and_counts_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pids.json");
+        let table = PidTable::new(path.clone());
+        let mut guards = Vec::new();
+        let mut members = Vec::new();
+        for index in 0..=4096u32 {
+            let app_id = index / 128 + 1;
+            let leader_pid = 100_000 + app_id;
+            if index % 128 == 0 {
+                guards.push(table.add(PidRecord {
+                    app_id,
+                    name: format!("app-{app_id}"),
+                    pid: leader_pid,
+                    pgid: leader_pid as i32,
+                    start_ticks: 1,
+                }));
+            }
+            members.push((
+                app_id,
+                MemberRecord {
+                    leader_pid,
+                    leader_start_ticks: 1,
+                    pid: 200_000 + index,
+                    start_ticks: u64::from(index) + 2,
+                },
+            ));
+        }
+        let oldest = members[0].1;
+        let newest = members.last().unwrap().1;
+        table.sync_members(members.into_iter().rev());
+        let file: PidsFile = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(file.members.len(), 4096);
+        assert_eq!(file.members_dropped, Some(1));
+        assert!(!file.members.contains(&oldest));
+        assert!(file.members.contains(&newest));
     }
 }

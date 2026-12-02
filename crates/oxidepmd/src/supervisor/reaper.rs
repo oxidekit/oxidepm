@@ -1,11 +1,11 @@
 //! Track a job's session and discover descendants through /proc and optional cgroups.
 
 use super::cgroup::{self, CgroupHandle, JobCgroup};
-use super::pids::stat_fields;
+use super::pids::{stat_fields, MemberRecord, PidTable};
 use crate::audit::{ActorView, Audit};
 use nix::libc;
 use nix::sys::signal::Signal;
-use nix::unistd::{geteuid, getpgrp, getsid};
+use nix::unistd::{geteuid, getpgrp, getsid, Uid};
 use oxidepm_core::actor::{ActorClass, ActorId};
 use oxidepm_core::daemon_config::CgroupMode;
 use oxidepm_core::{AppSpec, Error, Result, Selector};
@@ -67,13 +67,21 @@ impl Stat {
     }
 }
 
-struct Process {
+pub(super) struct Process {
     pid: u32,
     start: u64,
     fd: OwnedFd,
 }
 
 impl Process {
+    pub(super) fn from_record(pid: u32, start: u64) -> Option<Self> {
+        if pid <= 1 || pid == std::process::id() || start == 0 {
+            return None;
+        }
+        let (process, _) = Self::open(pid)?;
+        (process.start == start).then_some(process)
+    }
+
     fn open(pid: u32) -> Option<(Self, Stat)> {
         let raw_pid = i32::try_from(pid).ok()?;
         // SAFETY: pidfd_open takes a PID and flags, and returns a new close-on-exec fd.
@@ -133,15 +141,14 @@ impl Process {
         (unsafe { libc::poll(&mut poll, 1, 0) }) <= 0
     }
 
-    fn owned(&self) -> Option<()> {
-        let uid = geteuid().as_raw();
+    fn owned(&self, uid: Uid) -> Option<()> {
         let status = std::fs::read(format!("/proc/{}/status", self.pid)).ok()?;
         let uids = status
             .split(|&byte| byte == b'\n')
             .find_map(|line| line.strip_prefix(b"Uid:"))?;
         let mut fields = std::str::from_utf8(uids).ok()?.split_whitespace();
         for _ in 0..4 {
-            if fields.next()?.parse::<u32>().ok()? != uid {
+            if fields.next()?.parse::<u32>().ok()? != uid.as_raw() {
                 return None;
             }
         }
@@ -149,7 +156,11 @@ impl Process {
     }
 
     fn eligible(&self) -> Option<Stat> {
-        self.owned()?;
+        self.eligible_for_uid(geteuid())
+    }
+
+    fn eligible_for_uid(&self, uid: Uid) -> Option<Stat> {
+        self.owned(uid)?;
         let stat = self.stat()?;
         let daemon_session = getsid(None).ok()?.as_raw();
         (self.pid > 1
@@ -163,7 +174,11 @@ impl Process {
     }
 
     fn signal(&self, signal: Signal) -> io::Result<bool> {
-        if self.eligible().is_none() {
+        self.signal_for_uid(signal, geteuid())
+    }
+
+    pub(super) fn signal_for_uid(&self, signal: Signal, uid: Uid) -> io::Result<bool> {
+        if self.eligible_for_uid(uid).is_none() {
             return Ok(false);
         }
         // SAFETY: the owned pidfd still refers to the original task if it exits between
@@ -263,6 +278,7 @@ struct App {
     name: String,
     auto: bool,
     grace: Duration,
+    record_members: bool,
 }
 
 struct Member {
@@ -511,6 +527,7 @@ async fn wait_for_exit(grace: Duration, live: impl Fn() -> bool) {
 
 pub(super) struct Reaper {
     jobs: Mutex<BTreeMap<u64, Job>>,
+    pids: Arc<PidTable>,
     cgroup: Option<CgroupHandle>,
     retiring: Mutex<Vec<JobCgroup>>,
     next: AtomicU64,
@@ -562,7 +579,7 @@ impl Cadence {
 }
 
 impl Reaper {
-    pub(super) fn new(mode: CgroupMode) -> Arc<Self> {
+    pub(super) fn new(mode: CgroupMode, pids: Arc<PidTable>) -> Arc<Self> {
         let cgroup = match mode {
             CgroupMode::Off => None,
             CgroupMode::Auto => match cgroup::probe() {
@@ -578,6 +595,7 @@ impl Reaper {
         };
         let reaper = Arc::new(Self {
             jobs: Mutex::default(),
+            pids,
             cgroup,
             retiring: Mutex::default(),
             next: AtomicU64::new(u64::from(std::process::id()) << 32),
@@ -614,13 +632,19 @@ impl Reaper {
         let _ = self.audit.set(audit);
     }
 
-    pub(super) fn observer(self: &Arc<Self>, id: u32, spec: &AppSpec) -> JobScope {
+    pub(super) fn observer(
+        self: &Arc<Self>,
+        id: u32,
+        spec: &AppSpec,
+        record_members: bool,
+    ) -> JobScope {
         let reaper = Arc::clone(self);
         let app = App {
             id,
             name: spec.name.clone(),
             auto: spec.reap_on_exit,
             grace: Duration::from_millis(spec.kill_timeout_ms).min(MAX_GRACE),
+            record_members,
         };
         let pending = self.cgroup.as_ref().map(|_| {
             Arc::new(PendingCgroup {
@@ -738,6 +762,25 @@ impl Reaper {
         if due {
             self.scan();
         }
+        let jobs = self.jobs.lock();
+        self.pids
+            .sync_members(
+                jobs.values()
+                    .filter(|job| job.app.record_members)
+                    .flat_map(|job| {
+                        job.members.values().map(|member| {
+                            (
+                                job.app.id,
+                                MemberRecord {
+                                    leader_pid: job.leader.pid,
+                                    leader_start_ticks: job.leader.start,
+                                    pid: member.process.pid,
+                                    start_ticks: member.process.start,
+                                },
+                            )
+                        })
+                    }),
+            );
     }
 
     /// How long the loop sleeps before the next tick, or none while nothing is tracked.
@@ -1009,6 +1052,7 @@ mod tests {
                 name: "idle".into(),
                 auto: false,
                 grace: Duration::from_millis(100),
+                record_members: false,
             },
             leader: Arc::new(leader),
             group: stat.group,

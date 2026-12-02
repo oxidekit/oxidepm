@@ -1228,7 +1228,7 @@ All data stored in `~/.oxidepm/` (the `OXIDEPM_HOME` environment variable names 
 ├── daemon.log      # Fatal daemon startup errors
 ├── daemon.log.<date>  # The daemon's log: one file a day, the last 7 are kept
 ├── saved.json      # Saved process list (version 1; written atomically, mode 0600; a file from an older release is refused: run `oxidepm save` again)
-├── pids.json       # Live app processes; if the daemon dies by SIGKILL, the next daemon kills what is still listed here before it starts anything
+├── pids.json       # Live app groups and tracked descendants for the boot sweep after a daemon crash
 ├── adapters.db     # The installed adapters, their grants and the launch plans the daemon keeps for them (created by the first adapter import or enable)
 ├── adapter-pids.json  # Live adapter processes; handled like pids.json by the next daemon
 ├── audit/          # The audit log (`audit.jsonl`, `audit-security.jsonl`), read with `oxidepm audit`

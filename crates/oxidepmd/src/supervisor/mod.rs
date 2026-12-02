@@ -38,6 +38,7 @@ pub use self::events::{
 };
 pub use self::handle::{AppId, Cause, RestartKind, RestartOutcome, CURRENT_ACTOR};
 pub use self::hooks::{HookCtx, HookRunner};
+pub(crate) use self::pids::sweep_adapter_groups;
 pub use self::pids::{
     start_ticks, sweep as sweep_orphans, PidGuard, PidRecord, PidTable, SweepReport,
 };
@@ -347,6 +348,7 @@ impl Supervisor {
         sinks.extend(extra_sink);
 
         let registry = Registry::new();
+        let pids = PidTable::new(paths.pids());
         let ctx = Arc::new(ActorCtx {
             store: AppStore::new(Arc::clone(&db)).await?,
             paths: Arc::clone(&paths),
@@ -354,8 +356,8 @@ impl Supervisor {
             live_logs: std::sync::OnceLock::new(),
             registry: Arc::downgrade(&registry),
             stats: Arc::new(Stats::default()),
-            pids: PidTable::new(paths.pids()),
-            reaper: reaper::Reaper::new(config.reaper_cgroup),
+            pids: Arc::clone(&pids),
+            reaper: reaper::Reaper::new(config.reaper_cgroup, pids),
             runtimes,
             launch_slots: Arc::new(tokio::sync::Semaphore::new(
                 config.launch_concurrency.max(1),

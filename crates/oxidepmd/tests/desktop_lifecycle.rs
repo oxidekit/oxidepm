@@ -54,20 +54,6 @@ fn wait_for_detached_pid(path: &Path) -> u32 {
     }
 }
 
-fn wait_for_tracking(daemon: &DaemonProc, pid: u32) {
-    // Reap lists survivors of finished runs only. The open pidfd shows the live run's
-    // descendant is already tracked without ending the run or changing the reap API.
-    let fdinfo = format!("/proc/{}/fdinfo", daemon.pid());
-    let expected = format!("Pid:\t{pid}");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !fs::read_dir(&fdinfo).unwrap().flatten().any(|fd| {
-        fs::read_to_string(fd.path()).is_ok_and(|text| text.lines().any(|line| line == expected))
-    }) {
-        assert!(Instant::now() < deadline, "daemon never tracked PID {pid}");
-        thread::sleep(POLL);
-    }
-}
-
 fn read_pids(home: &Path) -> Value {
     serde_json::from_slice(&fs::read(home.join("pids.json")).unwrap()).unwrap()
 }
@@ -103,7 +89,9 @@ fn pids_file_tracks_detached_members_until_the_app_stops() {
 
     let stopped = daemon.rpc(json!({ "type": "stop", "selector": { "by": "all" } }));
     assert_eq!(stopped["type"], "stopped", "{stopped}");
-    assert_eq!(read_pids(&home)["members"], json!([]));
+    assert!(read_pids(&home)["members"]
+        .as_array()
+        .is_none_or(Vec::is_empty));
     assert!(
         Harness::pid_alive(detached),
         "normal stop leaves detached survivors for reap"
@@ -123,7 +111,8 @@ fn daemon_sigkill_apps_are_swept_and_resurrected_at_next_boot() {
     let worker = start_app(&first, &work, "worker", "exec sleep 300");
     let wrapper = start_app(&first, &work, "wrapper", DETACH);
     let detached = wait_for_detached_pid(&work.join("detached.pid"));
-    wait_for_tracking(&first, detached);
+    // Wait for the daemon to track the descendant and finish its coalesced write.
+    wait_for_member(&home, wrapper, detached);
     let old_pids = [worker, wrapper, detached];
 
     // Keep the original filesystem inode open so it cannot be reused by the new socket.

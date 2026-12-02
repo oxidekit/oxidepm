@@ -68,6 +68,11 @@ with fresh crash counters and applies the configured restart delays. An
 explicit `oxidepm resurrect` after startup leaves the restored apps running
 without starting duplicates.
 
+The boot sweep also ends recorded app descendants that left their process
+group. The old daemon tracks up to 128 members per run and keeps the newest
+4,096 in `pids.json`. Descendants that escaped tracking or were awaiting a
+write when the daemon crashed can survive.
+
 The reboot tests kill the daemon and its children while leaving the filesystem
 intact. Durability across a power loss remains unverified.
 

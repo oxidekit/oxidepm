@@ -443,16 +443,17 @@ impl Daemon {
             let adapter_pids = paths.adapter_pids();
             let swept = tokio::task::spawn_blocking(move || {
                 let mut report = crate::supervisor::sweep_orphans(&pids);
-                let adapters = crate::supervisor::sweep_orphans(&adapter_pids);
+                let adapters = crate::supervisor::sweep_adapter_groups(&adapter_pids);
                 report.killed.extend(adapters.killed);
                 report
             })
             .await;
             match swept {
-                Ok(report) if !report.killed.is_empty() => {
+                Ok(report) if !report.killed.is_empty() || report.members_killed > 0 => {
                     info!(
-                        "Orphan sweep killed {} orphaned process group(s)",
-                        report.killed.len()
+                        "Orphan sweep killed {} orphaned process group(s) and {} recorded app descendant(s)",
+                        report.killed.len(),
+                        report.members_killed
                     )
                 }
                 Ok(_) => {}

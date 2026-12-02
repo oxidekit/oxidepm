@@ -1574,7 +1574,7 @@ impl ProcessActor {
             }
             self.ctx
                 .reaper
-                .observer(self.id, &self.spec)
+                .observer(self.id, &self.spec, true)
                 .sync_scope(|| {
                     if launch.adapter {
                         spawn_runtime(plan, launch.invocation.as_deref(), &self.spec)
@@ -2263,7 +2263,7 @@ async fn run_pipeline(
     info!("Preparing {} ({})...", spec.name, spec.mode);
     let result = ctx
         .reaper
-        .observer(id, &spec)
+        .observer(id, &spec, false)
         .scope(runner.prepare(&spec))
         .await;
     // A preparation that already began can finish. Free its slot before waiting.
