@@ -4,7 +4,9 @@ mod common;
 
 use common::TestHome;
 use oxidepm_core::{ConfigFile, Runtime};
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 
 const CONFIG: &str = "oxidepm.config.toml";
@@ -13,6 +15,23 @@ fn test_home() -> TestHome {
     TestHome {
         dir: tempfile::Builder::new().prefix("shop-").tempdir().unwrap(),
     }
+}
+
+#[test]
+fn imports_a_procfile_with_a_non_utf8_file_name() {
+    let home = test_home();
+    let name = OsString::from_vec(b"Procfile-\xff".to_vec());
+    fs::write(home.path().join(&name), "web: /bin/true\n").unwrap();
+
+    let out = home
+        .cmd()
+        .args(["import", "procfile", "--project", "shop", "--stdout"])
+        .arg(name)
+        .assert()
+        .success();
+    let stdout = std::str::from_utf8(&out.get_output().stdout).unwrap();
+    let config = ConfigFile::from_toml(stdout).unwrap();
+    assert_eq!(config.apps[0].name, "shop-web");
 }
 
 #[test]

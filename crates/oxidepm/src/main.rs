@@ -20,19 +20,31 @@ use commands::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Initialize logging based on verbosity
+    let args: Vec<_> = std::env::args_os().collect();
     let mut command = cli::command();
     let parsed = command
-        .try_get_matches_from_mut(std::env::args_os())
+        .try_get_matches_from_mut(&args)
         .and_then(|matches| Cli::from_arg_matches(&matches).map_err(|e| e.format(&mut command)));
     let cli = match parsed {
         Ok(cli) => cli,
-        // a command clap does not know may be a verb of an adapter
-        Err(e) if e.kind() == clap::error::ErrorKind::InvalidSubcommand => {
-            commands::verb::fallback(e).await
-        }
+        Err(e) if !e.use_stderr() => e.exit(),
         Err(e) => {
-            if let Some(hint) = cli::removed_start_flag_hint(&e) {
+            // Built-in commands can take native paths. Adapter verbs require text arguments.
+            let args: Vec<_> = args
+                .into_iter()
+                .skip(1)
+                .enumerate()
+                .map(|(index, arg)| {
+                    arg.into_string().unwrap_or_else(|_| {
+                        eprintln!("error: argument {} is not valid UTF-8", index + 1);
+                        std::process::exit(2);
+                    })
+                })
+                .collect();
+            if e.kind() == clap::error::ErrorKind::InvalidSubcommand {
+                commands::verb::fallback(e, &args).await;
+            }
+            if let Some(hint) = cli::removed_start_flag_hint(&e, &args) {
                 let _ = e.print();
                 eprintln!("\n{hint}");
                 std::process::exit(2);

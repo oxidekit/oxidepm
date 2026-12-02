@@ -1074,7 +1074,10 @@ pub(crate) fn parse_duration(s: &str) -> Result<u64, String> {
 }
 
 /// Add migration guidance to clap's error for the old start flags.
-pub(crate) fn removed_start_flag_hint(error: &clap::Error) -> Option<&'static str> {
+pub(crate) fn removed_start_flag_hint(
+    error: &clap::Error,
+    args: &[String],
+) -> Option<&'static str> {
     use clap::error::{ContextKind, ContextValue, ErrorKind};
 
     if error.kind() != ErrorKind::UnknownArgument {
@@ -1091,10 +1094,8 @@ pub(crate) fn removed_start_flag_hint(error: &clap::Error) -> Option<&'static st
         "--no-check" => "--no-check was removed. The check adapter is optional. Checks now run only with --check",
         _ => return None,
     };
-    let command = std::env::args_os()
-        .skip(1)
-        .find(|arg| !arg.to_string_lossy().starts_with('-'));
-    (command.as_deref() == Some(std::ffi::OsStr::new("start"))).then_some(hint)
+    let command = args.iter().find(|arg| !arg.starts_with('-'));
+    (command.map(String::as_str) == Some("start")).then_some(hint)
 }
 
 #[cfg(test)]

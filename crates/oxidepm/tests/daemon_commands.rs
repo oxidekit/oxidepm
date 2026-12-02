@@ -6,6 +6,10 @@ use common::{MockDaemon, TestHome};
 use oxidepm_core::{AppInfo, AppSpec, RunState, Runtime};
 use oxidepm_ipc::{Request, Response};
 use serde_json::{json, Value};
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -23,6 +27,42 @@ fn app_info(name: &str, env: &[(&str, &str)]) -> AppInfo {
 }
 
 // ---- ping / kill / status must not start a daemon ----
+
+#[test]
+fn rejects_non_utf8_arguments_before_contacting_the_daemon() {
+    let home = TestHome::new();
+    let adapters = home.oxidepm_dir().join("adapters");
+    let daemon = UnixListener::bind(home.socket()).unwrap();
+    daemon.set_nonblocking(true).unwrap();
+    std::fs::create_dir(&adapters).unwrap();
+    std::fs::write(
+        adapters.join("verbs.json"),
+        r#"{"verbs":[{"verb":"check","adapter":"check","mode":"relayed"}]}"#,
+    )
+    .unwrap();
+
+    for (args, position) in [
+        (&["check", "--"][..], 3),
+        (&["show"][..], 2),
+        (&["start", "app", "--env"][..], 4),
+        (&[][..], 1),
+    ] {
+        let out = home
+            .cmd()
+            .env("OXIDEPM_SOCKET", home.socket())
+            .args(args)
+            .arg(OsString::from_vec(vec![0xff]))
+            .output()
+            .unwrap();
+        assert!(out.stdout.is_empty(), "{out:?}");
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert_eq!(
+            out.stderr,
+            format!("error: argument {position} is not valid UTF-8\n").as_bytes()
+        );
+        assert_eq!(daemon.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+}
 
 #[test]
 fn ping_without_daemon_fails_and_starts_nothing() {
@@ -394,7 +434,9 @@ fn cli_has_no_daemon_subcommand() {
 #[test]
 fn cli_uses_oxidepm_socket_and_oxidepm_actor() {
     let home = TestHome::new();
-    let elsewhere = home.path().join("elsewhere.sock");
+    let elsewhere = home
+        .path()
+        .join(OsString::from_vec(b"elsewhere-\xff.sock".to_vec()));
     let daemon = MockDaemon::start_at(&elsewhere, |r| match r {
         Request::Ping => Some(Response::Pong),
         _ => None,

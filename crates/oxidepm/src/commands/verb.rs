@@ -83,9 +83,8 @@ pub fn missing_hint(verb: &str) -> Option<String> {
 /// Clap did not know the command. Run it as an adapter verb if the table has it; otherwise show
 /// clap's error (with its suggestion) and, for a command an official adapter provides, how to
 /// install that adapter. Never returns.
-pub async fn fallback(error: clap::Error) -> ! {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(line) = split_line(&args) else {
+pub async fn fallback(error: clap::Error, args: &[String]) -> ! {
+    let Some(line) = split_line(args) else {
         error.exit()
     };
     let Some(entry) = find_verb(&line.verb) else {
