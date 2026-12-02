@@ -386,3 +386,31 @@ async fn a_failed_drain_command_leaves_every_instance_untouched() {
         "drain child {pid} survived the failed reload and cluster stop: {remaining:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reload_with_only_one_running_instance_aborts_before_touching_it() {
+    for (stopped, running) in [("web-0", "web-1"), ("web-1", "web-0")] {
+        let h = Harness::new().await;
+        let id = h
+            .start(h.cmd_with(
+                "web",
+                &format!("exec sleep {}", h.marker()),
+                json!({ "instances": 2, "reload": { "drain_cmd": "touch drained" } }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(h.stop(stopped).await.unwrap(), 1);
+        let pid = h.pid_of(running).await;
+
+        let error = h.sup.reload_outcome(id).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Busy(message) if message.contains("fewer than two instances are running")),
+            "{error}"
+        );
+        assert!(!h.file("drained").exists());
+        assert_eq!(h.pid_of(running).await, pid);
+        assert_eq!(h.state(running).await.restarts, 0);
+        assert_eq!(h.state(stopped).await.status, AppStatus::Stopped);
+        h.stop("web").await.unwrap();
+    }
+}

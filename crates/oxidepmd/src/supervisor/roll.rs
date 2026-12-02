@@ -194,6 +194,17 @@ async fn roll(
     let drain_timeout = Duration::from_secs(settings.drain_timeout_secs);
     let ready_timeout = Duration::from_secs(settings.ready_timeout_secs);
     let app = &spec.name;
+    if children
+        .iter()
+        .filter(|child| running(child))
+        .take(2)
+        .count()
+        < 2
+    {
+        return Err(Error::Busy(format!(
+            "reload aborted for '{app}': fewer than two instances are running; nothing was changed"
+        )));
+    }
     let held = || {
         ctx.store
             .holds
