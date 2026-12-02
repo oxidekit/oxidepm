@@ -28,7 +28,7 @@ run_container() (
     image="oxidepm-reload-test:${work##*.}-$platform"
     container_id=''
     image_built=0
-    cleanup() {
+    trap '
         rc=$?
         if [ -n "$container_id" ]; then
             docker rm --force "$container_id" || rc=1
@@ -37,8 +37,7 @@ run_container() (
             docker image rm "$image" || rc=1
         fi
         exit "$rc"
-    }
-    trap cleanup EXIT
+    ' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
@@ -51,7 +50,7 @@ run_container() (
     docker build --platform "linux/$platform" --tag "$image" "$work/context" || exit
     image_built=1
     docker image inspect "$image" --format 'Image {{.Id}} ({{.Os}}/{{.Architecture}})' || exit
-    mkdir "$work/$arch" || exit
+    mkdir -m 700 "$work/$arch" || exit
     container_id=$(docker create --platform "linux/$platform" --init --network none \
         --user "$(id -u):$(id -g)" \
         --mount "type=bind,source=$CARGO_TARGET_DIR/$target/release,destination=/opt/oxidepm,readonly" \
