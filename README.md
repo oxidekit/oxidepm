@@ -629,6 +629,50 @@ with no running instances, reload falls back to restart with a warning.
 
 > `Graceful reload is unavailable for '<app>' because <reason>. Restarting instead. Service may be interrupted.`
 
+To try a rolling reload locally, copy
+[`ref_router.py`](scripts/tests/ref_router.py) and
+[`reload_backend.py`](scripts/tests/reload_backend.py) into a working directory.
+Run the reference router on `127.0.0.1:8080` in one terminal.
+
+```sh
+printf '%s\n' 8100 8101 8102 > ports
+python3 ref_router.py serve
+```
+
+In another terminal in the same directory, save this configuration as `reload.toml`.
+
+```toml
+[[apps]]
+name = "app"
+mode = "cmd"
+binary = "python3"
+args = ["reload_backend.py"]
+instances = 3
+port = 8100
+restart = "never"
+
+[apps.health_check]
+script = 'python3 reload_backend.py check "$PORT"'
+interval_secs = 1
+start_period_secs = 1
+retries = 1
+
+[apps.reload]
+drain_cmd = 'touch "drain.$PORT" && python3 ref_router.py wait-drained "$PORT"'
+ready_cmd = 'rm "drain.$PORT"'
+ready_timeout_secs = 5
+```
+
+```sh
+oxidepm start reload.toml
+```
+
+Once all three instances are running, send requests to the router while reloading.
+
+```sh
+oxidepm reload app
+```
+
 ### Process states
 
 `status` shows one of: `waiting` (a start is accepted and waits for a hold, `depends_on` or `startup_delay_ms`), `building`, `starting` (spawned, health check not yet passed), `online` (`running`), `unhealthy` (alive, health check failing), `backoff` (crashed, an automatic restart is scheduled), `stopping`, `stopped` and `errored` (crash loop, launch failure or an exit that is not restarted). A stop acts on every state except `stopped` and `errored`: it also cancels a pending start, a build and a pending restart. `start` of an app that is not at rest (anything but `stopped` and `errored`, `backoff` and `waiting` included) is refused with `E_APP_EXISTS` and changes nothing.
