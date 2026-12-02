@@ -564,8 +564,13 @@ A cluster is a parent (`web`, no process) and one app per instance (`web-0`, `we
 
 #### Reload
 
-`oxidepm reload <cluster>` is designed to avoid downtime by replacing instances
-one at a time in instance order. The cluster needs at least two running
+Rolling reload keeps the service up behind a router that honours the drain
+command. The container proof ran three backends under load with the reference
+router. [Container test](scripts/container-reload-test.sh) ·
+[Reference router](scripts/tests/ref_router.py)
+
+`oxidepm reload <cluster>` replaces instances one at a time in instance order.
+The cluster needs at least two running
 instances to begin the roll. OxidePM checks that another instance is running
 before restarting each one and waits for the replacement to reach `running`.
 A [health check](#health-checks) is strongly recommended for each instance. With no health
