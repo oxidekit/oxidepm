@@ -1047,13 +1047,21 @@ mod tests {
         let started = Instant::now();
         let done = terminate_group(&mut child, Duration::from_millis(400)).await;
         assert!(done.escalated, "TERM was ignored, so the group was killed");
+        assert!(done.status.is_some(), "the group leader was reaped");
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "{:?}",
             started.elapsed()
         );
         assert!(gone(&m).await, "the member died too");
-        assert!(!group_exists(child.pgid()));
+        // The orphaned group member is reaped asynchronously.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while group_exists(child.pgid()) {
+                tokio::time::sleep(POLL).await;
+            }
+        })
+        .await
+        .expect("the killed group disappears after its members are reaped");
     }
 
     #[tokio::test]
