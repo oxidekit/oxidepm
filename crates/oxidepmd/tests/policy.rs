@@ -1371,10 +1371,25 @@ fn set_policy_is_human_only() {
 }
 
 #[test]
+fn daemon_restart_readiness_requires_its_own_listener() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let first = DaemonProc::spawn(&home);
+    let second = DaemonProc::spawn_unready_with_stderr(&home, "second.stderr");
+
+    assert!(first.socket_is_ready());
+    assert!(
+        !second.socket_is_ready(),
+        "the first daemon's listener cannot signal readiness for the second daemon"
+    );
+}
+
+#[test]
 fn markers_survive_daemon_restart() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("home");
     let mut daemon = DaemonProc::spawn(&home);
+    daemon.wait_for_boot();
     let work = workdir(&tmp);
     start_as_human(&daemon, app(&work, "keeps", json!({})));
     start_as_human(&daemon, app(&work, "stopped-one", json!({})));
@@ -1388,7 +1403,8 @@ fn markers_survive_daemon_restart() {
     // a clean exit, then a daemon on the same home
     daemon.signal(common::daemon::Signal::SIGTERM);
     assert!(daemon.wait_exit().success());
-    let daemon = DaemonProc::spawn(&home);
+    let mut daemon = DaemonProc::spawn(&home);
+    daemon.wait_for_boot();
     assert_eq!(markers_of(&daemon, "keeps"), (true, true));
     assert_eq!(markers_of(&daemon, "stopped-one"), (false, true));
     assert_code(
@@ -1415,7 +1431,6 @@ fn markers_survive_daemon_restart() {
     // and after the database is the only copy: the daemon is killed hard, not stopped
     set_policy(&daemon, None, "stopped-one", Some(true), Some(false));
     daemon.sigkill();
-    let mut daemon = daemon;
     daemon.wait_exit();
     let daemon = DaemonProc::spawn(&home);
     assert_eq!(markers_of(&daemon, "stopped-one"), (true, false));

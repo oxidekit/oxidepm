@@ -6,6 +6,7 @@
 //! wraps requests in the envelope and unwraps the answer.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -146,17 +147,43 @@ impl DaemonProc {
         self.child.id()
     }
 
+    /// Whether the socket accepts connections for this daemon process.
+    pub fn socket_is_ready(&self) -> bool {
+        let Ok(stream) = UnixStream::connect(self.socket()) else {
+            return false;
+        };
+        // A forked child can still hold the previous listener until it execs.
+        let mut peer = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = std::mem::size_of_val(&peer) as libc::socklen_t;
+        // SAFETY: the stream is open and both outputs have the sizes expected by SO_PEERCRED.
+        let status = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut peer as *mut libc::ucred).cast(),
+                &mut len,
+            )
+        };
+        status == 0 && u32::try_from(peer.pid) == Ok(self.pid())
+    }
+
     fn wait_for_socket(&mut self) {
         let deadline = Instant::now() + CAP;
         loop {
-            if UnixStream::connect(self.socket()).is_ok() {
-                return;
-            }
+            let ready = self.socket_is_ready();
             if let Ok(Some(status)) = self.child.try_wait() {
                 panic!(
                     "oxidepmd exited early ({status}); stderr: {}",
                     self.stderr()
                 );
+            }
+            if ready {
+                return;
             }
             if Instant::now() >= deadline {
                 panic!("oxidepmd socket did not come up; stderr: {}", self.stderr());
