@@ -591,3 +591,62 @@ exit 1"#;
         }
     }
 }
+
+#[test]
+fn two_homes_do_not_interfere() {
+    let root = tempfile::tempdir().unwrap();
+    // Give each DaemonProc its own cleanup scope.
+    let a = root.path().join("a");
+    let b = root.path().join("b");
+    for work in [&a, &b] {
+        fs::create_dir(work).unwrap();
+        DirBuilder::new()
+            .mode(0o700)
+            .create(work.join("home"))
+            .unwrap();
+    }
+    let a_home = a.join("home");
+    let mut first_a = DaemonProc::spawn(&a_home);
+    let daemon_b = DaemonProc::spawn(&b.join("home"));
+    first_a.wait_for_boot();
+    daemon_b.wait_for_boot();
+
+    // Use the same app name and an unqualified stop to exercise registry isolation.
+    let old_a = start_app(&first_a, &a, "worker", "exec sleep 300");
+    let pid_b = start_app(&daemon_b, &b, "worker", "exec sleep 300");
+    assert_ne!(old_a, pid_b);
+
+    first_a.sigkill();
+    assert_eq!(first_a.wait_exit().signal(), Some(libc::SIGKILL));
+    assert!(Harness::pid_alive(old_a));
+    let second_a = DaemonProc::spawn(&a_home);
+    second_a.wait_for_boot();
+    assert_eq!(
+        app_pid(&daemon_b.rpc(json!({"type": "status"})), "worker"),
+        pid_b,
+        "recovering home A affected home B"
+    );
+    let new_a = app_pid(&second_a.rpc(json!({"type": "status"})), "worker");
+    assert_ne!(old_a, new_a);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Harness::pid_alive(old_a) {
+        assert!(
+            Instant::now() < deadline,
+            "home A did not sweep PID {old_a}"
+        );
+        thread::sleep(POLL);
+    }
+
+    let stopped = daemon_b.rpc(json!({"type": "stop", "selector": {"by": "all"}}));
+    assert_eq!(stopped["type"], "stopped", "{stopped}");
+    let status = daemon_b.rpc(json!({"type": "status"}));
+    let state = app_state(&status, "worker");
+    assert_eq!(state["status"], "stopped", "{state}");
+    assert!(state["pid"].is_null(), "{state}");
+    assert!(!Harness::pid_alive(pid_b));
+    assert_eq!(
+        app_pid(&second_a.rpc(json!({"type": "status"})), "worker"),
+        new_a,
+        "stopping an app in home B affected home A"
+    );
+}
