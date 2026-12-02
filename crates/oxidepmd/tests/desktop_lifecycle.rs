@@ -195,17 +195,32 @@ fn daemon_sigkill_apps_are_swept_and_resurrected_at_next_boot() {
     assert!(second.wait_exit().success());
 }
 
-#[test]
-fn stale_socket_and_unlocked_lock_file_are_recovered() {
+#[tokio::test]
+async fn stale_socket_and_unlocked_lock_file_are_recovered() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     DirBuilder::new().mode(0o700).create(&home).unwrap();
     let socket = home.join("daemon.sock");
     drop(UnixListener::bind(&socket).unwrap());
-    assert_eq!(
-        UnixStream::connect(&socket).unwrap_err().kind(),
-        std::io::ErrorKind::ConnectionRefused
-    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        // A concurrent fork can hold the dropped listener until its child execs.
+        let probe = tokio::time::timeout_at(deadline, tokio::net::UnixStream::connect(&socket))
+            .await
+            .expect("timed out checking the stale socket");
+        match probe {
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => break,
+            Err(error) if error.kind() != std::io::ErrorKind::WouldBlock => {
+                panic!("checking the stale socket: {error}");
+            }
+            _ => {}
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the stale socket still accepts"
+        );
+        tokio::time::sleep(POLL).await;
+    }
     let stale_socket = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH)
