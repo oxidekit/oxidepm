@@ -28,6 +28,8 @@ const POLL: Duration = Duration::from_millis(25);
 /// How long `terminate_group` waits for the leader to be reaped after the SIGKILL.
 const REAP_WAIT: Duration = Duration::from_secs(5);
 
+const SCRIPT_TERM_GRACE: Duration = Duration::from_millis(500);
+
 /// A command that will run as the leader of a new process group, with stdin closed and
 /// stdout/stderr piped. tokio's `kill_on_drop` is off: it only kills the direct child, so
 /// [`GroupChild`] kills the group instead.
@@ -560,6 +562,21 @@ impl GroupChild {
         self.child.wait().await
     }
 
+    async fn finish_script_group(&mut self) -> io::Result<ExitStatus> {
+        // Keep the leader unreaped until the last signal so its group ID stays reserved.
+        let _ = kill_group(self.pgid, Signal::SIGTERM);
+        let deadline = Instant::now() + SCRIPT_TERM_GRACE;
+        while Instant::now() < deadline {
+            if self.has_exited()? && !script_group_has_live_children(self.pgid) {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        kill_group(self.pgid, Signal::SIGKILL)?;
+        self.disarm();
+        tokio::time::timeout(REAP_WAIT, self.child.wait()).await?
+    }
+
     /// SIGKILL the whole group, reap the leader (bounded) and disarm.
     pub async fn kill_and_wait(&mut self) {
         if !self.armed {
@@ -611,6 +628,35 @@ pub fn kill_group(pgid: i32, sig: Signal) -> io::Result<()> {
 /// Does any process (a zombie included) still belong to group `pgid`?
 pub fn group_exists(pgid: i32) -> bool {
     pgid > 1 && !matches!(killpg(Pid::from_raw(pgid), None), Err(Errno::ESRCH))
+}
+
+fn script_group_has_live_children(pgid: i32) -> bool {
+    // The exited shell still belongs to this group, so killpg with signal 0 cannot tell
+    // whether anything needs the rest of the grace period.
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    let group = Pid::from_raw(pgid);
+    processes.flatten().any(|process| {
+        let Some(pid) = process
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            return false;
+        };
+        if pid == pgid || nix::unistd::getpgid(Some(Pid::from_raw(pid))) != Ok(group) {
+            return false;
+        }
+        match std::fs::read(process.path().join("stat")) {
+            Ok(stat) => stat
+                .iter()
+                .rposition(|&byte| byte == b')')
+                .and_then(|end| stat.get(end + 2))
+                .is_none_or(|state| !matches!(state, b'Z' | b'X')),
+            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        }
+    })
 }
 
 /// What `terminate_group` found.
@@ -671,7 +717,7 @@ pub struct ScriptSpec {
     pub cwd: Option<PathBuf>,
     /// The environment the script gets.
     pub env: ChildEnv,
-    /// The script and everything it started in its group is killed after this long.
+    /// How long the shell may run before process group cleanup begins.
     pub timeout: Duration,
     /// File that gets stdout and stderr (opened for append, created with mode 0600). The file
     /// itself is the child's stdio, so no pipe can fill and a background process that outlives
@@ -684,7 +730,7 @@ pub struct ScriptSpec {
 pub enum ScriptOutcome {
     /// The shell exited (the script's own exit status).
     Exited(ExitStatus),
-    /// The timeout was up: the whole process group was killed and the leader reaped.
+    /// The shell exceeded its deadline and process group cleanup ran.
     TimedOut,
     /// The shell could not be started, or its output file could not be opened.
     SpawnFailed(String),
@@ -699,10 +745,9 @@ impl ScriptOutcome {
 
 /// Run a script with `sh -c` in its own process group and wait for it.
 ///
-/// On timeout the group is SIGKILLed (the script and everything it started, such as a
-/// `sleep 1000 &`) and the leader is reaped. A script that exits by itself is not followed up:
-/// what it left running in the background stays. If the returned future is dropped the group is
-/// killed.
+/// On shell exit or timeout, send SIGTERM to its group, allow up to 500 ms for it to
+/// leave, then SIGKILL the group and reap the shell. Dropping the future kills the
+/// group immediately.
 pub async fn run_script(spec: ScriptSpec) -> ScriptOutcome {
     run_script_with(spec, |_| {}).await
 }
@@ -742,19 +787,18 @@ pub async fn run_script_with(spec: ScriptSpec, on_spawn: impl FnOnce(i32)) -> Sc
     };
     on_spawn(child.pgid());
 
-    match tokio::time::timeout(spec.timeout, child.wait()).await {
-        Ok(Ok(status)) => {
-            child.disarm();
-            ScriptOutcome::Exited(status)
-        }
+    let timed_out = match tokio::time::timeout(spec.timeout, child.wait_for_exit()).await {
+        Ok(Ok(())) => false,
         Ok(Err(e)) => {
             child.kill_and_wait().await;
-            ScriptOutcome::SpawnFailed(format!("waiting for the script failed: {e}"))
+            return ScriptOutcome::SpawnFailed(format!("waiting for the script failed: {e}"));
         }
-        Err(_) => {
-            child.kill_and_wait().await;
-            ScriptOutcome::TimedOut
-        }
+        Err(_) => true,
+    };
+    match (child.finish_script_group().await, timed_out) {
+        (Ok(status), false) => ScriptOutcome::Exited(status),
+        (Ok(_), true) => ScriptOutcome::TimedOut,
+        (Err(e), _) => ScriptOutcome::SpawnFailed(format!("cleaning up the script failed: {e}")),
     }
 }
 
@@ -1046,6 +1090,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_script_ends_background_children_after_a_successful_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = marker(13);
+        let started = dir.path().join("started");
+        let terminated = dir.path().join("terminated");
+        let mut pgid = None;
+        let spec = ScriptSpec {
+            cwd: Some(dir.path().to_owned()),
+            ..script(
+                &format!(
+                    "(trap 'touch terminated; exit' TERM; sleep {m} & touch started; wait) & \
+                     while [ ! -f started ]; do sleep 0.01; done; exit 0"
+                ),
+                Duration::from_secs(5),
+                None,
+            )
+        };
+        let outcome = run_script_with(spec, |id| pgid = Some(id)).await;
+        let received_term = terminated.is_file();
+        if !received_term {
+            kill_group(pgid.expect("the script started"), Signal::SIGKILL).unwrap();
+        }
+
+        assert!(outcome.success(), "{outcome:?}");
+        assert!(started.is_file());
+        assert!(received_term, "the background shell did not receive TERM");
+        assert!(gone(&m).await, "the background sleep survived");
+    }
+
+    #[tokio::test]
     async fn run_script_output_goes_to_file() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("hooks.log");
@@ -1103,31 +1177,24 @@ mod tests {
         let started = Instant::now();
         let outcome = run_script_with(
             script(
-                &format!("sleep {m} & echo started"),
+                &format!(
+                    "sleep {m} & while [ \"$(cat /proc/$!/comm)\" != sleep ]; do sleep 0.01; done; echo started"
+                ),
                 Duration::from_secs(10),
-                Some(log),
+                Some(log.clone()),
             ),
             |id| pgid = Some(id),
         )
         .await;
         let elapsed = started.elapsed();
-        // The shell can exit before its child has called exec and shows up as sleep.
-        let background = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let pids = procs_with(&m);
-                if !pids.is_empty() {
-                    break pids;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await;
-        kill_group(pgid.expect("the script started"), Signal::SIGKILL).unwrap();
-
         assert!(outcome.success(), "{outcome:?}");
         assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
-        assert_eq!(background.expect("the background child survived").len(), 1);
-        assert!(gone(&m).await);
+        assert_eq!(std::fs::read_to_string(log).unwrap(), "started\n");
+        let background_gone = gone(&m).await;
+        if !background_gone {
+            kill_group(pgid.expect("the script started"), Signal::SIGKILL).unwrap();
+        }
+        assert!(background_gone, "the background sleep survived");
     }
 
     #[tokio::test]

@@ -335,3 +335,54 @@ async fn stopping_a_cluster_cancels_its_reload_before_stopping_children() {
         assert_eq!(state.restarts, 0);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_drain_command_leaves_every_instance_untouched() {
+    let h = Harness::new().await;
+    let marker = h.marker();
+    let id = h
+        .start(h.cmd_with(
+            "web",
+            &format!("exec sleep {}", h.marker()),
+            json!({
+                "instances": 3,
+                "reload": {
+                    "drain_cmd": format!(
+                        "sleep {marker} & echo $! > drain-pid; echo \"$OXIDEPM_RELOAD_INSTANCE\" >> drains; exit 3"
+                    )
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    let names = ["web-0", "web-1", "web-2"];
+    let mut before = Vec::new();
+    for name in names {
+        before.push(h.state(name).await);
+    }
+
+    let error = h.sup.reload_outcome(id).await.unwrap_err();
+    assert!(
+        matches!(&error, Error::ProcessStartFailed(message) if message.contains("instance 0 drain command failed")),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(h.file("drains")).unwrap(), "0\n");
+    for (name, previous) in names.into_iter().zip(before) {
+        let current = h.state(name).await;
+        assert_eq!(current.pid, previous.pid, "{name}");
+        assert_eq!(current.restarts, previous.restarts, "{name}");
+        assert_eq!(current.status, previous.status, "{name}");
+    }
+    h.stop("web").await.unwrap();
+
+    let pid: u32 = fs::read_to_string(h.file("drain-pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let remaining = Harness::procs_with_cmdline(&format!("sleep {marker}"));
+    assert!(
+        !Harness::pid_alive(pid),
+        "drain child {pid} survived the failed reload and cluster stop: {remaining:?}"
+    );
+}
