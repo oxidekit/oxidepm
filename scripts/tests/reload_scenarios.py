@@ -71,7 +71,8 @@ class Scenario:
         for directory in ("home", "state", "tmp"):
             (self.work / directory).mkdir(mode=0o700)
         self.env = dict(os.environ, HOME=str(self.work / "home"),
-                        OXIDEPM_HOME=str(self.work / "state"), TMPDIR=str(self.work / "tmp"))
+                        OXIDEPM_HOME=str(self.work / "state"), TMPDIR=str(self.work / "tmp"),
+                        TOKIO_WORKER_THREADS="4")
         self.daemon = self.router = None
         self.router_runs = []
         self.commands = []
@@ -225,8 +226,8 @@ class Scenario:
 
     @contextmanager
     def traffic(self, duration, rate, port=ROUTER_PORT, *, keepalive=True):
-        workers = 16 if keepalive else 8
-        start = time.monotonic() + 0.25
+        workers = 32 if keepalive else 8
+        start = time.monotonic() + 0.5
 
         def send(worker):
             conn = HTTPConnection(HOST, port, timeout=REQUEST_TIMEOUT)
@@ -284,7 +285,7 @@ class Scenario:
                 snapshot = self.status()
                 samples.append((time.monotonic(), sum(
                     snapshot[f"app-{index}"]["state"] == "running" for index in range(len(PORTS)))))
-                stop_sampling.wait(0.1)
+                stop_sampling.wait(0.25)
             return samples
 
         with ThreadPoolExecutor(max_workers=2) as pool:
