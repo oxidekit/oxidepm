@@ -1428,6 +1428,66 @@ fn cluster_spec(work: &Path, name: &str, extra: serde_json::Value) -> serde_json
 }
 
 #[test]
+fn an_ai_actor_reload_is_subject_to_the_same_cooldown_and_ai_control_rules_as_restart() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    start_as_human(
+        &daemon,
+        cluster_spec(&workdir(&tmp), "web", json!({ "ai_control": true })),
+    );
+    let initial = [pid_of(&daemon, "web-0"), pid_of(&daemon, "web-1")];
+    let request = |kind| json!({ "type": kind, "selector": by_name("web") });
+
+    set_policy(&daemon, None, "web-1", None, Some(false));
+    for kind in ["reload", "restart"] {
+        let reply = ai(&daemon, request(kind));
+        assert_code(&reply, "E_POLICY_DENIED");
+        assert!(
+            reply["message"].as_str().unwrap().contains("web-1"),
+            "{reply}"
+        );
+    }
+    assert_eq!(
+        [pid_of(&daemon, "web-0"), pid_of(&daemon, "web-1")],
+        initial
+    );
+
+    set_policy(&daemon, None, "web-1", Some(true), Some(true));
+    for kind in ["reload", "restart"] {
+        assert_code(&ai(&daemon, request(kind)), "E_PROTECTED");
+    }
+    assert_eq!(
+        [pid_of(&daemon, "web-0"), pid_of(&daemon, "web-1")],
+        initial
+    );
+
+    set_policy(&daemon, None, "web-1", Some(false), None);
+    let reply = ai(&daemon, request("reload"));
+    assert_eq!(reply["type"], "reloaded", "{reply}");
+    assert_eq!(reply["kind"], "rolling", "{reply}");
+    assert_eq!(reply["count"], 1, "{reply}");
+    let current = [pid_of(&daemon, "web-0"), pid_of(&daemon, "web-1")];
+    assert!(current
+        .into_iter()
+        .zip(initial)
+        .all(|(new, old)| new.is_some() && new != old));
+
+    for kind in ["reload", "restart"] {
+        let reply = daemon.rpc_on(
+            &daemon.agent_socket(),
+            kind,
+            Some("ai:other"),
+            request(kind),
+        );
+        assert_code(&reply["response"], "E_RATE_LIMITED");
+    }
+    assert_eq!(
+        [pid_of(&daemon, "web-0"), pid_of(&daemon, "web-1")],
+        current
+    );
+}
+
+#[test]
 fn set_policy_on_cluster_protects_every_instance() {
     let tmp = TempDir::new().unwrap();
     let daemon = DaemonProc::spawn(&tmp.path().join("home"));

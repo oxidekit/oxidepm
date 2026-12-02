@@ -4,9 +4,14 @@ mod common;
 
 use common::daemon::DaemonProc;
 use common::*;
-use oxidepm_core::{AppStatus, Error};
+use oxidepm_core::actor::Via;
+use oxidepm_core::{AppStatus, Error, Selector};
+use oxidepm_ipc::{Envelope, Request};
+use oxidepmd::handlers::RequestHandler;
+use oxidepmd::policy::{PeerCred, ReqCtx};
 use serde_json::json;
 use std::fs;
+use std::sync::Arc;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cluster_start_creates_parent_and_children_with_unique_names() {
@@ -292,9 +297,8 @@ fn reload_response_kind_is_rolling_restart_or_mixed() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stopping_a_cluster_cancels_its_reload_before_stopping_children() {
-    let h = Harness::new().await;
+async fn start_with_blocked_drain(h: &Harness) -> (u32, String) {
+    let marker = h.marker();
     let id = h
         .start(h.cmd_with(
             "web",
@@ -302,22 +306,30 @@ async fn stopping_a_cluster_cancels_its_reload_before_stopping_children() {
             json!({
                 "instances": 2,
                 "reload": {
-                    "drain_cmd": format!("touch draining; exec sleep {}", h.marker()),
+                    "drain_cmd": format!("echo \"$OXIDEPM_RELOAD_INSTANCE\" >> drains; exec sleep {marker}"),
                     "drain_timeout_secs": 30, "ready_timeout_secs": 5
                 }
             }),
         ))
         .await
         .unwrap();
+    (id, marker)
+}
+
+async fn assert_no_processes(h: &Harness, marker: &str) {
+    h.eventually("the marked processes to exit", WAIT_CAP, || {
+        Harness::procs_with_cmdline(&format!("sleep {marker}")).is_empty()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_during_a_reload_cancels_the_roll_and_stops_the_cluster() {
+    let h = Harness::new().await;
+    let (id, marker) = start_with_blocked_drain(&h).await;
+    let pids = [h.pid_of("web-0").await, h.pid_of("web-1").await];
     let check = async {
-        h.eventually("the drain to start", WAIT_CAP, || {
-            h.file("draining").is_file()
-        })
-        .await;
-        let busy = h.sup.restart(id).await.expect_err("restart during reload");
-        assert!(
-            matches!(&busy, Error::Busy(message) if message == "a reload of 'web' is already running")
-        );
+        h.wait_file(&h.file("drains")).await;
         assert_eq!(h.stop("web").await.unwrap(), 1);
     };
     let (outcome, ()) = tokio::time::timeout(WAIT_CAP, async {
@@ -332,8 +344,12 @@ async fn stopping_a_cluster_cancels_its_reload_before_stopping_children() {
     for name in ["web-0", "web-1"] {
         let state = h.state(name).await;
         assert_eq!(state.status, AppStatus::Stopped);
+        assert_eq!(state.pid, None);
         assert_eq!(state.restarts, 0);
     }
+    assert_eq!(fs::read_to_string(h.file("drains")).unwrap(), "0\n");
+    assert!(pids.into_iter().all(|pid| !Harness::pid_alive(pid)));
+    assert_no_processes(&h, &marker).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -388,6 +404,134 @@ async fn a_failed_drain_command_leaves_every_instance_untouched() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_drain_command_that_times_out_aborts_and_ends_the_command_group() {
+    let h = Harness::new().await;
+    let marker = h.marker();
+    let id = h
+        .start(h.cmd_with(
+            "web",
+            &format!("exec sleep {}", h.marker()),
+            json!({
+                "instances": 2,
+                "reload": {
+                    "drain_cmd": format!(
+                        "echo \"$OXIDEPM_RELOAD_INSTANCE\" >> drains; \
+                         sh -c 'trap \"\" TERM; exec sleep {marker}' & echo $! > drain-pid; wait"
+                    ),
+                    "drain_timeout_secs": 1
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    let before = [h.pid_of("web-0").await, h.pid_of("web-1").await];
+    let check = h.eventually("the drain child to start", WAIT_CAP, || {
+        fs::read_to_string(h.file("drain-pid"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .is_some_and(|pid| {
+                fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .is_ok_and(|comm| comm.trim() == "sleep")
+                    && Harness::procs_with_cmdline(&format!("sleep {marker}")).contains(&pid)
+            })
+    });
+    let (outcome, ()) = tokio::time::timeout(WAIT_CAP, async {
+        tokio::join!(h.sup.reload_outcome(id), check)
+    })
+    .await
+    .expect("reload finished");
+    let error = outcome.unwrap_err();
+    assert!(
+        matches!(&error, Error::Timeout(message) if message.contains("instance 0 drain command timed out after 1 s")),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(h.file("drains")).unwrap(), "0\n");
+    assert_eq!([h.pid_of("web-0").await, h.pid_of("web-1").await], before);
+    assert_no_processes(&h, &marker).await;
+    h.stop("web").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instance_that_never_becomes_healthy_aborts_with_the_instance_named_and_later_instances_untouched(
+) {
+    let h = Harness::new().await;
+    let id = h
+        .start(h.cmd_with(
+            "web",
+            &format!("exec sleep {}", h.marker()),
+            json!({
+                "instances": 3,
+                "health_check": {
+                    "script": "[ \"$OPM_APP_NAME\" != web-0 ] || [ ! -f drained ]",
+                    "interval_secs": 1, "timeout_secs": 1, "start_period_secs": 0,
+                    "retries": 1, "expected_status": [200]
+                },
+                "reload": {
+                    "drain_cmd": "touch drained",
+                    "ready_cmd": "touch ready",
+                    "ready_timeout_secs": 3
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    let mut before = Vec::new();
+    for name in ["web-0", "web-1", "web-2"] {
+        before.push(h.wait_status(name, AppStatus::Running).await.pid);
+    }
+    let error = tokio::time::timeout(WAIT_CAP, h.sup.reload_outcome(id))
+        .await
+        .expect("reload finished")
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Timeout(message) if message.contains("instance 0 did not become ready within 3 s")),
+        "{error}"
+    );
+    let first = h.state("web-0").await;
+    assert_eq!(first.status, AppStatus::Unhealthy);
+    assert_ne!(first.pid, before[0]);
+    assert!(Harness::pid_alive(first.pid.unwrap()));
+    assert!(!h.file("ready").exists());
+    for (name, pid) in ["web-1", "web-2"].into_iter().zip(&before[1..]) {
+        let later = h.state(name).await;
+        assert_eq!(later.pid, *pid, "{name}");
+        assert_eq!(later.status, AppStatus::Running, "{name}");
+        assert_eq!(later.restarts, 0, "{name}");
+    }
+    h.stop("web").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_ready_command_aborts_and_the_instance_stays_running() {
+    let h = Harness::new().await;
+    let id = h
+        .start(h.cmd_with(
+            "web",
+            &format!("exec sleep {}", h.marker()),
+            json!({
+                "instances": 2,
+                "reload": { "ready_cmd": "echo \"$OXIDEPM_RELOAD_INSTANCE\" >> readies; exit 3" }
+            }),
+        ))
+        .await
+        .unwrap();
+    let before = [h.pid_of("web-0").await, h.pid_of("web-1").await];
+    let error = h.sup.reload_outcome(id).await.unwrap_err();
+    assert!(
+        matches!(&error, Error::ProcessStartFailed(message) if message.contains("instance 0 ready command failed")),
+        "{error}"
+    );
+    let first = h.state("web-0").await;
+    assert_eq!(first.status, AppStatus::Running);
+    assert_ne!(first.pid, Some(before[0]));
+    assert!(Harness::pid_alive(first.pid.unwrap()));
+    assert_eq!(first.restarts, 1);
+    assert_eq!(h.pid_of("web-1").await, before[1]);
+    assert_eq!(fs::read_to_string(h.file("readies")).unwrap(), "0\n");
+    h.stop("web").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reload_with_only_one_running_instance_aborts_before_touching_it() {
     for (stopped, running) in [("web-0", "web-1"), ("web-1", "web-0")] {
         let h = Harness::new().await;
@@ -413,6 +557,142 @@ async fn a_reload_with_only_one_running_instance_aborts_before_touching_it() {
         assert_eq!(h.state(stopped).await.status, AppStatus::Stopped);
         h.stop("web").await.unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delete_during_a_reload_cancels_the_roll_and_removes_the_cluster() {
+    let h = Harness::new().await;
+    let (id, marker) = start_with_blocked_drain(&h).await;
+    let pids = [h.pid_of("web-0").await, h.pid_of("web-1").await];
+    let delete = async {
+        h.wait_file(&h.file("drains")).await;
+        assert_eq!(h.delete("web").await.unwrap(), 1);
+    };
+    let (outcome, ()) = tokio::time::timeout(WAIT_CAP, async {
+        tokio::join!(h.sup.reload_outcome(id), delete)
+    })
+    .await
+    .expect("delete interrupted the drain");
+    assert!(
+        matches!(outcome, Err(Error::Cancelled(message)) if message.contains("reload aborted for 'web'"))
+    );
+    assert!(h.status().await.is_empty());
+    assert_eq!(fs::read_to_string(h.file("drains")).unwrap(), "0\n");
+    assert!(pids.into_iter().all(|pid| !Harness::pid_alive(pid)));
+    assert_no_processes(&h, &marker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_shutdown_during_a_reload_ends_the_roll_and_every_child() {
+    let h = Harness::new().await;
+    let (id, marker) = start_with_blocked_drain(&h).await;
+    let pids = [h.pid_of("web-0").await, h.pid_of("web-1").await];
+    let shutdown = async {
+        h.wait_file(&h.file("drains")).await;
+        h.shutdown().await;
+    };
+    let (outcome, ()) = tokio::time::timeout(WAIT_CAP, async {
+        tokio::join!(h.sup.reload_outcome(id), shutdown)
+    })
+    .await
+    .expect("shutdown interrupted the drain");
+    assert!(
+        matches!(outcome, Err(Error::Cancelled(message)) if message.contains("reload aborted for 'web'"))
+    );
+    assert_eq!(fs::read_to_string(h.file("drains")).unwrap(), "0\n");
+    assert!(pids.into_iter().all(|pid| !Harness::pid_alive(pid)));
+    assert_no_processes(&h, &marker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_set_during_a_reload_stops_it_before_the_next_instance() {
+    let h = Harness::new().await;
+    let id = h
+        .start(h.cmd_with(
+            "web",
+            &format!("exec sleep {}", h.marker()),
+            json!({
+                "instances": 2,
+                "reload": {
+                    "ready_cmd": "echo \"$OXIDEPM_RELOAD_INSTANCE\" >> readies; while [ ! -f proceed ]; do sleep 0.05; done"
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    let before = [h.pid_of("web-0").await, h.pid_of("web-1").await];
+    let hold = async {
+        h.wait_file(&h.file("readies")).await;
+        let request = Request::SetHold {
+            app: Selector::ByName("web".into()),
+            reason: "Scheduled maintenance".into(),
+            expires: None,
+            gate_crash_restarts: true,
+        };
+        let envelope = Envelope::new("hold", request.clone());
+        let ctx = ReqCtx::new(PeerCred::default(), Via::Main, &envelope);
+        RequestHandler::new(Arc::clone(&h.sup))
+            .guarded(&ctx, request)
+            .await
+            .unwrap();
+        fs::write(h.file("proceed"), "").unwrap();
+    };
+    let (outcome, ()) = tokio::time::timeout(WAIT_CAP, async {
+        tokio::join!(h.sup.reload_outcome(id), hold)
+    })
+    .await
+    .expect("reload stopped at the hold");
+    assert!(matches!(outcome, Err(Error::Busy(message)) if message.contains("app 'web' is held")));
+    assert_eq!(fs::read_to_string(h.file("readies")).unwrap(), "0\n");
+    assert_ne!(h.pid_of("web-0").await, before[0]);
+    assert_eq!(h.state("web-0").await.status, AppStatus::Running);
+    assert_eq!(h.pid_of("web-1").await, before[1]);
+    assert_eq!(h.state("web-1").await.restarts, 0);
+    h.stop("web").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_reload_or_restart_during_a_reload_is_refused_as_busy() {
+    let h = Harness::new().await;
+    let id = h
+        .start(h.cmd_with(
+            "web",
+            &format!("exec sleep {}", h.marker()),
+            json!({
+                "instances": 2,
+                "reload": {
+                    "drain_cmd": "echo \"$OXIDEPM_RELOAD_INSTANCE\" >> drains; while [ ! -f proceed ]; do sleep 0.05; done"
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    let check = async {
+        h.wait_file(&h.file("drains")).await;
+        for error in [
+            h.sup.reload_outcome(id).await.expect_err("second reload"),
+            h.sup.restart(id).await.expect_err("restart during reload"),
+        ] {
+            assert!(
+                matches!(&error, Error::Busy(message) if message == "a reload of 'web' is already running"),
+                "{error}"
+            );
+        }
+        for name in ["web-0", "web-1"] {
+            let state = h.state(name).await;
+            assert_eq!(state.status, AppStatus::Running);
+            assert_eq!(state.restarts, 0);
+        }
+        fs::write(h.file("proceed"), "").unwrap();
+    };
+    let (outcome, ()) = tokio::time::timeout(WAIT_CAP, async {
+        tokio::join!(h.sup.reload_outcome(id), check)
+    })
+    .await
+    .expect("the first reload finished");
+    assert_eq!(outcome.unwrap().unwrap().status, AppStatus::Running);
+    assert_eq!(fs::read_to_string(h.file("drains")).unwrap(), "0\n1\n");
+    h.stop("web").await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -479,4 +759,62 @@ async fn an_instance_that_crashes_while_waiting_its_turn_restarts_under_its_own_
         }
         h.stop("web").await.unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_roll_leaves_no_orphan_processes_and_no_second_instance_of_any_app() {
+    let h = Harness::new().await;
+    let leader = h.marker();
+    let worker = h.marker();
+    let command = format!(
+        r#"exec 9>"lock-$OPM_INSTANCE_ID"
+           flock -n 9 || {{ echo "$OPM_INSTANCE_ID" >> overlaps; exit 1; }}
+           sleep {worker} &
+           printf '%s %s\n' "$$" "$!" >> "pids-$OPM_INSTANCE_ID"
+           exec sleep {leader}"#
+    );
+    let id = h
+        .start(h.cmd_with("web", &command, json!({ "instances": 3 })))
+        .await
+        .unwrap();
+    let wait_for_launches = async |count| {
+        h.eventually(
+            "one launch record per instance and generation",
+            WAIT_CAP,
+            || (0..3).all(|i| Harness::line_count(&h.file(&format!("pids-{i}"))) == count),
+        )
+        .await;
+    };
+    wait_for_launches(1).await;
+    assert_eq!(
+        h.sup.reload_outcome(id).await.unwrap().unwrap().status,
+        AppStatus::Running
+    );
+    wait_for_launches(2).await;
+    assert!(!h.file("overlaps").exists());
+    let mut leaders = Vec::new();
+    let mut workers = Vec::new();
+    for i in 0..3 {
+        let pids = fs::read_to_string(h.file(&format!("pids-{i}"))).unwrap();
+        let pids: Vec<u32> = pids
+            .split_whitespace()
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 4);
+        assert!(!Harness::pid_alive(pids[0]));
+        assert!(!Harness::pid_alive(pids[1]));
+        assert_eq!(h.pid_of(&format!("web-{i}")).await, pids[2]);
+        leaders.push(pids[2]);
+        workers.push(pids[3]);
+    }
+    leaders.sort_unstable();
+    workers.sort_unstable();
+    h.eventually("only the current generation to be live", WAIT_CAP, || {
+        Harness::procs_with_cmdline(&format!("sleep {leader}")) == leaders
+            && Harness::procs_with_cmdline(&format!("sleep {worker}")) == workers
+    })
+    .await;
+    h.stop("web").await.unwrap();
+    assert_no_processes(&h, &leader).await;
+    assert_no_processes(&h, &worker).await;
 }
