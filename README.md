@@ -708,7 +708,17 @@ oxidepm start ./app \
   --on-restart "./notify.sh restarted"
 ```
 
-The command line has the four hooks above. A config file also has `on_error`, which runs when the app ends `errored` or turns `unhealthy`. A hook runs as `sh -c` in its own process group with a 30-second timeout. Its output is appended to `~/.oxidepm/logs/<name>-hooks.log`. It gets `PATH`, `HOME` and a few other basics from the daemon, the app's own `env`, and `OPM_APP_ID`, `OPM_APP_NAME`, `OPM_EVENT`, `OPM_PID`, `OPM_EXIT_CODE`, `OPM_REASON` and `OPM_RESTARTS` (where they apply). The same restricted environment applies with `--env-inherit`. Script health checks use the same environment and run in the app's directory. On shell exit or timeout, OxidePM ends the script's process group, with up to 500 ms for graceful termination. Keep any work the script starts in the foreground and wait for it before exiting.
+The command line has the four hooks above. A config file also has `on_error`, which runs when the app ends `errored` or turns `unhealthy`. A hook runs as `sh -c` in its own process group with a 30-second timeout. Its output is appended to `~/.oxidepm/logs/<name>-hooks.log`. It gets `PATH`, `HOME` and a few other basics from the daemon, the app's own `env`, and `OPM_APP_ID`, `OPM_APP_NAME`, `OPM_EVENT`, `OPM_PID`, `OPM_EXIT_CODE`, `OPM_REASON` and `OPM_RESTARTS` (where they apply). The same restricted environment applies with `--env-inherit`.
+
+If the hook shell exits on its own, any background work it started can
+continue. If the hook times out, OxidePM kills its process group. On daemon
+shutdown, OxidePM gives active hooks time to finish and kills the groups of
+hooks that are still running when that time is up.
+
+Script health checks use the same environment and run in the app's directory.
+When a health probe shell exits or times out, OxidePM sends SIGTERM to its
+process group, allows up to 500 ms for it to exit, and sends SIGKILL to any
+remaining members. Wait for all work the probe starts before exiting.
 
 </details>
 
