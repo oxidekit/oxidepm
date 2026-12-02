@@ -132,6 +132,21 @@ def alive(ident):
     return ident is not None and identity(ident[0]) == ident
 
 
+def sigkill(ident):
+    """Kill an observed process through a pidfd and return the signal time."""
+    if ident is None:
+        raise ProcessLookupError("process identity is missing")
+    fd = os.pidfd_open(ident[0])
+    try:
+        if not alive(ident):
+            raise ProcessLookupError("process identity changed before the kill")
+        started = time.monotonic()
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        return started
+    finally:
+        os.close(fd)
+
+
 # ------------------------------------------------------------------- probe
 
 
@@ -158,9 +173,12 @@ class Fleet:
             data = json.loads(reply)
         except ValueError:
             return None
-        if data.get("run") != self.run or data.get("app") != self.app_id(i):
+        if not isinstance(data, dict) or data.get("run") != self.run or data.get("app") != self.app_id(i):
             return None
-        if data.get("nonce") in exclude.get(i, ()):
+        pid, nonce = data.get("pid"), data.get("nonce")
+        if type(pid) is not int or pid <= 0 or not isinstance(nonce, str) or not nonce:
+            return None
+        if nonce in exclude.get(i, ()):
             return None
         return data
 
@@ -281,12 +299,18 @@ class Manager:
         )
 
     def start_daemon(self):
+        self.spawn_daemon()
+        self.wait_daemon()
+
+    def spawn_daemon(self):
         cmd = [str(self.bin / "oxidepmd")]
         if self.cpus:
             cmd = ["taskset", "-c", self.cpus] + cmd
-        log = open(self.root / "daemon.out", "ab")
-        self.daemon = subprocess.Popen(cmd, env=self.env, stdout=log, stderr=log, cwd=self.work)
-        log.close()
+        with (self.root / "daemon.out").open("ab") as log:
+            self.daemon = subprocess.Popen(cmd, env=self.env, stdout=log, stderr=log, cwd=self.work)
+        self.daemon_id = identity(self.daemon.pid)
+
+    def wait_daemon(self):
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if self.daemon.poll() is not None:
@@ -337,7 +361,7 @@ class Manager:
             raise RuntimeError("status failed: " + r.stderr.strip())
         return json.loads(r.stdout)
 
-    def write_config(self, fixture, count, run_token, name="fleet.toml"):
+    def write_config(self, fixture, count, run_token, name="fleet.toml", app_settings=None):
         lines = []
         for i in range(count):
             lines += [
@@ -347,8 +371,10 @@ class Manager:
                 f'script = "{fixture}"',
                 f'args = ["{self.work}/a{i}.sock", "a{i}", "{run_token}"]',
                 f'cwd = "{self.work}"',
-                "",
             ]
+            for key, value in (app_settings or {}).get(i, {}).items():
+                lines.append(f"{key} = {value}")
+            lines.append("")
         path = self.work / name
         path.write_text("\n".join(lines))
         return path
@@ -562,18 +588,10 @@ def scenario_single(args, mgr, fixture, rng, rec, fleet, replies):
                 row.update(cli_exit=cli.returncode, cli_done_s=(done - t0) if done else None)
             else:
                 try:
-                    fd = os.pidfd_open(old[0])
+                    t0 = sigkill(old)
                 except OSError:
-                    rec.add({**row, "ok": False, "reason": "pidfd_open failed"})
+                    rec.add({**row, "ok": False, "reason": "could not signal the app identity"})
                     continue
-                try:
-                    if identity(old[0]) != old:
-                        rec.add({**row, "ok": False, "reason": "identity changed before the kill"})
-                        continue
-                    t0 = time.monotonic()
-                    signal.pidfd_send_signal(fd, signal.SIGKILL)
-                finally:
-                    os.close(fd)
                 got, rep, _ = fleet.wait([0], EVENT_DEADLINE, exclude)
             ok = 0 in got
             gone = not alive(old)
@@ -718,7 +736,7 @@ def sha256(path):
     return h.hexdigest()
 
 
-def build_manifest(args, bindir, fixture):
+def build_manifest(args, bindir, fixture, settings=None):
     def first(path, key):
         try:
             for line in Path(path).read_text().splitlines():
@@ -753,7 +771,7 @@ def build_manifest(args, bindir, fixture):
         "clk_tck": CLK_TCK,
         "manager_cpus": args.manager_cpus,
         "probe_cpus": args.probe_cpus,
-        "settings": {k: getattr(args, k) for k in (
+        "settings": settings if settings is not None else {k: getattr(args, k) for k in (
             "scales", "trials", "restarts", "crashes", "status_samples", "idle_blocks",
             "idle_warm", "idle_seconds", "seed")},
     }
@@ -762,12 +780,21 @@ def build_manifest(args, bindir, fixture):
 # -------------------------------------------------------------------- main
 
 
-def parse_args(argv):
-    p = argparse.ArgumentParser(description="OxidePM benchmark harness (offline, Linux only).")
+def add_run_args(p):
     p.add_argument("--bin-dir", required=True, help="directory holding the oxidepm and oxidepmd binaries")
     p.add_argument("--work", required=True,
                    help="short private scratch directory on disk (not /tmp); sockets live here")
     p.add_argument("--out", required=True, help="directory for results (created)")
+    p.add_argument("--seed", type=int, default=None, help="seed for run tokens and scenario order")
+    p.add_argument("--manager-cpus", default=None, help="taskset list for the daemon, e.g. 0-3")
+    p.add_argument("--probe-cpus", default=None, help="taskset list for the harness, e.g. 4")
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(description="OxidePM benchmark harness (offline, Linux only).")
+    add_run_args(p)
+    p.add_argument("--scenario", choices=("standard", "soak", "crash-recovery"), default="standard",
+                   help="benchmark to run (default standard); pass --scenario NAME --help for its options")
     p.add_argument("--scales", default="1,10", help="comma list of app counts (default 1,10)")
     p.add_argument("--trials", type=int, default=10, help="fleet starts per scale after one warm-up")
     p.add_argument("--restarts", type=int, default=10, help="manual restarts after one warm-up")
@@ -776,9 +803,6 @@ def parse_args(argv):
     p.add_argument("--idle-blocks", type=int, default=3)
     p.add_argument("--idle-warm", type=float, default=60.0, help="seconds of warm-up before idle sampling")
     p.add_argument("--idle-seconds", type=float, default=120.0, help="seconds of 1 Hz idle sampling")
-    p.add_argument("--seed", type=int, default=None, help="seed for run tokens and scenario order")
-    p.add_argument("--manager-cpus", default=None, help="taskset list for the daemon, e.g. 0-3")
-    p.add_argument("--probe-cpus", default=None, help="taskset list for the harness, e.g. 4")
     p.add_argument("--smoke", action="store_true", help="tiny run: scales 1,3, two trials, 2 s idle")
     args = p.parse_args(argv)
     if args.smoke:
@@ -802,7 +826,15 @@ def check_workdir(work):
 
 
 def main(argv=None):
-    args = parse_args(argv or sys.argv[1:])
+    argv = sys.argv[1:] if argv is None else argv
+    selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    selector.add_argument("--scenario", choices=("standard", "soak", "crash-recovery"), default="standard")
+    selection, remaining = selector.parse_known_args(argv)
+    if selection.scenario != "standard":
+        import soak
+
+        return soak.main(remaining, selection.scenario)
+    args = parse_args(argv)
     bindir = Path(args.bin_dir).resolve()
     for name in ("oxidepm", "oxidepmd"):
         if not os.access(bindir / name, os.X_OK):
