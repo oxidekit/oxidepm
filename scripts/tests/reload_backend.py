@@ -16,7 +16,6 @@ def record(port, event, generation, when=None):
 
 
 class Backend(Server):
-    daemon_threads = False
     timeout = 0.05
 
     def __init__(self, port, generation):

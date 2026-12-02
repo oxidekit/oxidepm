@@ -1,6 +1,7 @@
 """Loopback-only reference router for the rolling reload container test."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection, HTTPException, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -31,6 +32,17 @@ def fetch(conn, path, headers):
 
 class Server(ThreadingHTTPServer):
     request_queue_size = 128
+
+    def __init__(self, address, handler):
+        self.workers = ThreadPoolExecutor(max_workers=48)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        self.workers.submit(self.process_request_thread, request, client_address)
+
+    def server_close(self):
+        super().server_close()
+        self.workers.shutdown()
 
 
 class Handler(BaseHTTPRequestHandler):
