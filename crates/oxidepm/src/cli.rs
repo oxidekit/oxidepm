@@ -560,7 +560,12 @@ pub enum Commands {
         target: Option<StartupTarget>,
     },
 
-    /// Reload eligible clusters one instance at a time and restart other apps
+    /// Replace cluster instances one at a time
+    ///
+    /// A rolling reload starts with at least two running instances and waits for each
+    /// replacement to reach running. Health checks verify readiness. Drain and ready
+    /// commands can coordinate with an external router. A single app
+    /// or a cluster with no running instances falls back to restart with a warning.
     Reload {
         /// Process name, id, or "all"
         selector: String,

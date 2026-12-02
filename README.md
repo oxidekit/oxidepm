@@ -441,7 +441,7 @@ Use `--allow-reserved-name` for locally built adapters with reserved names, as s
 | `stop <selector>` | Stop process(es) |
 | `reap <app\|--all> [--list]` | End recorded job survivors, or preview them with `--list` |
 | `restart <selector>` | Hard restart process(es) |
-| `reload <selector>` | The same as `restart` (there is no zero-downtime reload) |
+| `reload <selector>` | Replace cluster instances one at a time, with a restart fallback for other targets |
 | `hold <app> --reason <text> [--for <duration>] [--allow-crash-restarts]` | Park future launches of one app or cluster |
 | `release <app>` | Clear a launch hold |
 | `delete <selector>` | Remove from registry |
@@ -564,19 +564,74 @@ A cluster is a parent (`web`, no process) and one app per instance (`web-0`, `we
 
 #### Reload
 
-Clusters with at least two instances can set `[apps.reload]`. The optional
-`drain_cmd` and `ready_cmd` are owner-written commands for `sh -c`, like health
-scripts and hooks. Each command must be nonblank, at most 4096 bytes and free of
-NUL bytes. `drain_timeout_secs` defaults to 30 and `ready_timeout_secs` defaults
-to 60. Both timeouts accept values from 1 to 600 seconds. Use `oxidepm show <app>`
-to see the stored settings and `--reveal` to see the command text.
+`oxidepm reload <cluster>` is designed to avoid downtime by replacing instances
+one at a time in instance order. The cluster needs at least two running
+instances to begin the roll. OxidePM checks that another instance is running
+before restarting each one and waits for the replacement to reach `running`.
+A [health check](#health-checks) is strongly recommended for each instance. With no health
+check, OxidePM considers the replacement running as soon as it starts.
 
-OxidePM stores these settings today, and `reload` continues to restart the
-cluster until rolling reload is available.
+Set optional commands under `[apps.reload]` to coordinate traffic with an
+external router or load balancer.
+
+- `drain_cmd` runs before OxidePM stops the old process. Have it tell the router
+  to stop sending new requests to that instance and wait for in-flight work to
+  finish. The router can keep sending requests to a stopping instance until it
+  acts on the drain command.
+- `ready_cmd` runs after the replacement reaches `running`, including its
+  first successful health check if configured. Use it to return that instance
+  to the router before OxidePM moves to the next one.
+
+The external router or load balancer switches traffic. OxidePM stops the old
+copy before starting the new copy of the same instance on the same port when one is configured.
+Each copy opens its own listener. Port and socket handover are unsupported.
+
+Both commands run as `sh -c` in the instance's working directory. They get the
+same base environment as health scripts, the instance's configured environment
+(including `PORT` when assigned), and `OPM_APP_ID` and `OPM_APP_NAME` for the
+instance. OxidePM also sets the following variables.
+
+| Variable | Value |
+|----------|-------|
+| `OXIDEPM_RELOAD_APP` | Cluster name |
+| `OXIDEPM_RELOAD_INSTANCE` | Zero-based instance index |
+| `OXIDEPM_RELOAD_PORT` | Instance port, or an empty value when no port is assigned |
+| `OXIDEPM_RELOAD_PHASE` | `drain` or `ready` |
+
+Each command must be nonblank, at most 4096 bytes and free of NUL bytes.
+`drain_timeout_secs` defaults to 30. `ready_timeout_secs` defaults to 60 and
+applies separately to reaching `running` and to `ready_cmd`. Both accept
+1 to 600 seconds. Use `oxidepm show <app>` to see the stored settings and
+`--reveal` to see the command text. Scripts must finish their work before
+exiting. On exit or timeout, OxidePM sends SIGTERM to the script's process
+group, allows up to 500 ms for it to exit, and kills anything left in the group.
+
+If a drain command fails or times out, the old instance stays up and the roll
+stops. If a restart fails, the instance stops while waiting for readiness, or the
+readiness deadline expires, the error names that instance. A replacement that is
+still alive stays under its normal supervision. If a ready command fails or
+times out, OxidePM leaves the replacement running under normal supervision. Later instances are untouched by
+the roll on these errors. Any earlier replacements stay in place.
+
+A cluster with only one running instance returns a busy error before it runs
+any command or restarts an instance. If an instance crashes while waiting its
+turn, its normal restart policy can bring it back. The roll can continue if it
+recovers before its turn. If the instance is still in backoff at its turn,
+OxidePM names it in the error and leaves the automatic restart scheduled.
+If no other instance is running when OxidePM checks before
+a restart, the roll stops with an error that names the instance it was about
+to replace. A hold stops the roll before the next restart. Stop, delete and
+daemon shutdown cancel the roll and end the affected processes. A second
+reload or restart of the same cluster returns a busy error while the roll runs.
+
+For a single app, including an instance selected by its own name, or a cluster
+with no running instances, reload falls back to restart with a warning.
+
+> `Graceful reload is unavailable for '<app>' because <reason>. Restarting instead. Service may be interrupted.`
 
 ### Process states
 
-`status` shows one of: `waiting` (a start is accepted and waits for a hold, `depends_on` or `startup_delay_ms`), `building`, `starting` (spawned, health check not yet passed), `online` (`running`), `unhealthy` (alive, health check failing), `backoff` (crashed, an automatic restart is scheduled), `stopping`, `stopped` and `errored` (crash loop, launch failure or an exit that is not restarted). A stop acts on every state except `stopped` and `errored`: it also cancels a pending start, a build and a pending restart. `reload` is a restart; there is no zero-downtime reload. `start` of an app that is not at rest (anything but `stopped` and `errored`, `backoff` and `waiting` included) is refused with `E_APP_EXISTS` and changes nothing.
+`status` shows one of: `waiting` (a start is accepted and waits for a hold, `depends_on` or `startup_delay_ms`), `building`, `starting` (spawned, health check not yet passed), `online` (`running`), `unhealthy` (alive, health check failing), `backoff` (crashed, an automatic restart is scheduled), `stopping`, `stopped` and `errored` (crash loop, launch failure or an exit that is not restarted). A stop acts on every state except `stopped` and `errored`: it also cancels a pending start, a build and a pending restart. `start` of an app that is not at rest (anything but `stopped` and `errored`, `backoff` and `waiting` included) is refused with `E_APP_EXISTS` and changes nothing.
 
 Use [`oxidepm status --json`](docs/STATUS-JSON.md) for versioned process status, tree metrics and output age in one request. `--lanes` adds a lane object to each app.
 
@@ -653,7 +708,7 @@ oxidepm start ./app \
   --on-restart "./notify.sh restarted"
 ```
 
-The command line has the four hooks above; a config file also has `on_error`, which runs when the app ends `errored` or turns `unhealthy`. A hook runs as `sh -c` in its own process group and is killed with everything it started after 30 seconds. Its output is appended to `~/.oxidepm/logs/<name>-hooks.log`. It gets `PATH`, `HOME` and a few other basics from the daemon, the app's own `env`, and `OPM_APP_ID`, `OPM_APP_NAME`, `OPM_EVENT`, `OPM_PID`, `OPM_EXIT_CODE`, `OPM_REASON` and `OPM_RESTARTS` (where they apply); the daemon's other environment variables are not passed on, not even with `--env-inherit`. Script health checks run the same way, in the app's directory.
+The command line has the four hooks above. A config file also has `on_error`, which runs when the app ends `errored` or turns `unhealthy`. A hook runs as `sh -c` in its own process group with a 30-second timeout. Its output is appended to `~/.oxidepm/logs/<name>-hooks.log`. It gets `PATH`, `HOME` and a few other basics from the daemon, the app's own `env`, and `OPM_APP_ID`, `OPM_APP_NAME`, `OPM_EVENT`, `OPM_PID`, `OPM_EXIT_CODE`, `OPM_REASON` and `OPM_RESTARTS` (where they apply). The same restricted environment applies with `--env-inherit`. Script health checks use the same environment and run in the app's directory. On shell exit or timeout, OxidePM ends the script's process group, with up to 500 ms for graceful termination. Keep any work the script starts in the foreground and wait for it before exiting.
 
 </details>
 
@@ -1143,7 +1198,7 @@ and records the error in `daemon.log`. To start fresh and restore the apps in
 | Daemon supervision | ✅ | ✅ | Processes persist across terminal sessions |
 | Auto-restart on crash | ✅ | ✅ | Configurable restart policies |
 | Crash-loop protection | ✅ | ✅ | Exponential backoff on repeated crashes |
-| Graceful reload | ❌ | ✅ | `oxidepm reload` is a plain restart |
+| Rolling cluster reload | ✅ | ✅ | OxidePM replaces one instance at a time. Traffic switching uses an external router |
 | Clustering | ✅ | ✅ | Run multiple instances |
 | **Developer Experience** |
 | Watch mode | ✅ | ✅ | Opt in per app with the watch adapter |
