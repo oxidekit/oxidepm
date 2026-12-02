@@ -86,10 +86,13 @@ class Soak(unittest.TestCase):
             sys.executable, str(bench.HERE / "bench.py"), "--scenario", "soak",
             "--bin-dir", str(release), "--work", str(root), "--out", str(out),
             "--time-scale", "600", "--duration-seconds", "180", "--seed", "1",
+            # The daemon's own startup allocation follows real time. Sample it
+            # throughout, and check trends after two physical minutes of load.
+            "--trend-warmup-seconds", "72000",
         ], capture_output=True, text=True, timeout=360)
         self.assertEqual(result.returncode, 0, f"Evidence: {out}\n{result.stdout}{result.stderr}")
         trend = json.loads((out / "trend.json").read_text())
-        self.assertGreaterEqual(trend["samples"], 30)
+        self.assertGreaterEqual(trend["trend_samples"], 30)
         self.assertEqual(trend["alarms"], [])
         manifest = json.loads((out / "manifest.json").read_text())
         self.assertIsInstance(manifest["load_1m_start"], float)

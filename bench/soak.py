@@ -21,6 +21,7 @@ from trend import DAY, DEFAULT_LIMITS, HOUR, MINUTE, MIN_SAMPLES, Trend, theil_s
 
 SERIES_LIMIT = 50_000_000
 EVALUATE_EVERY = 15 * MINUTE
+WARMUP = 15 * MINUTE
 RESTART_SETTINGS = {"restart_delay": 500, "max_restart_delay": 500, "crash_window": 1}
 
 
@@ -293,7 +294,7 @@ def run_soak(args, run, rec, series, result):
     result["initial"] = verify_ready(run, replies, expected)
     ensure_ready(result["initial"])
 
-    trend = Trend(limits=args.limits)
+    trend = Trend(warmup=args.trend_warmup_seconds, limits=args.limits)
     scale = args.time_scale
     begin = time.monotonic()
     deadline = begin + args.duration_seconds
@@ -336,6 +337,7 @@ def run_soak(args, run, rec, series, result):
                     first = row if first is None else first
                     last = row
                     at = elapsed * scale
+                    result["trend_samples"] += int(at >= trend.warmup)
                     trend.add(at, {
                         "rss": row["rss_kb"], "fds": row["fds"], "threads": row["threads"],
                         "disk": row["disk_bytes"]["total"], "latency": row["status_s"],
@@ -531,6 +533,8 @@ def parse_args(argv, scenario):
         parser.add_argument("--time-scale", type=positive_count,
                             help="divide the workload and sampling periods by this factor (testing)")
         parser.add_argument("--publishable", action="store_true")
+        parser.add_argument("--trend-warmup-seconds", type=positive_number, default=WARMUP,
+                            help="warm-up excluded from trend analysis, before time scaling (default 900)")
         for name, default in DEFAULT_LIMITS.items():
             parser.add_argument("--trend-" + name.replace("_", "-"), type=positive_number,
                                 default=default, help=f"alarm threshold per 24 h (default {default:g})")
@@ -567,7 +571,7 @@ def main(argv=None, scenario="soak"):
                 ("bin_dir", "work", "out", "manager_cpus", "probe_cpus")}
     settings["fixture_restart_policy"] = RESTART_SETTINGS
     if scenario == "soak":
-        settings.update(trend_window_s=2 * HOUR, warmup_s=15 * MINUTE, trend_evaluate_every_s=EVALUATE_EVERY,
+        settings.update(trend_window_s=2 * HOUR, trend_evaluate_every_s=EVALUATE_EVERY,
                         trend_min_samples=MIN_SAMPLES, series_segment_bytes=SERIES_LIMIT)
     else:
         settings["daemon_recovery_apps"] = 10
@@ -588,7 +592,7 @@ def main(argv=None, scenario="soak"):
                 raise SystemExit(str(exc)) from exc
         write_json(out / "manifest.json", manifest)
         result = {"schema": bench.SCHEMA, "scenario": scenario, "duration_s": None,
-                  "alarms": [], "samples": 0, "missing_status_samples": 0}
+                  "alarms": [], "samples": 0, "trend_samples": 0, "missing_status_samples": 0}
         counts = (args.apps + 2,) if scenario == "soak" else (1, 10)
         runs = []
         for count in counts:
@@ -638,7 +642,7 @@ def main(argv=None, scenario="soak"):
                 "state_intact": all(r["state_intact"] for r in daemon_trials),
             }
         if scenario == "soak":
-            write_json(out / "trend.json", {k: result[k] for k in ("schema", "samples", "alarms")})
+            write_json(out / "trend.json", {k: result[k] for k in ("schema", "samples", "trend_samples", "alarms")})
         write_json(out / "summary.json", result)
         table = render_summary(result)
         (out / "summary.txt").write_text(table)
