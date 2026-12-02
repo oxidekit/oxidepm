@@ -52,6 +52,36 @@ The output directory holds:
 
 Failures and timeouts stay in the counts. The exit status is 1 if any trial other than a warm-up failed.
 
+## Soak and reliability
+
+The soak starts 10 steady fixtures by default, plus one fixture restarted every 60 seconds and one killed every 300 seconds. Each kill uses a pidfd after verifying the executable, fixture arguments and process start time. The killed fixture uses a fixed 500 ms restart delay and a one-second crash window so a compressed run can keep exercising recovery. The two workload operations run independently of sampling. When an operation is still in progress at its next scheduled time, that occurrence is skipped.
+
+```sh
+python3 bench/bench.py --scenario soak --bin-dir target/release \
+  --work /var/tmp/oxbench --out soak-results --publishable
+python3 bench/bench.py --scenario crash-recovery --bin-dir target/release \
+  --work /var/tmp/oxbench --out recovery-results
+```
+
+`python3 bench/soak.py` accepts the same arguments as the soak scenario. Use `--apps`, `--churn-seconds`, `--crash-seconds` and `--sample-seconds` to change the workload. The default run samples every 10 seconds for 24 hours. `--duration-seconds` sets the elapsed sampling time. For a three-minute harness check, use `--time-scale 600 --duration-seconds 180`. Time scaling divides the workload and sampling periods, the default run length and the time required to fill trend windows by the given factor. RPC and recovery latencies are measured in actual seconds, including the daemon's restart delay. The manifest records the one-minute host load at the start and end of both scenarios. `--publishable` requires at least 24 hours of sampling, one-minute load at most 4 at the start, and no other running `oxidepmd`. It cannot be combined with `--time-scale`.
+
+The soak writes these results alongside the manifest:
+
+- `series.jsonl` records daemon VmRSS, PSS, open file descriptors, threads, CPU percentage and each fixture's VmRSS. It includes free bytes on the work filesystem, the apparent size of the daemon home by component and the `status_snapshot` socket round trip. Missing measurements are recorded as null. The file rotates at 50 MB and keeps one previous segment in `series.1.jsonl`.
+- `trend.json` records alarms with the window, slope, 24-hour projected growth, threshold and p-value. `summary.txt` and `summary.json` give the duration, sample counts, memory and disk changes, latency in the first and last hours and workload recovery results. `trials.jsonl` includes individual restarts and crashes.
+
+The trend analysis excludes the first 15 minutes and fits a Theil–Sen slope over the trailing two hours every 15 minutes and at the end. It needs 30 observations. Latency uses p95 in consecutive two-minute buckets. An alarm requires positive projected growth above the threshold and a two-sided Mann–Kendall p-value below 0.01. Both halves of the window must also show a significant positive trend to reject one-time level changes. Disk accounting includes active and retained rotated logs together and reports the database, WAL and audit directory separately.
+
+| Alarm | Default projected growth over 24 hours | Threshold flags |
+| --- | --- | --- |
+| `trend.rss` | 10% or 8 MiB of daemon VmRSS | `--trend-rss-percent`, `--trend-rss-mib` |
+| `trend.fds` | 5 file descriptors | `--trend-fds` |
+| `trend.threads` | 2 threads | `--trend-threads` |
+| `trend.disk` | 50 MiB of daemon-home growth | `--trend-disk-mib` |
+| `trend.latency` | 25% increase in the p95 socket round trip | `--trend-latency-percent` |
+
+The crash-recovery scenario kills one registered app 200 times, then kills the daemon 20 times with a separate 10-app fleet. Each daemon restart uses the same home and measures the time from the kill to the last fresh fixture reply. The harness verifies that app IDs and names survive and counts duplicate and orphan fixture processes. It also checks the single-app daemon for extra descriptors and unreaped processes after repetition. The raw trials include individual recovery times, with percentiles available from 40 valid recoveries. The text summary includes the range for smaller runs. Use `--app-kills` and `--daemon-kills` for a shorter check.
+
 ## Limits
 
 The harness runs on the host it is given. A run supports claims about that host and configuration only, and a native aarch64 run needs its own results. Results from a shared or virtual machine are noisy; label them as such. Only OxidePM is driven today.
@@ -62,4 +92,4 @@ The harness runs on the host it is given. A run supports claims about that host 
 python3 -I -m unittest discover -s bench -p 'test_*.py'
 ```
 
-The tests use no network and no OxidePM binaries. They cover the statistics, the `/proc` parsing, the probe's handling of stale, foreign and malformed replies, the fixture, the aggregates and the argument checks.
+The tests use no network. They cover statistics, `/proc` parsing, probe replies, fixtures, aggregates, trend detection and argument checks. The real-daemon soak test runs for three minutes and skips if the release binaries are unavailable. It looks in `target/release` by default or takes their location from `BENCH_BIN_DIR`. Set `BENCH_TEST_DIR` to a short directory on disk for the private test homes.
