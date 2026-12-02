@@ -2,16 +2,20 @@
 
 mod common;
 
-use common::daemon::{DaemonProc, Signal};
+use common::daemon::{daemon_bin, DaemonProc, Signal};
 use common::Harness;
+use nix::errno::Errno;
+use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::{getsid, Pid};
 use oxidepm_core::{constants::EXIT_ALREADY_RUNNING, AppSpec, Runtime};
+use oxidepm_ipc::{IpcClient, Request, Response};
 use serde_json::{json, Value};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -234,4 +238,109 @@ fn daemon_refuses_to_replace_a_socket_with_a_live_listener() {
     listener.accept().expect("accept daemon probe");
     let _stream = UnixStream::connect(&socket).expect("connect to original listener");
     listener.accept().expect("accept fresh client");
+}
+
+fn live_daemons(home: &Path, binary: &Path) -> Vec<u32> {
+    let env_entry = [b"OXIDEPM_HOME=", home.as_os_str().as_encoded_bytes()].concat();
+    fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let proc = entry.path();
+            if fs::read_link(proc.join("exe")).ok()? != binary {
+                return None;
+            }
+            let env = fs::read(proc.join("environ")).ok()?;
+            (env.split(|&byte| byte == 0).any(|entry| entry == env_entry)
+                && Harness::pid_alive(pid))
+            .then_some(pid)
+        })
+        .collect()
+}
+
+struct AutostartCleanup<'a> {
+    home: &'a Path,
+    binary: &'a Path,
+}
+
+impl Drop for AutostartCleanup<'_> {
+    fn drop(&mut self) {
+        for pid in live_daemons(self.home, self.binary) {
+            let _ = nix::sys::signal::kill(Pid::from_raw(pid as i32), Signal::SIGKILL);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simultaneous_autostart_yields_one_daemon() {
+    const CLIENTS: usize = 8;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    DirBuilder::new().mode(0o700).create(&home).unwrap();
+    let socket = home.join("daemon.sock");
+    let daemon = daemon_bin().canonicalize().unwrap();
+    let _cleanup = AutostartCleanup {
+        home: &home,
+        binary: &daemon,
+    };
+    let barrier = Arc::new(tokio::sync::Barrier::new(CLIENTS));
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..CLIENTS {
+        let barrier = Arc::clone(&barrier);
+        let client = IpcClient::new(socket.clone()).with_daemon_bin(&daemon);
+        tasks.spawn(async move {
+            barrier.wait().await;
+            client.send_autostart(&Request::Ping).await
+        });
+    }
+    let mut replies = Vec::with_capacity(CLIENTS);
+    while let Some(result) = tasks.join_next().await {
+        replies.push(result.expect("autostart task"));
+    }
+    assert_eq!(replies.len(), CLIENTS);
+    assert!(
+        replies
+            .iter()
+            .all(|reply| matches!(reply, Ok(Response::Pong))),
+        "{replies:?}"
+    );
+
+    let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    let peer = stream.peer_cred().unwrap().pid().expect("peer pid") as u32;
+    drop(stream);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let daemons = live_daemons(&home, &daemon);
+        if daemons == [peer] {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "socket peer {peer}, live daemons {daemons:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+    let lock_path = home.join("oxidepmd.lock");
+    assert_eq!(
+        fs::read_to_string(&lock_path).unwrap().trim(),
+        peer.to_string()
+    );
+    let lock = fs::File::open(&lock_path).unwrap();
+    let lock_attempt = Flock::lock(lock, FlockArg::LockExclusiveNonblock);
+    assert!(
+        matches!(lock_attempt, Err((_, Errno::EWOULDBLOCK))),
+        "{lock_attempt:?}"
+    );
+
+    let client = IpcClient::new(socket);
+    assert!(matches!(
+        client.send(&Request::Kill).await.unwrap(),
+        Response::Ok { .. }
+    ));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Harness::pid_alive(peer) {
+        assert!(Instant::now() < deadline, "daemon {peer} did not exit");
+        tokio::time::sleep(POLL).await;
+    }
 }
