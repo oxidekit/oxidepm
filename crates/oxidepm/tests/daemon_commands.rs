@@ -82,6 +82,68 @@ fn kill_reports_daemon_answer() {
     assert_eq!(daemon.request_count(), 1);
 }
 
+#[test]
+fn the_cli_reload_sends_a_reload_request_and_prints_the_kind() {
+    const WARNING: &str = "Graceful reload is unavailable for 'web' because it is not a cluster. Restarting instead. Service may be interrupted.";
+    const ABORT: &str = "reload aborted for 'web': instance 0 did not become ready";
+    for kind in ["rolling", "restart", "aborted"] {
+        let home = TestHome::new();
+        let daemon = MockDaemon::start(&home, move |request| {
+            let Request::Reload { .. } = request else {
+                return Some(Response::Restarted {
+                    count: 1,
+                    items: vec![],
+                });
+            };
+            let result = match kind {
+                "restart" => oxidepm_ipc::ItemOutcome::Ok {
+                    changed: true,
+                    detail: Some(WARNING.into()),
+                },
+                "aborted" => oxidepm_ipc::ItemOutcome::Err {
+                    code: oxidepm_core::ErrorCode::Timeout,
+                    message: ABORT.into(),
+                },
+                _ => oxidepm_ipc::ItemOutcome::Ok {
+                    changed: true,
+                    detail: None,
+                },
+            };
+            Some(Response::Reloaded {
+                count: usize::from(kind != "aborted"),
+                items: vec![oxidepm_ipc::ItemResult {
+                    id: 1,
+                    name: "web".into(),
+                    result,
+                }],
+                kind: if kind == "aborted" { "restart" } else { kind }.into(),
+            })
+        });
+        let out = home.cmd().args(["reload", "web"]).output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(matches!(
+            daemon.requests.lock().unwrap().as_slice(),
+            [Request::Reload { selector: oxidepm_core::Selector::ByName(name) }] if name == "web"
+        ));
+        match kind {
+            "aborted" => {
+                assert_eq!(out.status.code(), Some(1));
+                assert!(stderr.contains(ABORT), "{stderr}");
+                assert!(stdout.is_empty(), "{stdout}");
+            }
+            _ => {
+                assert!(out.status.success(), "{stderr}");
+                let success = format!("Reloaded 1 process(es) ({kind})");
+                let position = stdout.find(&success).unwrap_or_else(|| panic!("{stdout}"));
+                if kind == "restart" {
+                    assert!(stdout[..position].contains(WARNING), "{stdout}");
+                }
+            }
+        }
+    }
+}
+
 // ---- tracing output goes to stderr ----
 
 #[test]

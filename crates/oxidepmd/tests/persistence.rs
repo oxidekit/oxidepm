@@ -119,8 +119,8 @@ async fn reload_settings_survive_save_and_resurrect() {
     }
 
     assert_eq!(h.reload("web").await.expect("reload cluster"), 1);
-    assert!(!h.file("drain-marker").exists());
-    assert!(!h.file("ready-marker").exists());
+    assert!(h.file("drain-marker").exists());
+    assert!(h.file("ready-marker").exists());
     h.stop("web").await.expect("stop cluster");
 }
 

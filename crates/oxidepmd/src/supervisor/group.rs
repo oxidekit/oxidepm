@@ -13,17 +13,19 @@
 
 use super::actor::{AbortOnDrop, ActorCtx};
 use super::handle::{
-    AppId, CmdCtx, Command, HandleKind, HandleParts, ProcessHandle, RestartCause, RestartKind,
-    RestartOutcome, Snapshot, StartOrigin, StartOutcome, StopOutcome,
+    AppId, CmdCtx, Command, HandleKind, HandleParts, ProcessHandle, Reply, RestartCause,
+    RestartKind, RestartOutcome, Snapshot, StartOrigin, StartOutcome, StopOutcome,
 };
 use super::holds::held_restart;
 use super::instance_count_message;
+use super::roll;
 use super::stats::{Counted, Kind};
 use chrono::Utc;
 use oxidepm_core::{AppSpec, AppStatus, Desired, Error, Result, RunState};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 /// What a group is made of.
@@ -94,10 +96,12 @@ pub struct GroupActor {
     children: Vec<AppId>,
     rx: mpsc::Receiver<Command>,
     snap_tx: watch::Sender<Arc<Snapshot>>,
-    kill: tokio_util::sync::CancellationToken,
+    kill: CancellationToken,
     closed: Arc<std::sync::atomic::AtomicBool>,
     ctx: Arc<ActorCtx>,
     changed: Arc<Notify>,
+    roll: Option<roll::Active>,
+    reload: Arc<roll::Control>,
     _watchers: Vec<AbortOnDrop>,
     _alive: Counted,
 }
@@ -118,6 +122,7 @@ pub fn spawn_group_actor(ctx: &Arc<ActorCtx>, init: GroupInit) -> ProcessHandle 
         Arc::new(super::log_subscriptions::matching(&spec, log_subscriptions));
     let log_subscriptions = Arc::clone(&initial.log_subscriptions);
     let (mut handle, parts) = ProcessHandle::channel(id, HandleKind::Group, initial);
+    let reload = Arc::clone(handle.reload.as_ref().expect("group reload control"));
     let HandleParts {
         rx,
         snap_tx,
@@ -175,6 +180,8 @@ pub fn spawn_group_actor(ctx: &Arc<ActorCtx>, init: GroupInit) -> ProcessHandle 
         closed,
         ctx: Arc::clone(ctx),
         changed,
+        roll: None,
+        reload,
         _watchers: watchers,
         _alive: Counted::new(&ctx.stats, Kind::Actor),
     };
@@ -202,6 +209,7 @@ impl GroupActor {
             }
         }
         self.rx.close();
+        self.cancel_roll().await;
         let shutting_down = self.closed.load(std::sync::atomic::Ordering::SeqCst);
         while let Ok(cmd) = self.rx.try_recv() {
             let err = || {
@@ -301,8 +309,7 @@ impl GroupActor {
                 false
             }
             Command::Restart { cause, ctx, reply } => {
-                let result = self.on_restart(cause, ctx).await;
-                let _ = reply.send(result);
+                self.on_restart(cause, ctx, reply).await;
                 false
             }
             Command::Delete {
@@ -325,6 +332,7 @@ impl GroupActor {
             Command::Shutdown { reply, .. } => {
                 // the children get their own Shutdown; the group just closes
                 self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.cancel_roll().await;
                 let _ = reply.send(Ok(false));
                 true
             }
@@ -550,6 +558,7 @@ impl GroupActor {
     }
 
     async fn on_stop(&mut self, ctx: CmdCtx) -> Result<StopOutcome> {
+        self.cancel_roll().await;
         let warning = match self.ctx.store.set_desired(self.id, Desired::Stopped).await {
             Ok(()) => None,
             Err(e) => Some(format!("could not save the desired state: {}", e)),
@@ -583,22 +592,76 @@ impl GroupActor {
         }
     }
 
-    async fn on_restart(&mut self, cause: RestartCause, ctx: CmdCtx) -> Result<RestartOutcome> {
+    async fn cancel_roll(&mut self) {
+        if let Some(active) = self.roll.take() {
+            active.cancel().await;
+        }
+    }
+
+    async fn on_restart(&mut self, cause: RestartCause, ctx: CmdCtx, reply: Reply<RestartOutcome>) {
+        let children = self.child_handles();
+        if let Err(error) = self.admit_restart(cause, &children).await {
+            let _ = reply.send(Err(error));
+            return;
+        }
+        let instance_ctx = ctx.for_instance();
+        let fallback = if cause == RestartCause::Reload {
+            match roll::eligible(HandleKind::Group, &children) {
+                Ok(()) => {
+                    self.roll = self.reload.spawn(
+                        Arc::clone(&self.ctx),
+                        Arc::clone(&self.spec),
+                        children,
+                        instance_ctx,
+                        reply,
+                    );
+                    return;
+                }
+                Err(reason) => Some(reason),
+            }
+        } else {
+            None
+        };
+        let result = self.restart_children(children, cause, instance_ctx).await;
+        let _ = reply.send(result.map(|mut outcome| {
+            outcome.fallback = fallback;
+            outcome
+        }));
+    }
+
+    async fn admit_restart(
+        &mut self,
+        cause: RestartCause,
+        children: &[ProcessHandle],
+    ) -> Result<()> {
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::ShuttingDown);
         }
-        let children = self.child_handles();
-        if self
+        if self.roll.as_ref().is_some_and(roll::Active::is_running) {
+            return Err(Error::Busy(format!(
+                "a reload of '{}' is already running",
+                self.spec.name
+            )));
+        }
+        self.roll = None;
+        if cause == RestartCause::Reload && self.reload.is_stopping() {
+            return Err(roll::stopping(&self.spec.name));
+        }
+        let held = self
             .ctx
             .store
             .holds
             .effective(self.id, cause.cause(), Utc::now())
-            .is_some()
+            .is_some();
+        if held
             && children
                 .iter()
                 .any(|child| child.snapshot().state.pid.is_some())
         {
             return Err(held_restart(&self.spec.name));
+        }
+        if !held {
+            self.ctx.runtimes.ready(&self.spec.mode)?;
         }
         if self.desired != Desired::Running {
             self.ctx
@@ -607,7 +670,15 @@ impl GroupActor {
                 .await?;
             self.desired = Desired::Running;
         }
-        let instance_ctx = ctx.for_instance();
+        Ok(())
+    }
+
+    async fn restart_children(
+        &mut self,
+        children: Vec<ProcessHandle>,
+        cause: RestartCause,
+        instance_ctx: CmdCtx,
+    ) -> Result<RestartOutcome> {
         let restarts = children.into_iter().map(|child| {
             let instance_ctx = instance_ctx.clone();
             async move {
@@ -633,6 +704,7 @@ impl GroupActor {
                 Ok(RestartOutcome {
                     kind: RestartKind::Restart,
                     status: self.derived().0.status,
+                    fallback: None,
                 })
             }
         }
@@ -646,6 +718,7 @@ impl GroupActor {
         ctx: CmdCtx,
         reply: oneshot::Sender<Result<StopOutcome>>,
     ) -> bool {
+        self.cancel_roll().await;
         if !row_removed {
             if let Err(e) = self.ctx.store.delete(self.id).await {
                 let _ = reply.send(Err(e));

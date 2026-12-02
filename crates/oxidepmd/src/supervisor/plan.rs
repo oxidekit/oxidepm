@@ -128,9 +128,8 @@ impl Supervisor {
         items
     }
 
-    /// `restart` and `reload` (a reload is a restart): an app that is up is restarted without
-    /// waiting for its dependencies (the gate is for a start), an app at rest is started and
-    /// does wait for them.
+    /// An app that is up is restarted without waiting for dependencies. An app at rest
+    /// is started and waits for them. A reload also shows whether its instances will roll.
     pub fn plan_restart(&self, ids: &[u32], reload: bool) -> Result<Vec<PlannedItem>> {
         self.refuse_if_closed()?;
         let cause = if reload {
@@ -182,7 +181,17 @@ impl Supervisor {
                 detail.push_str(&format!("; cluster of {} instance(s)", snap.children.len()));
             }
             if reload {
-                detail.push_str("; a reload is a restart");
+                let children = self.instances_of(&handle);
+                match super::roll::eligible(handle.kind, &children) {
+                    Ok(()) => detail.push_str(&format!(
+                        "; rolling reload, instance order 0..{}",
+                        children.len() - 1
+                    )),
+                    Err(reason) => {
+                        detail.push_str("; a reload is a restart. ");
+                        detail.push_str(&reason.message(&snap.spec.name));
+                    }
+                }
             }
             items.push(
                 PlannedItem::new(Some(handle.id), snap.spec.name.clone(), action).detail(detail),

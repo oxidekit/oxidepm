@@ -679,11 +679,13 @@ pub enum Response {
         failed: Vec<ItemResult>,
     },
 
-    /// Reload response. `kind` says what a reload did: today always "restart".
+    /// Reload response. A restarted app's `detail` can explain the fallback.
     Reloaded {
         count: usize,
         #[serde(default)]
         items: Vec<ItemResult>,
+        /// How the successful apps were reloaded: "rolling", "restart", or "mixed".
+        /// Empty results or results with only failures use "restart".
         kind: String,
     },
 

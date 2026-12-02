@@ -134,7 +134,7 @@ async fn main() -> Result<()> {
         Commands::Resurrect => resurrect::execute().await,
         Commands::Kill => kill::execute().await,
         Commands::Startup { target } => startup::execute(target, dry_run),
-        Commands::Reload { selector } => restart::execute(&selector).await, // reload is a plain restart
+        Commands::Reload { selector } => reload::execute(&selector).await,
         Commands::Flush { selector } => flush::execute(&selector).await,
         Commands::Describe { target } => describe::execute(&target).await,
         Commands::Update { version, force } => update::execute(version, force, dry_run).await,

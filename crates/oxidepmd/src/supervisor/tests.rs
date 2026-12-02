@@ -703,7 +703,7 @@ async fn start_after_shutdown_seen_is_rejected_and_queue_is_drained() {
     );
 }
 
-/// `reload` is a restart: same name, id and row, and the outcome says so.
+/// A single app follows the restart path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reload_single_reports_restart_not_zero_downtime() {
     let fx = fixture().await;
@@ -722,7 +722,7 @@ async fn reload_single_reports_restart_not_zero_downtime() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reload_cluster_restarts_every_child_and_reports_restart() {
+async fn reload_cluster_restarts_every_child_and_reports_rolling() {
     let fx = fixture().await;
     let m = fx.marker();
     let mut spec = fx.cmd("ut-reload-cl", &format!("exec sleep {m}"));
@@ -752,7 +752,7 @@ async fn reload_cluster_restarts_every_child_and_reports_restart() {
         .expect("reload")
         .expect("registered");
 
-    assert_eq!(outcome.kind, super::handle::RestartKind::Restart);
+    assert_eq!(outcome.kind, super::handle::RestartKind::Rolling);
     for (child, old) in children.iter().zip(before) {
         let state = fx
             .sup

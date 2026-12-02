@@ -1,10 +1,12 @@
-//! Characterisation of cluster start.
+//! Cluster start and rolling reload.
 
 mod common;
 
+use common::daemon::DaemonProc;
 use common::*;
-use oxidepm_core::AppStatus;
+use oxidepm_core::{AppStatus, Error};
 use serde_json::json;
+use std::fs;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cluster_start_creates_parent_and_children_with_unique_names() {
@@ -44,5 +46,292 @@ async fn cluster_children_get_sequential_ports() {
     for (i, port) in [4100, 4101, 4102].into_iter().enumerate() {
         let child = format!("clu-port-{i}");
         h.wait_log(&child, "out", &format!("PORT={port}")).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cluster_reload_restarts_one_instance_at_a_time() {
+    let h = Harness::new().await;
+    let command = format!(
+        r#"
+        i=$OPM_INSTANCE_ID
+        if [ ! -f "started-$i" ]; then
+            trap 'while [ ! -f "stop-$i" ]; do sleep 0.01; done
+                  rm -f "running-$i"
+                  printf "%s stop %s\n" "$(date +%s%N)" "$i" >> events
+                  exit 0' TERM
+            touch "started-$i"
+            printf "%s start %s\n" "$(date +%s%N)" "$i" >> events
+            touch "running-$i"
+            while :; do sleep 1 & wait $!; done
+        fi
+        printf "%s start %s\n" "$(date +%s%N)" "$i" >> events
+        touch "running-$i"
+        exec sleep {}
+        "#,
+        h.marker()
+    );
+    let id = h
+        .start(h.cmd_with(
+            "web",
+            &command,
+            json!({
+                "instances": 3, "kill_timeout_ms": 10000,
+                "health_check": {
+                    "script": "test -f \"running-${OPM_APP_NAME##*-}\"",
+                    "interval_secs": 1, "timeout_secs": 1, "start_period_secs": 0,
+                    "expected_status": [200], "retries": 1
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    for i in 0..3 {
+        h.wait_status(&format!("web-{i}"), AppStatus::Running).await;
+    }
+    let events = h.file("events");
+    h.eventually("all initial starts", WAIT_CAP, || {
+        Harness::line_count(&events) == 3
+    })
+    .await;
+    let reload = h.sup.reload_outcome(id);
+    let check = async {
+        for i in 0..3 {
+            h.wait_status(&format!("web-{i}"), AppStatus::Stopping)
+                .await;
+            let states = h.status().await;
+            let offline: Vec<_> = states
+                .iter()
+                .filter(|app| {
+                    app.spec.instance_id.is_some() && app.state.status != AppStatus::Running
+                })
+                .map(|app| app.spec.instance_id.unwrap())
+                .collect();
+            assert_eq!(offline, [i]);
+            fs::write(h.file(&format!("stop-{i}")), "").unwrap();
+        }
+    };
+    let (outcome, ()) = tokio::time::timeout(WAIT_CAP, async { tokio::join!(reload, check) })
+        .await
+        .expect("reload finished");
+    assert_eq!(outcome.unwrap().unwrap().status, AppStatus::Running);
+    h.eventually("all replacements", WAIT_CAP, || {
+        Harness::line_count(&events) == 9
+    })
+    .await;
+    let events = fs::read_to_string(events).unwrap();
+    let events: Vec<_> = events
+        .lines()
+        .skip(3)
+        .map(|line| line.split_once(' ').unwrap())
+        .collect();
+    assert_eq!(
+        events.iter().map(|(_, event)| *event).collect::<Vec<_>>(),
+        ["stop 0", "start 0", "stop 1", "start 1", "stop 2", "start 2"]
+    );
+    h.stop("web").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cluster_reload_waits_for_each_instance_to_be_healthy_before_the_next() {
+    let h = Harness::new().await;
+    let id = h
+        .start(h.cmd_with(
+            "web",
+            &format!("exec sleep {}", h.marker()),
+            json!({
+                "instances": 2,
+                "health_check": {
+                    "script": "[ \"$OPM_APP_NAME\" != web-0 ] || [ ! -e block ] || [ -e allow ]",
+                    "interval_secs": 1,
+                    "timeout_secs": 1,
+                    "start_period_secs": 0,
+                    "retries": 1,
+                    "expected_status": [200]
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    let first = h.wait_status("web-0", AppStatus::Running).await.pid;
+    let second = h.wait_status("web-1", AppStatus::Running).await.pid;
+    fs::write(h.file("block"), "").unwrap();
+    let check = async {
+        h.wait_until("web-0", "unhealthy replacement", |state| {
+            state.pid.is_some() && state.pid != first && state.status == AppStatus::Unhealthy
+        })
+        .await;
+        assert_eq!(h.state("web-1").await.pid, second);
+        assert_eq!(h.state("web-1").await.restarts, 0);
+        fs::write(h.file("allow"), "").unwrap();
+    };
+    let (outcome, ()) = tokio::time::timeout(WAIT_CAP, async {
+        tokio::join!(h.sup.reload_outcome(id), check)
+    })
+    .await
+    .expect("reload finished");
+    assert!(outcome.unwrap().is_some());
+    assert_ne!(h.state("web-1").await.pid, second);
+    assert_eq!(h.state("web-0").await.status, AppStatus::Running);
+    assert_eq!(h.state("web-1").await.status, AppStatus::Running);
+    h.stop("web").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drain_and_ready_commands_run_around_each_restart_with_their_environment() {
+    let h = Harness::new().await;
+    let script = r#"printf '%s %s %s %s %s %s\n' "$OXIDEPM_RELOAD_PHASE" "$OXIDEPM_RELOAD_APP" "$OXIDEPM_RELOAD_INSTANCE" "${OXIDEPM_RELOAD_PORT:-empty}" "$PORT" "$FROM_APP" >> stages"#;
+    let command = format!(
+        r#"printf 'launch %s\n' "$OPM_INSTANCE_ID" >> stages; exec sleep {}"#,
+        h.marker()
+    );
+    let id = h
+        .start(h.cmd_with(
+            "web",
+            &command,
+            json!({
+                "instances": 2,
+                "port_range": [7300, 7301],
+                "env": {"FROM_APP": "value", "OXIDEPM_RELOAD_PHASE": "overridden"},
+                "reload": {
+                    "drain_cmd": script, "ready_cmd": script,
+                    "drain_timeout_secs": 5, "ready_timeout_secs": 5
+                },
+                "health_check": {
+                    "script": "i=${OPM_APP_NAME##*-}; [ \"$(grep -c \"^launch $i$\" stages)\" -gt \"$(grep -c \"^drain web $i \" stages)\" ]",
+                    "interval_secs": 1, "timeout_secs": 1, "start_period_secs": 0,
+                    "expected_status": [200], "retries": 1
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    for name in ["web-0", "web-1"] {
+        h.wait_status(name, AppStatus::Running).await;
+    }
+    h.sup.reload_outcome(id).await.unwrap().unwrap();
+    let stages = fs::read_to_string(h.file("stages")).unwrap();
+    assert_eq!(
+        stages.lines().skip(2).collect::<Vec<_>>().join("\n") + "\n",
+        "drain web 0 7300 7300 value\nlaunch 0\nready web 0 7300 7300 value\n\
+         drain web 1 7301 7301 value\nlaunch 1\nready web 1 7301 7301 value\n"
+    );
+    h.stop("web").await.unwrap();
+}
+
+fn reload_rpc(daemon: &DaemonProc, selector: serde_json::Value) -> serde_json::Value {
+    daemon.rpc(json!({"type": "reload", "selector": selector}))
+}
+
+#[test]
+fn a_single_app_reload_falls_back_to_restart_with_the_documented_message() {
+    let tmp = tempfile::tempdir().unwrap();
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    let spec = oxidepm_core::AppSpec::new(
+        "web".into(),
+        oxidepm_core::Runtime::CMD,
+        "sleep".into(),
+        tmp.path().to_path_buf(),
+    )
+    .with_args(vec!["335".into()]);
+    assert_eq!(
+        daemon.rpc(json!({"type": "start", "spec": spec}))["type"],
+        "started"
+    );
+    let selector = json!({"by": "name", "value": "web"});
+    let show = || daemon.rpc(json!({"type": "show", "selector": selector}));
+    let original = show()["app"]["state"]["pid"].clone();
+    let result = reload_rpc(&daemon, selector.clone());
+    assert_eq!(result["kind"], "restart", "{result}");
+    assert_eq!(result["count"], 1);
+    assert_eq!(
+        result["items"][0]["result"]["detail"],
+        "Graceful reload is unavailable for 'web' because it is not a cluster. Restarting instead. Service may be interrupted."
+    );
+    assert!(original.is_number());
+    let current = show()["app"]["state"]["pid"].clone();
+    assert!(current.is_number());
+    assert_ne!(current, original);
+}
+
+#[test]
+fn reload_response_kind_is_rolling_restart_or_mixed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    for (name, instances) in [("web", 2), ("worker", 1)] {
+        let mut spec = oxidepm_core::AppSpec::new(
+            name.into(),
+            oxidepm_core::Runtime::CMD,
+            "sleep".into(),
+            tmp.path().to_path_buf(),
+        )
+        .with_args(vec!["335".into()]);
+        spec.instances = instances;
+        let start = daemon.rpc(json!({"type": "start", "spec": spec}));
+        assert_eq!(start["type"], "started", "{start}");
+    }
+    for (selector, kind, count) in [
+        (json!({"by": "name", "value": "web"}), "rolling", 1),
+        (json!({"by": "name", "value": "worker"}), "restart", 1),
+        (json!({"by": "all"}), "mixed", 2),
+    ] {
+        let response = reload_rpc(&daemon, selector);
+        assert_eq!(response["type"], "reloaded", "{response}");
+        assert_eq!(response["count"], count, "{response}");
+        assert_eq!(response["kind"], kind, "{response}");
+    }
+
+    let selector = json!({"by": "name", "value": "web"});
+    let stop = daemon.rpc(json!({"type": "stop", "selector": selector}));
+    assert_eq!(stop["count"], 1, "{stop}");
+    let response = reload_rpc(&daemon, selector);
+    assert_eq!(response["kind"], "restart", "{response}");
+    assert_eq!(
+        response["items"][0]["result"]["detail"],
+        "Graceful reload is unavailable for 'web' because no instance is running. Restarting instead. Service may be interrupted."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_a_cluster_cancels_its_reload_before_stopping_children() {
+    let h = Harness::new().await;
+    let id = h
+        .start(h.cmd_with(
+            "web",
+            &format!("exec sleep {}", h.marker()),
+            json!({
+                "instances": 2,
+                "reload": {
+                    "drain_cmd": format!("touch draining; exec sleep {}", h.marker()),
+                    "drain_timeout_secs": 30, "ready_timeout_secs": 5
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    let check = async {
+        h.eventually("the drain to start", WAIT_CAP, || {
+            h.file("draining").is_file()
+        })
+        .await;
+        let busy = h.sup.restart(id).await.expect_err("restart during reload");
+        assert!(
+            matches!(&busy, Error::Busy(message) if message == "a reload of 'web' is already running")
+        );
+        assert_eq!(h.stop("web").await.unwrap(), 1);
+    };
+    let (outcome, ()) = tokio::time::timeout(WAIT_CAP, async {
+        tokio::join!(h.sup.reload_outcome(id), check)
+    })
+    .await
+    .expect("stop interrupted the drain");
+    assert!(outcome
+        .unwrap_err()
+        .to_string()
+        .contains("reload aborted for 'web'"));
+    for name in ["web-0", "web-1"] {
+        let state = h.state(name).await;
+        assert_eq!(state.status, AppStatus::Stopped);
+        assert_eq!(state.restarts, 0);
     }
 }

@@ -24,6 +24,7 @@ mod plan;
 mod reaper;
 pub(crate) use reaper::{reap_method, ReapCaller};
 mod registry;
+mod roll;
 mod sampler;
 pub use self::sampler::{group_usage, GroupUsage};
 mod stats;
@@ -1148,6 +1149,9 @@ impl Supervisor {
             .filter_map(|id| self.registry.get(*id))
             .collect();
 
+        // Keep reloads out until all the stop layers and their groups have been handled.
+        let _reload_stops = Self::cancel_group_reloads(&found).await;
+
         // the instances of a requested cluster take part in the layering
         let mut all: Vec<ProcessHandle> = found.clone();
         for group in found.iter().filter(|h| h.kind == HandleKind::Group) {
@@ -1192,13 +1196,12 @@ impl Supervisor {
             .is_some())
     }
 
-    /// Reload an application. A reload is a restart: there is no zero-downtime path.
+    /// Reload an application, falling back to restart when it cannot be rolled.
     pub async fn reload(&self, id: u32) -> Result<bool> {
         Ok(self.reload_outcome(id).await?.is_some())
     }
 
-    /// `reload`, with the outcome (its kind is always `Restart`). `None` if the app is not
-    /// registered.
+    /// Reload with the actual outcome. Returns `None` if the app is no longer registered.
     pub async fn reload_outcome(&self, id: u32) -> Result<Option<RestartOutcome>> {
         self.restart_outcome(id, RestartCause::Reload).await
     }
@@ -1212,23 +1215,28 @@ impl Supervisor {
         let Some(handle) = self.registry.get(id) else {
             return Ok(None);
         };
-        let held = self.effective_hold(&handle, cause.cause()).is_some();
-        if held && holds::has_live_child(&handle, self) {
-            return Err(holds::held_restart(&handle.snapshot().spec.name));
+        // Groups check admission in the actor, after they check for a roll in progress.
+        if handle.kind == HandleKind::Process {
+            let held = self.effective_hold(&handle, cause.cause()).is_some();
+            let snap = handle.snapshot();
+            if held && snap.state.pid.is_some() {
+                return Err(holds::held_restart(&snap.spec.name));
+            }
+            // Leave the current child running if the adapter cannot launch its replacement.
+            if !held {
+                self.ctx.runtimes.ready(&snap.spec.mode)?;
+            }
         }
-        // A restart ends the running child before it asks the runtime adapter for the new
-        // launch. With the adapter down that would kill a healthy app and leave it errored, so
-        // the look is taken first and the app keeps running.
-        if !held {
-            self.ctx.runtimes.ready(&handle.snapshot().spec.mode)?;
-        }
-        let outcome = handle
+        let mut outcome = handle
             .request(|reply| Command::Restart {
                 cause,
                 ctx: CmdCtx::with_cause(cause.cause()),
                 reply,
             })
             .await?;
+        if cause == RestartCause::Reload && handle.kind == HandleKind::Process {
+            outcome.fallback = Some(roll::Fallback::NotCluster);
+        }
         Ok(Some(outcome))
     }
 
@@ -1890,8 +1898,9 @@ impl Supervisor {
     /// Apps keep their registry entry and their desired state: they come back on resurrect.
     pub async fn shutdown(&self, budget: Duration) -> ShutdownReport {
         let (running, handles) = self.close();
-        let layers = Self::stop_layers(&handles);
         let started = Instant::now();
+        let _reload_stops = Self::cancel_group_reloads(&handles).await;
+        let layers = Self::stop_layers(&handles);
         let total = layers.len();
 
         let mut stopped = 0;
@@ -1926,6 +1935,9 @@ impl Supervisor {
     /// Each actor kills its own group, so a pid is never signalled from here.
     pub fn kill_all_now(&self) {
         for handle in self.registry.list() {
+            if let Some(reload) = &handle.reload {
+                reload.cancel_now();
+            }
             handle.kill_now();
         }
         for group in self.hooks.live_groups() {
@@ -1950,6 +1962,16 @@ impl Supervisor {
             .collect();
         running.sort_by_key(|(id, _)| *id);
         (running.into_iter().map(|(_, spec)| spec).collect(), handles)
+    }
+
+    async fn cancel_group_reloads(handles: &[ProcessHandle]) -> Vec<roll::StopGuard<'_>> {
+        let stops: Vec<_> = handles
+            .iter()
+            .filter_map(|handle| handle.reload.as_deref())
+            .map(roll::Control::prepare_stop)
+            .collect();
+        futures::future::join_all(stops.iter().map(roll::StopGuard::cancel_roll)).await;
+        stops
     }
 
     /// One app's shutdown, with the reply-timeout fallback. True if it stopped something.

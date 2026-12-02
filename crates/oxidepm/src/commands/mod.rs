@@ -16,6 +16,7 @@ pub mod logs;
 pub mod ping;
 pub mod policy;
 pub mod reap;
+pub mod reload;
 pub mod restart;
 pub mod resurrect;
 pub mod save;

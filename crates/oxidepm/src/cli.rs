@@ -560,7 +560,7 @@ pub enum Commands {
         target: Option<StartupTarget>,
     },
 
-    /// Restart process(es), same as restart (there is no zero-downtime reload)
+    /// Reload eligible clusters one instance at a time and restart other apps
     Reload {
         /// Process name, id, or "all"
         selector: String,

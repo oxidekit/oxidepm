@@ -543,6 +543,51 @@ fn dry_run_restart_notes_that_the_gate_is_skipped() {
 }
 
 #[test]
+fn dry_run_reload_shows_the_planned_path_and_runs_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = DaemonProc::spawn(&tmp.path().join("home"));
+    let dir = workdir(&tmp);
+    start(&daemon, app(&dir, "worker", json!({})));
+    start(
+        &daemon,
+        app(
+            &dir,
+            "web",
+            json!({
+                "instances": 2,
+                "reload": {
+                    "drain_cmd": "touch drain",
+                    "ready_cmd": "touch ready",
+                    "drain_timeout_secs": 5,
+                    "ready_timeout_secs": 5
+                }
+            }),
+        ),
+    );
+    let states =
+        || ["worker", "web-0", "web-1"].map(|name| status_of(&daemon, name)["state"].clone());
+    let before = states();
+    let reply = dry(&daemon, None, json!({"type": "reload", "selector": all()}));
+    let plan = plan_of(&reply);
+    assert!(
+        detail(item(plan, "web")).contains("rolling reload, instance order 0..1"),
+        "{plan}"
+    );
+    assert!(
+        detail(item(plan, "worker")).contains(
+            "Graceful reload is unavailable for 'worker' because it is not a cluster. Restarting instead. Service may be interrupted."
+        ),
+        "{plan}"
+    );
+    for (old, current) in before.into_iter().zip(states()) {
+        assert_eq!(old["pid"], current["pid"]);
+        assert_eq!(old["restarts"], current["restarts"]);
+    }
+    assert!(!dir.join("drain").exists());
+    assert!(!dir.join("ready").exists());
+}
+
+#[test]
 fn dry_run_flush_lists_files_and_leaves_them() {
     let tmp = TempDir::new().unwrap();
     let daemon = busy_daemon(&tmp);

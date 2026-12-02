@@ -123,7 +123,7 @@ pub enum LimitKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestartCause {
     User,
-    /// `reload` is a restart; there is no zero-downtime path.
+    /// A reload rolls a cluster when possible and otherwise uses a restart.
     Reload,
 }
 
@@ -154,16 +154,24 @@ pub struct StopOutcome {
     pub warning: Option<String>,
 }
 
-/// `reload` and `restart` both end in a restart; the field exists so the wire says so.
+/// How the apps were restarted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestartKind {
     Restart,
+    Rolling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RestartOutcome {
     pub kind: RestartKind,
     pub status: AppStatus,
+    pub(super) fallback: Option<super::roll::Fallback>,
+}
+
+impl RestartOutcome {
+    pub(crate) fn fallback_message(&self, name: &str) -> Option<String> {
+        self.fallback.map(|reason| reason.message(name))
+    }
 }
 
 /// What an actor takes from its mailbox.
@@ -393,6 +401,7 @@ impl Markers {
 pub struct ProcessHandle {
     pub id: AppId,
     pub kind: HandleKind,
+    pub(super) reload: Option<Arc<super::roll::Control>>,
     tx: mpsc::Sender<Command>,
     snap: watch::Receiver<Arc<Snapshot>>,
     live: Arc<Live>,
@@ -429,6 +438,7 @@ impl ProcessHandle {
         let handle = Self {
             id,
             kind,
+            reload: (kind == HandleKind::Group).then(|| Arc::new(super::roll::Control::default())),
             tx,
             snap: snap_rx,
             live: Arc::clone(&live),

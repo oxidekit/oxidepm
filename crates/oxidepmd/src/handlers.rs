@@ -31,7 +31,7 @@ use crate::adapters::invoke::{InvokeRun, ResolvedVerb};
 use crate::adapters::session::SessionRun;
 use crate::audit::{self, ActorView, Audit, Lanes, Phase, Record, Target};
 use crate::policy::{self, log_field, Authorized, ReqCtx, RestartLimiter};
-use crate::supervisor::{reap_method, ReapCaller, Supervisor};
+use crate::supervisor::{reap_method, ReapCaller, RestartKind, Supervisor};
 
 /// Test hook: holds the next request between its authorization and its execution.
 #[cfg(feature = "test-hooks")]
@@ -1505,19 +1505,52 @@ impl RequestHandler {
         })
     }
 
-    /// Handle reload request. A reload is a restart (there is no rolling reload), and the
-    /// response says so.
+    /// Report the reload or restart that each app completed.
     async fn reload(&self, selector: &Selector, ids: &[u32]) -> Result<Response> {
         info!("Handling reload request for: {}", log_field(selector));
 
-        let supervisor = &self.supervisor;
-        let items = self
-            .for_each(ids, "reloading", |id| supervisor.reload(id))
-            .await?;
+        let mut items = Vec::with_capacity(ids.len());
+        let mut rolling = false;
+        let mut restarted = false;
+        for &id in ids {
+            let name = self.name_of(id).await;
+            let item = match self.supervisor.reload_outcome(id).await {
+                Ok(Some(outcome)) => {
+                    match outcome.kind {
+                        RestartKind::Rolling => rolling = true,
+                        RestartKind::Restart => restarted = true,
+                    }
+                    let detail = outcome.fallback_message(&name);
+                    ItemResult {
+                        id,
+                        name,
+                        result: ItemOutcome::Ok {
+                            changed: true,
+                            detail,
+                        },
+                    }
+                }
+                Ok(None) => ItemResult::unchanged(id, name),
+                Err(error) => {
+                    error!(
+                        "Error reloading {}: {}",
+                        log_field(&name),
+                        log_field(&error)
+                    );
+                    ItemResult::failed(id, name, &error)
+                }
+            };
+            items.push(item);
+        }
+        let kind = match (rolling, restarted) {
+            (true, true) => "mixed",
+            (true, false) => "rolling",
+            (false, _) => "restart",
+        };
         Ok(Response::Reloaded {
             count: changed_count(&items),
             items,
-            kind: "restart".to_string(),
+            kind: kind.into(),
         })
     }
 

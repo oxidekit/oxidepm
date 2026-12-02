@@ -1513,6 +1513,7 @@ impl ProcessActor {
                     let _ = reply.send(Ok(RestartOutcome {
                         kind: RestartKind::Restart,
                         status,
+                        fallback: None,
                     }));
                 }
             }
