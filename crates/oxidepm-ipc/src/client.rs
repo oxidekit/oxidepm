@@ -317,11 +317,10 @@ impl IpcClient {
         let daemon_exe = self.daemon_executable()?;
         info!("Starting daemon: {}", daemon_exe.display());
 
-        let home = self
-            .socket_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(PathBuf::from);
+        let home = match self.socket_path.parent() {
+            Some(home) if home.is_relative() => Some(std::env::current_dir()?.join(home)),
+            home => home.map(Path::to_path_buf),
+        };
         let log = home.as_deref().map(open_daemon_log).transpose()?.flatten();
         let (log_path, log_offset, stdout, stderr) = match log {
             Some((path, offset, out, err)) => {
@@ -331,7 +330,11 @@ impl IpcClient {
         };
 
         let mut command = Command::new(&daemon_exe);
-        command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+        command
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr);
         if let Some(home) = &home {
             // The daemon must serve the socket this client connects to.
             command.env("OXIDEPM_HOME", home);
@@ -366,6 +369,10 @@ impl IpcClient {
     /// `PATH` is never searched.
     fn daemon_executable(&self) -> Result<PathBuf> {
         if let Some(path) = &self.daemon_bin {
+            // Resolve a relative executable path before the child changes directory.
+            if path.is_relative() && path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+                return Ok(std::path::absolute(path)?);
+            }
             return Ok(path.clone());
         }
 

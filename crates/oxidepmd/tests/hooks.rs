@@ -148,8 +148,7 @@ fn wait_for(what: &str, cap: Duration, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// The hook runs in the daemon's directory, so the scripts below `cd` into the test's own
-/// directory first: the leak guard then finds a hook that a failing test leaves behind.
+/// The shell and its child run in the test's directory so the leak guard can find them.
 #[test]
 fn hung_hook_is_killed_with_its_children_on_timeout() {
     let tmp = TempDir::new().expect("temp dir");
@@ -218,6 +217,29 @@ fn drain_kills_running_hook_groups_on_expiry() {
         Duration::from_secs(3),
         || Harness::procs_with_cmdline(&needle).is_empty(),
     );
+}
+
+#[test]
+fn stop_hook_fails_if_the_app_directory_is_gone() {
+    let tmp = TempDir::new().unwrap();
+    let workdir = tmp.path().join("work");
+    std::fs::create_dir(&workdir).unwrap();
+    let home = tmp.path().join("home");
+    let mut daemon = DaemonProc::spawn(&home);
+    let name = "missing-hook-dir";
+    start_app(
+        &daemon,
+        &workdir,
+        name,
+        json!({ "on_stop": "echo hook-ran" }),
+    );
+    std::fs::remove_dir(&workdir).unwrap();
+    daemon.signal(Signal::SIGTERM);
+    assert!(daemon.wait_exit().success());
+
+    let log = std::fs::read_to_string(oxidepm_core::Paths::new(home).hooks_log(name)).unwrap();
+    assert!(log.contains("cannot run sh"), "{log:?}");
+    assert!(!log.contains("hook-ran"), "{log:?}");
 }
 
 /// The daemon carries a variable of its own (as a secret in its environment would): a hook gets

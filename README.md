@@ -757,6 +757,8 @@ An app with a check is `starting` until its first probe has passed; the first pr
 
 ### Event Hooks
 
+Keep `notify.sh` in the app's working directory for this example.
+
 ```bash
 oxidepm start ./app \
   --on-start "./notify.sh started" \
@@ -765,7 +767,7 @@ oxidepm start ./app \
   --on-restart "./notify.sh restarted"
 ```
 
-The command line has the four hooks above. A config file also has `on_error`, which runs when the app ends `errored` or turns `unhealthy`. A hook runs as `sh -c` in its own process group with a 30-second timeout. Its output is appended to `~/.oxidepm/logs/<name>-hooks.log`. It gets `PATH`, `HOME` and a few other basics from the daemon, the app's own `env`, and `OPM_APP_ID`, `OPM_APP_NAME`, `OPM_EVENT`, `OPM_PID`, `OPM_EXIT_CODE`, `OPM_REASON` and `OPM_RESTARTS` (where they apply). The same restricted environment applies with `--env-inherit`.
+The command line has the four hooks above. A config file also has `on_error`, which runs when the app ends `errored` or turns `unhealthy`. A hook runs as `sh -c` in the app's working directory, in its own process group, with a 30-second timeout. Its output is appended to `~/.oxidepm/logs/<name>-hooks.log`. It gets `PATH`, `HOME` and a few other basics from the daemon, the app's own `env`, and `OPM_APP_ID`, `OPM_APP_NAME`, `OPM_EVENT`, `OPM_PID`, `OPM_EXIT_CODE`, `OPM_REASON` and `OPM_RESTARTS` (where they apply). The same restricted environment applies with `--env-inherit`.
 
 If the hook shell exits on its own, any background work it started can
 continue. If the hook times out, OxidePM kills its process group. On daemon

@@ -1,7 +1,7 @@
 //! Lifecycle hooks: the one place that runs an `on_start`, `on_stop`, `on_restart`, `on_crash`
 //! or `on_error` script.
 //!
-//! A hook is `sh -c <script>` in its own process group (through `oxidepm_runtime::run_script`),
+//! A hook is `sh -c <script>` in the app's directory and in its own process group,
 //! with stdout and stderr appended to `{logs}/{name}-hooks.log`. When it runs longer than the
 //! timeout the whole group is killed. Background work may continue after the hook shell exits.
 //! A hook's result goes to the log and leaves the app's state alone.
@@ -13,8 +13,10 @@ use oxidepm_runtime::{
 };
 use parking_lot::Mutex;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
@@ -115,6 +117,7 @@ impl HookRunner {
         let script = script.to_string();
         let name = spec.name.clone();
         let event_name = event.to_string();
+        let cwd = spec.cwd.clone();
         let log_limit = spec
             .log_max_size
             .unwrap_or(oxidepm_core::constants::DEFAULT_LOG_MAX_SIZE);
@@ -130,7 +133,7 @@ impl HookRunner {
         tokio::spawn(async move {
             let _ = running
                 .0
-                .run(script, name, event_name, env, log_limit)
+                .run(script, name, event_name, cwd, env, log_limit)
                 .await;
         });
     }
@@ -141,6 +144,7 @@ impl HookRunner {
         script: String,
         name: String,
         event: String,
+        cwd: PathBuf,
         env: ChildEnv,
         log_limit: u64,
     ) -> ScriptOutcome {
@@ -155,11 +159,11 @@ impl HookRunner {
         }
         let spec = ScriptSpec {
             script,
-            cwd: None,
+            cwd: Some(cwd),
             env,
             timeout: self.timeout,
             group_cleanup: ScriptGroupCleanup::OnTimeout,
-            output: Some(log_path),
+            output: Some(log_path.clone()),
         };
         let mut group = None;
         let outcome = run_script_with(spec, |pgid| {
@@ -181,7 +185,17 @@ impl HookRunner {
                 "Hook {} for {} timed out after {:?}; its process group was killed",
                 event, name, self.timeout
             ),
-            ScriptOutcome::SpawnFailed(e) => error!("Hook {} failed for {}: {}", event, name, e),
+            ScriptOutcome::SpawnFailed(e) => {
+                error!("Hook {} failed for {}: {}", event, name, e);
+                // A shell that could not start cannot report the error on stderr.
+                if let Ok(mut log) = tokio::fs::OpenOptions::new()
+                    .append(true)
+                    .open(log_path)
+                    .await
+                {
+                    let _ = log.write_all(format!("{e}\n").as_bytes()).await;
+                }
+            }
         }
         outcome
     }
@@ -294,6 +308,7 @@ mod tests {
                 script.to_string(),
                 name.to_string(),
                 event.to_string(),
+                tmp.0.path().to_path_buf(),
                 ChildEnv::inherit(hook_vars(name, event, &ctx)),
                 oxidepm_core::constants::DEFAULT_LOG_MAX_SIZE,
             )

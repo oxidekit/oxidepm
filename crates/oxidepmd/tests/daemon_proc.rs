@@ -360,6 +360,136 @@ async fn autostarted_daemon_is_its_own_session_leader() {
     assert_ne!(session, our_session);
 }
 
+#[cfg(target_os = "linux")]
+fn in_autostart_project(test: &str) -> Option<std::path::PathBuf> {
+    const CHILD: &str = "OXIDEPM_TEST_AUTOSTART_PROJECT";
+    if let Some(binary) = std::env::var_os(CHILD) {
+        return Some(binary.into());
+    }
+
+    let temp = TempDir::new().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    // Re-exec this test so changing the client's cwd cannot affect other tests.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .current_dir(&project)
+        .env(CHILD, daemon_bin())
+        .env("HOME", temp.path())
+        .env("OXIDEPM_HOME", temp.path().join("home"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    None
+}
+
+#[cfg(target_os = "linux")]
+async fn stop_autostarted_daemon(client: &oxidepm_ipc::IpcClient, pid: i32) {
+    use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
+    use nix::unistd::Pid;
+    use std::time::Duration;
+
+    let _ = client.send(&oxidepm_ipc::Request::Kill).await;
+    let pid = Pid::from_raw(pid);
+    for _ in 0..200 {
+        match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::Exited(_, 0)) => return,
+            Ok(WaitStatus::StillAlive) => tokio::time::sleep(Duration::from_millis(25)).await,
+            status => panic!("autostarted daemon did not exit cleanly: {status:?}"),
+        }
+    }
+    let _ = nix::sys::signal::kill(pid, Signal::SIGKILL);
+    let _ = waitpid(pid, None);
+    panic!("autostarted daemon did not exit cleanly");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn autostarted_daemon_and_apps_use_their_working_directories() {
+    use oxidepm_ipc::{IpcClient, Request, Response};
+    use std::path::{Path, PathBuf};
+
+    let Some(binary) =
+        in_autostart_project("autostarted_daemon_and_apps_use_their_working_directories")
+    else {
+        return;
+    };
+
+    let project = std::env::current_dir().unwrap();
+    let app = project.join("other-app");
+    std::fs::create_dir(&app).unwrap();
+    let hook_output = app.join("hook.cwd");
+    let home = PathBuf::from(std::env::var_os("OXIDEPM_HOME").unwrap());
+    let client = IpcClient::new(home.join("daemon.sock")).with_daemon_bin(binary);
+    let stream = client.connect_or_start().await.unwrap();
+    let daemon_pid = stream.peer_cred().unwrap().pid().unwrap();
+    drop(stream);
+
+    let project_app = sleeper("project-app", "300", &project);
+    let mut hook_app = sleeper("hook-app", "300", &app);
+    hook_app.env.insert(
+        "HOOK_CWD_FILE".into(),
+        hook_output.to_str().unwrap().to_owned(),
+    );
+    hook_app.hooks.on_start = Some("pwd -P > \"$HOOK_CWD_FILE\"".into());
+    let started_project = client.send(&Request::Start { spec: project_app }).await;
+    let started_hook_app = client.send(&Request::Start { spec: hook_app }).await;
+    let app_cwd = match client.send(&Request::Status).await {
+        Ok(Response::Status { apps }) => apps
+            .iter()
+            .find(|entry| entry.spec.name == "project-app")
+            .and_then(|entry| entry.state.pid)
+            .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok()),
+        _ => None,
+    };
+    let daemon_cwd = std::fs::read_link(format!("/proc/{daemon_pid}/cwd"));
+    // Shutdown drains the hooks before we read their output.
+    stop_autostarted_daemon(&client, daemon_pid).await;
+
+    assert!(
+        matches!(started_project, Ok(Response::Started { .. })),
+        "{started_project:?}"
+    );
+    assert!(
+        matches!(started_hook_app, Ok(Response::Started { .. })),
+        "{started_hook_app:?}"
+    );
+    assert_eq!(app_cwd.as_deref(), Some(project.as_path()));
+    assert_eq!(
+        (
+            daemon_cwd.unwrap().as_path(),
+            Path::new(std::fs::read_to_string(hook_output).unwrap().trim())
+        ),
+        (Path::new("/"), app.as_path()),
+        "daemon cwd and lifecycle hook cwd"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn autostart_accepts_a_relative_socket_path() {
+    use oxidepm_ipc::{IpcClient, Request, Response};
+
+    let Some(binary) = in_autostart_project("autostart_accepts_a_relative_socket_path") else {
+        return;
+    };
+
+    // This overrides the different absolute home inherited from the client.
+    std::os::unix::fs::symlink(binary, "oxidepmd").unwrap();
+    let client = IpcClient::new("state/daemon.sock".into()).with_daemon_bin("./oxidepmd");
+    let stream = client.connect_or_start().await.unwrap();
+    let pid = stream.peer_cred().unwrap().pid().unwrap();
+    drop(stream);
+    let response = client.send(&Request::Ping).await;
+    stop_autostarted_daemon(&client, pid).await;
+    assert!(matches!(response, Ok(Response::Pong)), "{response:?}");
+}
+
 /// `status`, `show` and `describe` never carry an env value (or a hook script) to the client;
 /// the keys stay visible.
 #[test]
