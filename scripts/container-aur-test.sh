@@ -241,8 +241,9 @@ for arch in "${arches[@]}"; do
         if run_container build bridge --user builder \
             --mount "type=bind,source=$build,target=/build" > "$logs/build.log" 2>&1; then
             shopt -s nullglob
-            first=("$build/packages"/oxidepm-*-1-"$arch".pkg.tar.zst)
-            second=("$build/packages"/oxidepm-*-2-"$arch".pkg.tar.zst)
+            # makepkg can also emit a split oxidepm-debug archive.
+            first=("$build/packages"/oxidepm-[0-9]*-1-"$arch".pkg.tar.zst)
+            second=("$build/packages"/oxidepm-[0-9]*-2-"$arch".pkg.tar.zst)
             if [[ ${#first[@]} == 1 && ${#second[@]} == 1 ]]; then
                 release=/packages/${first[0]##*/}
                 upgrade=/packages/${second[0]##*/}
