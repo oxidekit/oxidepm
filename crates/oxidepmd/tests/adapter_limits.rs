@@ -317,21 +317,98 @@ async fn adapter_that_stops_reading_stdin_is_killed_by_the_write_timeout() {
     cfg.write_timeout = Duration::from_millis(400);
     let (_fx, conn) = ready(json!([{"on": "initialize", "do": ["reply", "deaf"]}]), cfg).await;
 
-    // enough data to fill the pipe (64 KiB) a few times over; no call ever waits for the pipe
+    // Send enough data to fill the pipe several times over.
     let big = json!({"pad": "x".repeat(200_000)});
-    let started = Instant::now();
+    let frames_before = conn.counters().frames_out;
     for _ in 0..6 {
-        let _ = conn.notify("event", &big);
+        assert_eq!(conn.notify("event", &big), Ok(()));
     }
-    assert!(
-        started.elapsed() < Duration::from_millis(300),
-        "senders never wait for the pipe: {:?}",
-        started.elapsed()
-    );
+    assert_eq!(conn.counters().frames_out, frames_before + 6);
+
     let reason = tokio::time::timeout(Duration::from_secs(20), conn.closed())
         .await
         .expect("the write timeout ends it");
     assert_eq!(reason, CloseReason::WriteStalled);
+}
+
+#[tokio::test(start_paused = true)]
+async fn notifications_queue_while_the_writer_waits_for_its_write_timeout() {
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncWrite, AsyncWriteExt};
+    use tokio::sync::oneshot;
+    use tokio::time::{timeout, timeout_at, Instant};
+
+    struct ObservedWriter<W> {
+        writer: W,
+        stalled: Option<oneshot::Sender<Instant>>,
+    }
+
+    impl<W: AsyncWrite + Unpin> AsyncWrite for ObservedWriter<W> {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let result = Pin::new(&mut self.writer).poll_write(cx, buf);
+            if let Some(stalled) = self.stalled.take_if(|_| result.is_pending()) {
+                let _ = stalled.send(Instant::now());
+            }
+            result
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.writer).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.writer).poll_shutdown(cx)
+        }
+    }
+
+    let (_adapter_side, host_side) = tokio::io::duplex(1);
+    let (reader, mut writer) = tokio::io::split(host_side);
+    // Fill the buffer before the connection starts. The peer stays open and never reads.
+    writer.write_all(&[0]).await.unwrap();
+    let (stalled, writer_stalled) = oneshot::channel();
+    let writer = ObservedWriter {
+        writer,
+        stalled: Some(stalled),
+    };
+
+    let write_timeout = Duration::from_millis(400);
+    let mut cfg = ConnConfig::protocol1();
+    cfg.outbound_queue = 1;
+    cfg.write_timeout = write_timeout;
+    let conn = AdapterConn::start(reader, writer, cfg, Arc::new(NoHostApi));
+
+    let event = json!({});
+    assert_eq!(conn.notify("event", &event), Ok(()));
+    let stalled_at = timeout(SECS_10, writer_stalled)
+        .await
+        .expect("the writer reaches the full pipe")
+        .expect("the writer stays alive");
+
+    // The writer is holding the first frame, leaving one queue slot free.
+    assert_eq!(conn.notify("event", &event), Ok(()));
+    assert_eq!(conn.notify("event", &event), Err(CallError::Busy));
+    assert_eq!(conn.counters().frames_out, 2);
+    assert!(!conn.is_closed());
+
+    let deadline = stalled_at + write_timeout;
+    // Tokio timers have millisecond resolution.
+    let tick = Duration::from_millis(1);
+    let early_close = timeout_at(deadline - tick, conn.closed()).await;
+    assert!(
+        early_close.is_err(),
+        "the connection closed before the write deadline: {early_close:?}"
+    );
+    let reason = timeout_at(deadline + tick, conn.closed())
+        .await
+        .expect("the write timeout ends the connection");
+    assert_eq!(reason, CloseReason::WriteStalled);
+    assert!(Instant::now() >= deadline);
 }
 
 #[tokio::test]
