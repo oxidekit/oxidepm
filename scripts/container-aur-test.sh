@@ -80,6 +80,8 @@ verify_asset() {
 for file in checksums.txt checksums.txt.minisig; do
     fetch "$file" || fail "assets: could not get $file"
 done
+awk 'NR == 1 && $0 !~ /^untrusted comment: / { exit 1 } END { if (NR != 4) exit 1 }' \
+    "$staged/checksums.txt.minisig" || fail 'assets: invalid release signature format'
 comment=$(minisign -V -H -Q -P "$public_key" -m "$staged/checksums.txt" \
     -x "$staged/checksums.txt.minisig") || fail 'assets: release signature did not verify'
 [[ $comment == "oxidepm release checksums tag=$tag" ]] || fail 'assets: unexpected release signature comment'
@@ -149,7 +151,7 @@ arm_base() (
     curl -qfsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$key" -o "$arm/key.asc" || exit 1
     gpg --homedir "$arm/gnupg" --batch --import "$arm/key.asc" || exit 1
     for file in ArchLinuxARM-aarch64-latest.tar.gz{,.sig}; do
-        curl -qfsSL "http://os.archlinuxarm.org/os/$file" -o "$arm/$file" || exit 1
+        curl -qfsSL "https://de3.mirror.archlinuxarm.org/os/$file" -o "$arm/$file" || exit 1
     done
     gpg --homedir "$arm/gnupg" --batch --status-fd 1 --verify "$arm/ArchLinuxARM-aarch64-latest.tar.gz.sig" \
         "$arm/ArchLinuxARM-aarch64-latest.tar.gz" |
