@@ -337,6 +337,31 @@ def user_daemon(home):
     return eventually("the private daemon to write its PID", read_lock)
 
 
+def terminate_and_resurrect(session, daemon, before):
+    home = session.home
+    save = home / "saved.json"
+    stamp = save.stat().st_mtime_ns
+    command("sudo", "-n", "loginctl", "terminate-user", "app")
+    session.proc.wait(timeout=15)
+    identities = {"daemon": daemon, **before}
+    missing = {name: gone([identity]) for name, identity in identities.items()}
+    print(f"After terminate-user (PID/start ticks): {identities}. Gone: {missing}.")
+    print(f"saved.json present: {save.exists()}. Rewritten during terminate-user: "
+          f"{save.exists() and save.stat().st_mtime_ns != stamp}.")
+    assert all(missing.values()), f"terminate-user left processes: {missing}"
+    assert status(home) is None, "status should report no daemon after terminate-user"
+    assert save.is_file(), "the saved file was lost"
+    recovered = Login(f"{session.dir.name}-recovery", home)
+    recovered.run(("oxidepm", "resurrect"))
+    after = eventually("the saved app after login and resurrect", lambda: running(home, ("slow",)))
+    new_daemon = user_daemon(home)
+    print(f"After login {recovered.sid} and resurrect (PID/start ticks): "
+          f"daemon={new_daemon}, apps={after}.")
+    assert new_daemon != daemon and after != before, (daemon, new_daemon, before, after)
+    cli("kill", home=home)
+    recovered.close()
+
+
 def logout():
     home = WORK / "logout-state"
     session = Login("logout", home)
@@ -344,22 +369,7 @@ def logout():
     before = eventually("the app in the login session", lambda: running(home, ("slow",)))
     daemon = user_daemon(home)
     assert cgroup(daemon[0]).endswith("/" + session_property(session.sid, "Scope"))
-    save = home / "saved.json"
-    stamp = save.stat().st_mtime_ns
-    command("sudo", "-n", "loginctl", "terminate-user", "app")
-    session.proc.wait(timeout=15)
-    both_gone = gone([daemon, *before.values()])
-    print(f"terminate-user killed the daemon and app: {both_gone}; saved.json present: "
-          f"{save.exists()}; rewritten: {save.exists() and save.stat().st_mtime_ns != stamp}.")
-    assert both_gone, f"terminate-user left processes: {daemon}, {before}"
-    assert status(home) is None, "status should report no daemon after terminate-user"
-    assert save.is_file(), "the saved file was lost"
-    recovered = Login("logout-recovery", home)
-    recovered.run(("oxidepm", "resurrect"))
-    after = eventually("the saved app after login and resurrect", lambda: running(home, ("slow",)))
-    assert after != before, (before, after)
-    cli("kill", home=home)
-    recovered.close()
+    terminate_and_resurrect(session, daemon, before)
 
 
 def linger():
@@ -406,20 +416,36 @@ def two_sessions():
     home = WORK / "two-sessions-state"
     assert login_bus("get-property", *LOGIN_BUS, "KillUserProcesses") is False
     first = Login("first-session", home)
+    first_scope = session_property(first.sid, "Scope")
     first.run(("oxidepm", *start_args("slow")), ("oxidepm", "save"))
     daemon = user_daemon(home)
-    assert cgroup(daemon[0]).endswith("/" + session_property(first.sid, "Scope"))
+    assert cgroup(daemon[0]).endswith("/" + first_scope)
     before = eventually("the app from the first session", lambda: running(home, ("slow",)))
     second = Login("second-session", home)
+    second_scope = session_property(second.sid, "Scope")
     snapshot = json.loads(second.run(("oxidepm", "--json", "status")))
     assert snapshot["apps"][0]["pid"] == before["slow"][0], snapshot
+    print(f"KillUserProcesses=no. Sessions A={first.sid}, B={second.sid}. "
+          f"Shared identities (PID/start ticks): daemon={daemon}, apps={before}.")
+
+    def check_running(when):
+        current_daemon = process(daemon[0])
+        current_apps = running(home, ("slow",))
+        print(f"{when} (PID/start ticks): daemon={current_daemon}, apps={current_apps}.")
+        assert current_daemon == daemon and current_apps == before, (daemon, before)
+
     first.close()
-    assert user_daemon(home) == daemon and running(home, ("slow",)) == before
-    print(f"First session closed. Daemon and app still running: {daemon}, {before}.")
+    assert second.sid in app_sessions()
+    check_running("After session A closed")
     second.close()
-    eventually("the daemon and app to exit after the last session",
-               lambda: gone([daemon, *before.values()]), seconds=25)
-    assert status(home) is None
+    time.sleep(25)
+    print("Session scopes and logind sessions 25 seconds after session B closed:")
+    scopes = command("systemctl", "show", "-p", "Id,LoadState,ActiveState,SubState",
+                     first_scope, second_scope, check=False)
+    print(scopes.stdout + scopes.stderr, end="")
+    print(command("loginctl", "list-sessions", "--no-pager").stdout, end="")
+    check_running("25 seconds after session B closed")
+    terminate_and_resurrect(second, daemon, before)
 
 
 def report(name, function, optional=False):
