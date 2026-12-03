@@ -6,10 +6,18 @@ if [ "$#" -ne 2 ]; then
     exit 2
 fi
 
+lane=${OXIDEPM_DOCKER_LANE:-reload}
+case "$lane" in
+    -*|*[!abcdefghijklmnopqrstuvwxyz0123456789-]*)
+        echo 'Invalid OXIDEPM_DOCKER_LANE: use lowercase letters, digits and hyphens, starting with a letter or digit.' >&2
+        exit 2 ;;
+esac
+
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 umask 077
 mkdir -p -- "$1" "$2"
 work=$(mktemp -d "$(CDPATH='' cd -- "$1" && pwd)/reload.XXXXXXXX")
+suffix=$(printf '%s' "${work##*.}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
 CARGO_TARGET_DIR=$(CDPATH='' cd -- "$2" && pwd)
 export CARGO_TARGET_DIR CARGO_BUILD_JOBS=8 TMPDIR="$work/tmp"
 mkdir "$TMPDIR"
@@ -25,7 +33,7 @@ recipe_commands_run_as_written'
 run_container() (
     arch=$1 platform=$2
     target=$arch-unknown-linux-gnu
-    image="oxidepm-reload-test:${work##*.}-$platform"
+    name="oxd-$lane-reload-$suffix-$platform"
     container_id=''
     image_built=0
     trap '
@@ -34,7 +42,7 @@ run_container() (
             docker rm --force "$container_id" || rc=1
         fi
         if [ "$image_built" -eq 1 ]; then
-            docker image rm "$image" || rc=1
+            docker image rm "$name" || rc=1
         fi
         exit "$rc"
     ' EXIT
@@ -47,15 +55,17 @@ run_container() (
     fi
     cargo build "$@" || exit
 
-    docker build --platform "linux/$platform" --target "$platform" --tag "$image" "$work/context" || exit
+    docker build --platform "linux/$platform" --target "$platform" --tag "$name" \
+        --label "oxidepm.lane=$lane" --label "oxidepm.run=$name" "$work/context" || exit
     image_built=1
-    docker image inspect "$image" --format 'Image {{.Id}} ({{.Os}}/{{.Architecture}})' || exit
+    docker image inspect "$name" --format 'Image {{.Id}} ({{.Os}}/{{.Architecture}})' || exit
     mkdir -m 700 "$work/$arch" || exit
-    container_id=$(docker create --platform "linux/$platform" --init --network none \
+    container_id=$(docker create --platform "linux/$platform" --name "$name" --label "oxidepm.lane=$lane" \
+        --init --network none \
         --user "$(id -u):$(id -g)" \
         --mount "type=bind,source=$CARGO_TARGET_DIR/$target/release,destination=/opt/oxidepm,readonly" \
         --mount "type=bind,source=$work/$arch,destination=/work" \
-        "$image" "$arch") || exit
+        "$name" "$arch") || exit
     timeout 300s docker start --attach "$container_id"
 )
 

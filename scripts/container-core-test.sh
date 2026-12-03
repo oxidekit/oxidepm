@@ -6,10 +6,18 @@ if [[ $# != 2 ]]; then
     exit 2
 fi
 
+lane=${OXIDEPM_DOCKER_LANE:-core}
+case "$lane" in
+    -*|*[!abcdefghijklmnopqrstuvwxyz0123456789-]*)
+        echo 'Invalid OXIDEPM_DOCKER_LANE: use lowercase letters, digits and hyphens, starting with a letter or digit.' >&2
+        exit 2 ;;
+esac
+
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 umask 077
 mkdir -p -- "$1" "$2"
 work=$(mktemp -d "$(cd -- "$1" && pwd)/core.XXXXXXXX")
+suffix=$(printf '%s' "${work##*.}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
 if command -v setfacl >/dev/null; then
     setfacl -k "$work"
 fi
@@ -54,18 +62,23 @@ prepare_context() {
 }
 
 run_container() (
-    local arch=$1 platform=$2 container_id='' rc=0
-    local image="oxidepm-core-test:${work##*.}-$platform"
+    local arch=$1 platform=$2 container_id='' image_built=0 rc=0
+    local name="oxd-$lane-core-$suffix-$platform"
     trap 'if [[ -n $container_id ]]; then
               docker stop "$container_id" >/dev/null
               docker rm "$container_id" >/dev/null
           fi
-          docker image rm "$image" >/dev/null 2>&1 || true' EXIT
+          if [[ $image_built == 1 ]]; then
+              docker image rm "$name" >/dev/null 2>&1 || true
+          fi' EXIT
 
-    docker build --platform "linux/$platform" --tag "$image" \
+    docker build --platform "linux/$platform" --tag "$name" \
+        --label "oxidepm.lane=$lane" --label "oxidepm.run=$name" \
         --build-arg "TARGETARCH=$platform" --build-arg "CARGO_NET_OFFLINE=$offline" \
         -f "$root/scripts/container-core-test.Dockerfile" "$context" || return
-    container_id=$(docker create --platform "linux/$platform" --init --network none "$image" "$arch") || return
+    image_built=1
+    container_id=$(docker create --platform "linux/$platform" --name "$name" --label "oxidepm.lane=$lane" \
+        --init --network none "$name" "$arch") || return
     timeout 240s docker start --attach "$container_id" || rc=$?
     return "$rc"
 )
