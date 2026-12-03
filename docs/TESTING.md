@@ -10,6 +10,15 @@ Solid Queue job delivery and crash recovery, a targeted restart, terminal
 persistence, shutdown, and project isolation. The script saves results and
 timings under `WORKDIR`.
 
+Run `scripts/container-aur-test.sh TAG WORKDIR [--assets DIR]` on Linux with
+Docker and Minisign. It verifies the signed release assets, builds the Arch
+package as an unprivileged user, and checks its contents, binaries, install,
+upgrade, removal and source integrity in fresh offline containers. Use
+`--assets DIR` to supply already downloaded release files. The script saves the
+results under `WORKDIR` and uses `CARGO_TARGET_DIR` for build files when set.
+The aarch64 audit runs when Buildx supports arm64 and requires GnuPG to verify
+the Arch Linux ARM base filesystem.
+
 ## Rolling reload in Docker
 
 Run the reload test on x86_64 Linux as a regular user with Docker access and a
