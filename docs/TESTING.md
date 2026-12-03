@@ -16,8 +16,9 @@ package as an unprivileged user, and checks its contents, binaries, install,
 upgrade, removal and source integrity in fresh offline containers. Use
 `--assets DIR` to supply already downloaded release files. The script saves the
 results under `WORKDIR` and uses `CARGO_TARGET_DIR` for build files when set.
-The aarch64 audit runs when Buildx supports arm64 and requires GnuPG to verify
-the Arch Linux ARM base filesystem.
+The aarch64 audit runs when Buildx advertises arm64. It needs GnuPG to verify
+the Arch Linux ARM base filesystem and Landlock support for pacman's package
+downloads.
 
 ## Rolling reload in Docker
 
