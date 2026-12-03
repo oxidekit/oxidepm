@@ -337,19 +337,28 @@ def user_daemon(home):
     return eventually("the private daemon to write its PID", read_lock)
 
 
-def terminate_and_resurrect(session, daemon, before):
+def end_session_and_resurrect(session, daemon, before, *stop_command):
     home = session.home
     save = home / "saved.json"
     stamp = save.stat().st_mtime_ns
-    command("sudo", "-n", "loginctl", "terminate-user", "app")
-    session.proc.wait(timeout=15)
     identities = {"daemon": daemon, **before}
-    missing = {name: gone([identity]) for name, identity in identities.items()}
-    print(f"After terminate-user (PID/start ticks): {identities}. Gone: {missing}.")
-    print(f"saved.json present: {save.exists()}. Rewritten during terminate-user: "
-          f"{save.exists() and save.stat().st_mtime_ns != stamp}.")
-    assert all(missing.values()), f"terminate-user left processes: {missing}"
-    assert status(home) is None, "status should report no daemon after terminate-user"
+    action = shlex.join(stop_command)
+    started = time.monotonic()
+    try:
+        command("sudo", "-n", *stop_command, timeout=25)
+        if not gone(identities.values()):
+            eventually(f"the daemon and apps to exit after {action}",
+                       lambda: gone(identities.values()), seconds=25 - (time.monotonic() - started))
+        elapsed = time.monotonic() - started
+        assert elapsed <= 25, f"process cleanup after {action} exceeded 25 seconds"
+        print(f"Process cleanup after {action} took {elapsed:.2f}s.")
+    finally:
+        missing = {name: gone([identity]) for name, identity in identities.items()}
+        print(f"After {action} (PID/start ticks): {identities}. Gone: {missing}.")
+        print(f"saved.json present: {save.exists()}. Rewritten during {action}: "
+              f"{save.exists() and save.stat().st_mtime_ns != stamp}.")
+    session.proc.wait(timeout=15)
+    assert status(home) is None, f"status should report no daemon after {action}"
     assert save.is_file(), "the saved file was lost"
     recovered = Login(f"{session.dir.name}-recovery", home)
     recovered.run(("oxidepm", "resurrect"))
@@ -369,7 +378,7 @@ def logout():
     before = eventually("the app in the login session", lambda: running(home, ("slow",)))
     daemon = user_daemon(home)
     assert cgroup(daemon[0]).endswith("/" + session_property(session.sid, "Scope"))
-    terminate_and_resurrect(session, daemon, before)
+    end_session_and_resurrect(session, daemon, before, "loginctl", "terminate-user", "app")
 
 
 def linger():
@@ -414,6 +423,7 @@ def linger():
 
 def two_sessions():
     home = WORK / "two-sessions-state"
+    print(command("systemctl", "--version").stdout.splitlines()[0])
     assert login_bus("get-property", *LOGIN_BUS, "KillUserProcesses") is False
     first = Login("first-session", home)
     first_scope = session_property(first.sid, "Scope")
@@ -445,7 +455,23 @@ def two_sessions():
     print(scopes.stdout + scopes.stderr, end="")
     print(command("loginctl", "list-sessions", "--no-pager").stdout, end="")
     check_running("25 seconds after session B closed")
-    terminate_and_resurrect(second, daemon, before)
+    path = cgroup(daemon[0])
+    scope = Path(path).name
+    assert scope == first_scope and scope.startswith("session-") and scope.endswith(".scope"), path
+    assert property_of(scope, "ControlGroup") == path
+    assert property_of(scope, "SubState") == "abandoned"
+    assert cgroup(before["slow"][0]) == path
+    print(f"Stopping abandoned scope {scope} at {path}.")
+    end_session_and_resurrect(second, daemon, before, "systemctl", "stop", scope)
+    assert property_of(scope, "ActiveState") == "inactive"
+    events = Path("/sys/fs/cgroup") / path.lstrip("/") / "cgroup.events"
+    try:
+        fields = events.read_text().splitlines()
+    except FileNotFoundError:
+        print(f"Cgroup for {scope} was removed.")
+    else:
+        assert "populated 0" in fields, (scope, fields)
+        print(f"Cgroup for {scope} has no remaining processes.")
 
 
 def report(name, function, optional=False):
