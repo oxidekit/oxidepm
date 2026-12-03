@@ -26,6 +26,8 @@ fi
 cat Procfile.dev
 test "$(cat Procfile.dev)" = "$(printf '%s\n' 'web: bin/rails server' 'css: bin/rails tailwindcss:watch')"
 
+# Rails 8.0 passes quirks_mode to JSON.generate. JSON 3 rejects that option.
+bundle add json --version '< 3'
 bin/rails generate scaffold Task title:string
 bin/rails generate job Ping
 sed -i '/^  def perform/,/^  end/c\  def perform\n    Rails.logger.info "Performed PingJob"\n  end' app/jobs/ping_job.rb
@@ -39,6 +41,8 @@ bin/rails db:prepare
 bin/rails db:schema:load:queue
 test -s app/assets/builds/tailwind.css
 printf '%s\n' 'jobs: bin/jobs' >> Procfile.dev
+# Ruby's container image installs gems in its configured GEM_HOME.
+printf 'GEM_HOME=%s\n' "$GEM_HOME" > .env
 SH
 
 FROM rails-fixture
