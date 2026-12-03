@@ -265,10 +265,67 @@ MOCK
     printf 'ok - refuses a mismatched signature, tag, or archive before extraction\n'
 }
 
+test_aur_release_assets() (
+    fixture="$work/aur"
+    assets="$fixture/assets"
+    mkdir -p "$assets" "$fixture/bin"
+    export TEST_AUR_MINISIGN=$(command -v minisign)
+    export TEST_AUR_DOCKER_CALLS="$fixture/docker-calls"
+    minisign -G -W -p "$fixture/key.pub" -s "$fixture/key.sec" >/dev/null
+    export TEST_AUR_KEY=$(tail -n 1 "$fixture/key.pub")
+    cat > "$fixture/bin/minisign" <<'MOCK'
+#!/bin/sh
+set -eu
+test "$1 $2 $3 $4" = '-V -H -Q -P'
+test "$5" = 'RWQMeVEZKn2/BHzgJLldWbECE2BqKV4a0rmNXEzn5N0lxrSi/dDuFjHC'
+shift 5
+exec "$TEST_AUR_MINISIGN" -V -H -Q -P "$TEST_AUR_KEY" "$@"
+MOCK
+    cat > "$fixture/bin/docker" <<'MOCK'
+#!/bin/sh
+printf '%s\n' "$*" >> "$TEST_AUR_DOCKER_CALLS"
+exit 95
+MOCK
+    chmod +x "$fixture/bin/"*
+    adapter=oxidepm-adapters-x86_64-unknown-linux-gnu.tar.gz
+    touch "$assets/PKGBUILD" "$assets/oxidepm.install" "$assets/$adapter"
+    (cd "$assets" && tar -czf oxidepm-source.tar.gz PKGBUILD oxidepm.install &&
+        sha256sum -- *.tar.gz PKGBUILD oxidepm.install > checksums.txt)
+    sign_aur_checksums() {
+        minisign -S -s "$fixture/key.sec" -m "$assets/checksums.txt" \
+            -x "$assets/checksums.txt.minisig" -t "oxidepm release checksums tag=$1" </dev/null
+    }
+    audit_assets() {
+        PATH="$fixture/bin:$PATH" bash "$root/scripts/container-aur-test.sh" "$tag" "$fixture" --assets "$assets"
+    }
+
+    sign_aur_checksums "$tag"
+    ! audit_assets > "$fixture/audit.log" 2>&1
+    test "$(cat "$TEST_AUR_DOCKER_CALLS")" = info
+    rm -- "$TEST_AUR_DOCKER_CALLS"
+
+    sign_aur_checksums v1.2.3
+    ! audit_assets > "$fixture/audit.log" 2>&1
+    grep -Fxq 'FAIL assets: unexpected release signature comment' "$fixture/audit.log"
+    test ! -e "$TEST_AUR_DOCKER_CALLS"
+
+    sign_aur_checksums "$tag"
+    for file in checksums.txt checksums.txt.minisig PKGBUILD oxidepm.install oxidepm-source.tar.gz "$adapter"; do
+        cp -- "$assets/$file" "$fixture/original"
+        printf '\n' >> "$assets/$file"
+        ! audit_assets > "$fixture/audit.log" 2>&1
+        grep -q '^FAIL assets:' "$fixture/audit.log"
+        test ! -e "$TEST_AUR_DOCKER_CALLS"
+        mv -- "$fixture/original" "$assets/$file"
+    done
+    printf 'ok - verifies the Arch package release assets before accessing Docker\n'
+)
+
 case "${1-}" in
     bundle) test_signed_bundles ;;
     pkgbuild) test_pkgbuild ;;
     docker) test_docker_bundle ;;
-    '') test_signed_bundles; test_pkgbuild; test_docker_bundle ;;
+    aur) test_aur_release_assets ;;
+    '') test_signed_bundles; test_pkgbuild; test_docker_bundle; test_aur_release_assets ;;
     *) exit 2 ;;
 esac
