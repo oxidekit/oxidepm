@@ -112,31 +112,50 @@ pub(crate) use tests::with_non_utf8_child;
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::symlink;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::io::Read;
+    use std::process::{Child, Command, Stdio};
+
+    struct FixtureChild(Child);
+
+    impl Drop for FixtureChild {
+        fn drop(&mut self) {
+            if let Ok(None) = self.0.try_wait() {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
 
     pub(crate) fn with_non_utf8_child<T>(inspect: impl FnOnce(u32) -> T) -> T {
-        let dir = tempfile::tempdir().unwrap();
-        let command = dir.path().join(OsStr::from_bytes(b"my ) \xff cat"));
-        symlink("/bin/cat", &command).unwrap();
-        let mut child = Command::new(command).stdin(Stdio::piped()).spawn().unwrap();
-        let stat_path = format!("/proc/{}/stat", child.id());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut stat = std::fs::read(&stat_path);
-        while stat
-            .as_ref()
-            .is_ok_and(|bytes| std::str::from_utf8(bytes).is_ok())
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(5));
-            stat = std::fs::read(&stat_path);
-        }
-        let result = inspect(child.id());
-        assert!(child.wait().unwrap().success());
-        assert!(std::str::from_utf8(&stat.unwrap()).is_err());
+        let mut child = FixtureChild(
+            Command::new("/bin/sh")
+                .args([
+                    "-eu",
+                    "-c",
+                    r#"
+printf '%b' 'my ) \0377 cat' > /proc/self/comm
+printf 'ready\n'
+IFS= read -r unused || :
+"#,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut ready = [0; 6];
+        let stdout = child.0.stdout.as_mut().unwrap();
+        stdout.read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ready\n");
+
+        let pid = child.0.id();
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).unwrap();
+        let mut prefix = format!("{pid} (").into_bytes();
+        prefix.extend_from_slice(b"my ) \xff cat) ");
+        assert!(stat.starts_with(&prefix), "unexpected stat bytes: {stat:?}");
+
+        let result = inspect(pid);
+        assert!(child.0.wait().unwrap().success());
         result
     }
 
