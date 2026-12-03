@@ -2,6 +2,14 @@
 
 Run `scripts/container-core-test.sh <private-work-directory> <cargo-target-directory>` on an x86_64 Linux host with Docker, Rust, and CPUs 0 and 1 available to `taskset`. Use a dedicated Cargo target directory. The script builds the locked workspace release binaries for a fresh Debian container, checks the core workflows and runs the documented status, hold and approval recipe. It also tests aarch64 when Docker Buildx and aarch64 emulation are available, then repeats the host timing tests. The script prints the path to its results file in the private work directory.
 
+Run `scripts/demo-rails8/run-demo.sh [TAG | --local-bin DIR] WORKDIR` on Linux
+with Docker. The script defaults to the newest prerelease tag in the checkout.
+Only the image build needs network access. The scenarios cover Procfile import,
+HTTP and CSS serving, the Tailwind watcher with closed stdin, per-process logs,
+Solid Queue job delivery and crash recovery, a targeted restart, terminal
+persistence, shutdown, and project isolation. The script saves results and
+timings under `WORKDIR`.
+
 ## Rolling reload in Docker
 
 Run the reload test on x86_64 Linux as a regular user with Docker access and a
