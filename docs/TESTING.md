@@ -29,3 +29,7 @@ package repository on a cold image build.
 
 The script prints a result for each scenario and the path to its results file.
 The per-architecture logs include client and router counts and reload outcomes.
+
+## Desktop lifecycle in Docker
+
+Run `scripts/container-desktop-test.sh [TAG | --local-bin DIR] WORKDIR` on Linux with Docker and a systemd-capable cgroup v2 setup. The script defaults to the newest published prerelease and checks system unit installation, reboot recovery, cgroup cleanup, and daemon crash recovery. It also checks logout and linger when logind sessions are available. The results log is saved under the private work directory.
