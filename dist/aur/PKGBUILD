@@ -11,6 +11,8 @@ url='https://github.com/oxidekit/oxidepm'
 license=('Apache-2.0')
 depends=('gcc-libs')
 makedepends=('rust' 'cargo')
+# Bundled C libraries need native objects for the Rust linker.
+options=('!lto')
 install=oxidepm.install
 source=("$pkgname-$_tag.tar.gz::$url/releases/download/$_tag/oxidepm-source.tar.gz")
 source_x86_64=("$pkgname-adapters-$_tag-x86_64.tar.gz::$url/releases/download/$_tag/oxidepm-adapters-x86_64-unknown-linux-gnu.tar.gz")

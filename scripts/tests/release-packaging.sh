@@ -142,6 +142,10 @@ test_pkgbuild() {
             source "$1"
             test "$_tag" = "$2"
             test "$pkgver" = 1.2.3rc.1
+            case " ${options[*]-} " in
+                *" !lto "*) ;;
+                *) echo "The package must supply native objects for the Rust linker" >&2; exit 1 ;;
+            esac
             arch_sources="source_$CARCH[@]"
             arch_sums="sha256sums_$CARCH[@]"
             urls=("${source[@]}" "${!arch_sources}")
