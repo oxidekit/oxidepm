@@ -24,8 +24,8 @@ build_packages() {
     rustc --version
     export MAKEFLAGS=-j8 CARGO_BUILD_JOBS=8 CARGO_INCREMENTAL=0
     export CARGO_HOME=/build/cargo
-    export TMPDIR=/build/tmp
-    mkdir -p "$TMPDIR" "$CARGO_HOME"
+    export TMPDIR=/build/tmp PKGDEST=/build/packages
+    mkdir -p "$TMPDIR" "$CARGO_HOME" "$PKGDEST"
     # The image has all declared dependencies and the release sources are already local.
     local info
     info=$(makepkg --printsrcinfo)
@@ -33,7 +33,7 @@ build_packages() {
     mapfile -t deps < <(awk -v arch="$arch" '$1 ~ ("^(depends|makedepends)(_(" arch "))?$") {print $3}' <<< "$info")
     pacman -T -- "${deps[@]}" || die 'a declared build dependency is missing from the image'
     cp /etc/makepkg.conf makepkg-audit.conf
-    printf '\nDLAGENTS=()\n' >> makepkg-audit.conf
+    printf '\nMAKEFLAGS=-j8\nDLAGENTS=()\n' >> makepkg-audit.conf
     makepkg --config makepkg-audit.conf --syncdeps --noconfirm
     [[ $(grep -c '^pkgrel=1$' PKGBUILD) == 1 ]] || die 'expected pkgrel=1 for the upgrade fixture'
     sed 's/^pkgrel=1$/pkgrel=2/' PKGBUILD > PKGBUILD-upgrade
@@ -41,7 +41,7 @@ build_packages() {
 }
 
 namcap_check() {
-    namcap "$1" | tee /run/namcap.log
+    namcap "$1" 2>&1 | tee /run/namcap.log
     if grep -Eq '(^|[[:space:]])E:[[:space:]]' /run/namcap.log; then
         die 'namcap reported an error'
     fi
@@ -74,7 +74,6 @@ file_list() {
         }
         END { exit bad }
     ' || die 'archive has an unsafe owner, type or mode'
-
 }
 
 install_package() {

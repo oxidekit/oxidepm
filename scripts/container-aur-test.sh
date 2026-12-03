@@ -209,7 +209,7 @@ for arch in "${arches[@]}"; do
     logs=$results/$arch
     build=$build_root/$arch
     inputs=$logs/inputs
-    mkdir -p -- "$build" "$inputs"
+    mkdir -p -- "$build/packages" "$inputs"
     file=oxidepm-adapters-$arch-unknown-linux-gnu.tar.gz
     install -m 0644 -t "$inputs" "$staged"/{PKGBUILD,oxidepm.install,source-files}
     install -m 0644 "$staged/$file" "$inputs/oxidepm-adapters-$tag-$arch.tar.gz"
@@ -241,12 +241,11 @@ for arch in "${arches[@]}"; do
         if run_container build bridge --user builder \
             --mount "type=bind,source=$build,target=/build" > "$logs/build.log" 2>&1; then
             shopt -s nullglob
-            first=("$build"/oxidepm-*-1-"$arch".pkg.tar.zst)
-            second=("$build"/oxidepm-*-2-"$arch".pkg.tar.zst)
+            first=("$build/packages"/oxidepm-*-1-"$arch".pkg.tar.zst)
+            second=("$build/packages"/oxidepm-*-2-"$arch".pkg.tar.zst)
             if [[ ${#first[@]} == 1 && ${#second[@]} == 1 ]]; then
-                install -m 0644 -t "$inputs" "${first[0]}" "${second[0]}"
-                release=/inputs/${first[0]##*/}
-                upgrade=/inputs/${second[0]##*/}
+                release=/packages/${first[0]##*/}
+                upgrade=/packages/${second[0]##*/}
             else
                 build_failure="expected two package releases (see $logs/build.log)"
             fi
@@ -263,7 +262,8 @@ for arch in "${arches[@]}"; do
         esac
         log=$logs/$scenario.log
         if [[ -z $reason ]]; then
-            if run_container "$scenario" none > "$log" 2>&1; then
+            if run_container "$scenario" none \
+                --mount "type=bind,source=$build/packages,target=/packages,readonly" > "$log" 2>&1; then
                 result "PASS $scenario"
                 continue
             fi
