@@ -18,23 +18,39 @@ env:
 jobs:
   ci:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
+        id: checkout
+      - name: Report runner and revision
+        run: |
+          printf 'Runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          printf 'Runner platform: %s/%s\n' "$RUNNER_OS" "$RUNNER_ARCH"
+          printf 'Kernel: %s\n' "$(uname -sr)"
+          printf 'Checked-out SHA: %s\n' "$(git rev-parse HEAD)"
       - uses: dtolnay/rust-toolchain@stable
+        id: toolchain
         with:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test
+        id: lint
+      - name: Installer smoke
         run: |
           exec 3<&- 6<&-
-          export OXIDEPM_HOME
-          OXIDEPM_HOME=$(mktemp -d /tmp/op.XXXXXX)
-          trap 'rm -rf -- "$OXIDEPM_HOME"' EXIT
-          export TMPDIR="$OXIDEPM_HOME/tmp"
-          mkdir -p "$TMPDIR"
+          scratch=$(mktemp -d /tmp/op.XXXXXX)
+          trap 'timeout 30s rm -rf -- "$scratch" || true' EXIT
+          export OXIDEPM_HOME="$scratch/home" TMPDIR="$scratch/tmp"
+          mkdir -p "$OXIDEPM_HOME" "$TMPDIR"
           sh scripts/tests/install.sh
+      - name: Workspace tests
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.toolchain.outcome == 'success' && steps.lint.outcome == 'success' }}
+        run: |
+          exec 3<&- 6<&-
+          scratch=$(mktemp -d /tmp/op.XXXXXX)
+          trap 'timeout 30s rm -rf -- "$scratch" || true' EXIT
+          export OXIDEPM_HOME="$scratch/home" TMPDIR="$scratch/tmp"
+          mkdir -p "$OXIDEPM_HOME" "$TMPDIR"
           cargo test --workspace --no-fail-fast --locked
 
   msrv:
