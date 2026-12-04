@@ -111,12 +111,7 @@ impl Harness {
 
     /// Write an executable shell script into the harness directory.
     pub fn script(&self, file: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = self.tmp.path().join(file);
-        std::fs::write(&path, format!("#!/bin/sh\n{}\n", body)).expect("write script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod script");
-        path
+        write_script(self.dir(), file, body)
     }
 
     // ---- facade over the supervisor ------------------------------------------------------
@@ -392,6 +387,43 @@ impl Harness {
             .pid
             .unwrap_or_else(|| panic!("{name} has no pid"))
     }
+}
+
+fn write_script(dir: &Path, file: &str, body: &str) -> PathBuf {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.join(file);
+    let mut source = tempfile::NamedTempFile::new_in(dir).expect("create script source");
+    writeln!(source, "#!/bin/sh\n{body}").expect("write script source");
+    fixture::copy_executable(source.path(), &path);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod script");
+    path
+}
+
+#[test]
+fn fixture_scripts_can_be_executed_directly_and_rewritten() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = "script with spaces.sh";
+    for message in ["first", "second"] {
+        let body = format!("printf '%s\\n' '{message}'");
+        let path = write_script(dir.path(), file, &body);
+        assert_eq!(path, dir.path().join(file));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("#!/bin/sh\n{body}\n")
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let output = std::process::Command::new(path).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, format!("{message}\n").as_bytes());
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 impl Drop for Harness {

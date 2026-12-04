@@ -79,7 +79,7 @@ fn staged_bin_dir() -> &'static Path {
     .path()
 }
 
-fn copy_executable(source: &Path, destination: &Path) {
+pub(super) fn copy_executable(source: &Path, destination: &Path) {
     // Copy in a separate process so concurrent forks cannot inherit the write descriptor.
     let status = std::process::Command::new("cp")
         .arg("--")
