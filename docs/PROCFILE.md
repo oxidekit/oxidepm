@@ -45,3 +45,5 @@ the daemon's `PATH`. A custom Ruby script that buffers stdout can set
 `$stdout.sync = true` to make lines appear promptly in `oxidepm logs`.
 
 For day-to-day status and holds after starting your apps, see [Check processes, hold a start and approve an agent request](recipes/core-status-hold-approve.md).
+
+See also [Run a Rails 8 app from its Procfile.dev](recipes/rails-8-procfile.md).
