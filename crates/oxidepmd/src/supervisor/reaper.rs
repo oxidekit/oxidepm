@@ -738,8 +738,10 @@ impl Reaper {
     /// One wake-up of the tracking loop: look at the children of known processes, and read
     /// the whole process table when the cadence says it is due.
     fn tick(&self) {
-        let now = Instant::now();
-        let lists = child_lists_available();
+        self.tick_at(Instant::now(), child_lists_available());
+    }
+
+    fn tick_at(&self, now: Instant, lists: bool) {
         let due = {
             let mut jobs = self.jobs.lock();
             if jobs.is_empty() {
@@ -1094,5 +1096,113 @@ mod tests {
         child.wait().unwrap();
         finished.get_mut(&1).unwrap().finished = true;
         assert_ne!(interval(&cadence, &finished, true), SLOW_INTERVAL);
+    }
+
+    #[tokio::test]
+    async fn a_quiet_job_discovers_a_new_member_without_child_lists() {
+        use oxidepm_runtime::spawn::job_command;
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Child, Stdio};
+
+        struct FixtureJob(Child);
+
+        impl Drop for FixtureJob {
+            fn drop(&mut self) {
+                // Closing stdin lets both shells exit, including after a failed assertion.
+                let _ = self.0.wait();
+            }
+        }
+
+        let mut fixture = FixtureJob(
+            job_command("/bin/sh")
+                .into_std()
+                .args([
+                    "-eu",
+                    "-c",
+                    r#"
+printf 'ready\n'
+IFS= read -r unused
+/bin/sh -c 'printf "%s\n" "$$"; IFS= read -r unused || :'
+:
+"#,
+                ])
+                .stdin(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
+        let leader_pid = fixture.0.id();
+        let mut stdout = BufReader::new(fixture.0.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n");
+
+        // This test drives the ticks synchronously on the current-thread runtime.
+        let home = tempfile::tempdir().unwrap();
+        let reaper = Reaper::new(
+            CgroupMode::Off,
+            PidTable::new(home.path().join("pids.json")),
+        );
+        let app = App {
+            id: 1,
+            name: "quiet".into(),
+            auto: false,
+            grace: Duration::ZERO,
+            record_members: false,
+        };
+        let _watch = reaper.track(app, leader_pid, None).unwrap();
+        reaper.scan();
+        let index_reads = || reaper.index_reads.load(Ordering::Relaxed);
+        assert_eq!(index_reads(), 1);
+        let last_read = reaper.cadence.lock().last_read;
+        let quiet_since = last_read - SLOW_AFTER;
+        reaper.cadence.lock().last_change = quiet_since;
+        {
+            let mut jobs = reaper.jobs.lock();
+            let job = jobs.values_mut().next().unwrap();
+            assert!(job.scanned);
+            assert!(job.members.is_empty());
+            job.newest = quiet_since;
+        }
+
+        fixture
+            .0
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"start\n")
+            .unwrap();
+        line.clear();
+        stdout.read_line(&mut line).unwrap();
+        let member_pid = line.trim().parse().unwrap();
+        let member_stat = Process::read_stat(member_pid).unwrap();
+        assert_eq!(member_stat.parent, leader_pid);
+        assert_eq!(member_stat.session, i32::try_from(leader_pid).unwrap());
+        eprintln!(
+            "fixture leader {leader_pid}, child {member_pid}, parent {}, session {}",
+            member_stat.parent, member_stat.session
+        );
+
+        let due = last_read + SCAN_INTERVAL;
+        reaper.tick_at(due - Duration::from_millis(1), false);
+        assert_eq!(index_reads(), 1);
+        assert!(reaper
+            .jobs
+            .lock()
+            .values()
+            .next()
+            .unwrap()
+            .members
+            .is_empty());
+
+        reaper.tick_at(due, false);
+        assert_eq!(index_reads(), 2);
+        {
+            let jobs = reaper.jobs.lock();
+            let member = &jobs.values().next().unwrap().members[&member_pid];
+            assert_eq!(member.process.start, member_stat.start);
+            assert_eq!(member.via, ReapVia::Scan);
+        }
+        assert!(fixture.0.wait().unwrap().success());
     }
 }
