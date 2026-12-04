@@ -86,12 +86,8 @@ async fn run_daemon(check: bool) -> ExitCode {
         // a second signal cut the shutdown short
         Ok(RunExit::Forced) => ExitCode::from(130),
         Err(e) if is_already_running(&e) => {
-            // Not a failure of this daemon: the one that holds the lock is serving. A client
-            // that started us just waits for its socket.
-            eprintln!(
-                "oxidepmd is already running (lock held: {})",
-                paths.lock().display()
-            );
+            // Autostarting clients retry the socket after this exit.
+            eprintln!("oxidepmd is already running (daemon lock or socket is already in use)");
             ExitCode::from(EXIT_ALREADY_RUNNING as u8)
         }
         Err(e) => {

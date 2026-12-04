@@ -267,6 +267,10 @@ fn daemon_refuses_to_replace_a_socket_with_a_live_listener() {
     listener.accept().expect("accept daemon probe");
     let _stream = UnixStream::connect(&socket).expect("connect to original listener");
     listener.accept().expect("accept fresh client");
+    assert!(
+        stderr.contains("daemon lock or socket is already in use"),
+        "{stderr}"
+    );
 }
 
 fn live_daemons(home: &Path, binary: &Path) -> Vec<u32> {
