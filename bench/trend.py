@@ -9,6 +9,7 @@ MINUTE = 60
 HOUR = 60 * MINUTE
 DAY = 24 * HOUR
 MIN_SAMPLES = 30
+COMPRESSED_MIN_REAL_SPAN = MINUTE
 LATENCY_BUCKET = 2 * MINUTE
 P_LIMIT = 0.01
 DEFAULT_LIMITS = {
@@ -44,8 +45,11 @@ def mann_kendall(values):
 
 
 class Trend:
-    def __init__(self, window=2 * HOUR, warmup=15 * MINUTE, limits=None):
-        self.window = window
+    def __init__(self, window=2 * HOUR, warmup=15 * MINUTE, limits=None, time_scale=1):
+        # Timestamps and projections use workload time. Leave room in the
+        # window to collect a full minute of real observations after warm-up.
+        self.min_span = COMPRESSED_MIN_REAL_SPAN * time_scale if time_scale > 1 else 0
+        self.window = max(window, 2 * self.min_span)
         self.warmup = warmup
         self.limits = DEFAULT_LIMITS if limits is None else limits
         self.rows = deque()
@@ -76,6 +80,9 @@ class Trend:
             for start, values in buckets.items() if len(values) >= 2
         ]
 
+    def has_enough_observations(self, points):
+        return len(points) >= MIN_SAMPLES and points[-1][0] - points[0][0] >= self.min_span
+
     def threshold(self, metric, baseline):
         if metric == "rss":
             return min(baseline * self.limits["rss_percent"] / 100, self.limits["rss_mib"] * 1024)
@@ -90,7 +97,7 @@ class Trend:
         alarms = []
         for metric in ("rss", "fds", "threads", "disk", "latency"):
             points = self.points(metric, elapsed)
-            if len(points) < MIN_SAMPLES:
+            if not self.has_enough_observations(points):
                 continue
             values = [y for _, y in points]
             p = mann_kendall(values)

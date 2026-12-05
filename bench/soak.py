@@ -287,14 +287,13 @@ def next_tick(at, period, now):
     return at + max(1, math.floor((now - at) / period) + 1) * period
 
 
-def run_soak(args, run, rec, series, result):
+def run_soak(args, run, rec, series, result, trend):
     churn, crasher = args.apps, args.apps + 1
     replies = run.start({crasher: RESTART_SETTINGS})
     expected = registry(snapshot(run.manager))
     result["initial"] = verify_ready(run, replies, expected)
     ensure_ready(result["initial"])
 
-    trend = Trend(warmup=args.trend_warmup_seconds, limits=args.limits)
     scale = args.time_scale
     begin = time.monotonic()
     deadline = begin + args.duration_seconds
@@ -371,7 +370,9 @@ def run_soak(args, run, rec, series, result):
             if end != evaluated:
                 result["alarms"].extend(trend.evaluate(end))
             points = trend.points("rss", end)
-            result["rss_slope_kb_per_s"] = theil_sen(points) if len(points) >= MIN_SAMPLES else None
+            result["rss_slope_kb_per_s"] = (
+                theil_sen(points) if trend.has_enough_observations(points) else None
+            )
         result.update(first=first, last=last, status_first_hour=bench.summarize(first_hour),
                       status_last_hour=bench.summarize([value for _, value in last_hour]))
 
@@ -571,7 +572,9 @@ def main(argv=None, scenario="soak"):
                 ("bin_dir", "work", "out", "manager_cpus", "probe_cpus")}
     settings["fixture_restart_policy"] = RESTART_SETTINGS
     if scenario == "soak":
-        settings.update(trend_window_s=2 * HOUR, trend_evaluate_every_s=EVALUATE_EVERY,
+        trend = Trend(warmup=args.trend_warmup_seconds, limits=args.limits, time_scale=args.time_scale)
+        settings.update(trend_window_s=trend.window, trend_min_span_s=trend.min_span,
+                        trend_evaluate_every_s=EVALUATE_EVERY,
                         trend_min_samples=MIN_SAMPLES, series_segment_bytes=SERIES_LIMIT)
     else:
         settings["daemon_recovery_apps"] = 10
@@ -604,7 +607,7 @@ def main(argv=None, scenario="soak"):
         try:
             if scenario == "soak":
                 with Series(out / "series.jsonl") as series:
-                    run_soak(args, runs[0], rec, series, result)
+                    run_soak(args, runs[0], rec, series, result, trend)
             else:
                 run_recovery(args, *runs, rec, result)
         except (KeyboardInterrupt, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:

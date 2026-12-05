@@ -39,10 +39,24 @@ class Trends(unittest.TestCase):
             (167.633, 23760), (167.900, 23760), (168.217, 23760), (168.483, 23760),
             (168.767, 23760), (169.033, 23760), (169.334, 23760),
         ]
-        trend = Trend(warmup=120 * 600)
+        trend = Trend(warmup=120 * 600, time_scale=600)
         for elapsed, rss in samples:
             trend.add(elapsed * 600, {"rss": rss})
         self.assertEqual(trend.evaluate(samples[-1][0] * 600), [])
+
+    def test_sustained_fd_growth_alarms_at_both_scales(self):
+        for scale in (1, 600):
+            with self.subTest(scale=scale):
+                trend = Trend(warmup=0, time_scale=scale)
+                for elapsed in range(MINUTE):
+                    trend.add(elapsed * scale, {"fds": 90 + elapsed})
+                if scale > 1:
+                    self.assertEqual(trend.evaluate((MINUTE - 1) * scale), [])
+
+                trend.add(MINUTE * scale, {"fds": 90 + MINUTE})
+                alarms = trend.evaluate(MINUTE * scale)
+                self.assertEqual([alarm["alarm"] for alarm in alarms], ["trend.fds"])
+                self.assertEqual(alarms[0]["slope_per_s"], 1 / scale)
 
     def test_rss_leak_alarms_inside_the_first_window(self):
         rng = random.Random(51)

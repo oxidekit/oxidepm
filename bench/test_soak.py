@@ -94,6 +94,8 @@ class Soak(unittest.TestCase):
         trend = json.loads((out / "trend.json").read_text())
         self.assertGreaterEqual(trend["trend_samples"], 30)
         self.assertEqual(trend["alarms"], [])
+        summary = json.loads((out / "summary.json").read_text())
+        self.assertIsNone(summary["rss_slope_kb_per_s"])
         manifest = json.loads((out / "manifest.json").read_text())
         self.assertIsInstance(manifest["load_1m_start"], float)
         self.assertIsInstance(manifest["load_1m_end"], float)
