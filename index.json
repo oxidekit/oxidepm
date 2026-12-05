@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "sequence": 3,
-  "generated": "2026-11-26T07:06:00Z",
-  "expires": "2027-02-24T07:06:00Z",
+  "sequence": 4,
+  "generated": "2026-12-05T18:31:54Z",
+  "expires": "2027-03-05T18:31:54Z",
   "revoked": [],
   "adapters": [
     {
@@ -15,8 +15,8 @@
       "description": "Checks a project directory for dependencies, lockfiles, environment files and port conflicts. With --fix it installs Node dependencies and creates .env from a template; with --set-env it updates .env.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -24,33 +24,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-check-aarch64-apple-darwin.tar.gz",
-              "size": 419205,
-              "sha256": "631a5187317669efa18bdf385856ae080037daa654df78bbeb6d2308799fd1ec",
-              "exe_sha256": "51eece78a85294e5a677931b2eeea43a014363133598e75bbee5ef1cb29ce1f0",
-              "manifest_sha256": "f845db12c2afde3c335e428991fa3a6bf487410ebd3ec91fe92f8aee22fe6807"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-check-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 462327,
-              "sha256": "728ae1df438c6be5e0cb043d7442c5cb98d92283b5d24e244396f5e20d754e28",
-              "exe_sha256": "3fb11a23d90c28c216a6434ffbdce2ae1e0e0ef07ca0c949a0e0e068a31c4578",
-              "manifest_sha256": "f845db12c2afde3c335e428991fa3a6bf487410ebd3ec91fe92f8aee22fe6807"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-check-x86_64-apple-darwin.tar.gz",
-              "size": 447165,
-              "sha256": "87939737b912a70061afb737d1ee611788a97cbebc9f1a20cd5d3690bff44afd",
-              "exe_sha256": "a05e782c90932ef2f48f75c30a687420b8f5a5540b9596109f9892ed6dcb0529",
-              "manifest_sha256": "f845db12c2afde3c335e428991fa3a6bf487410ebd3ec91fe92f8aee22fe6807"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-check-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 482404,
+              "sha256": "d2ea2fd616f70b5d4e19d031f047a94468ce21548d43856c2c06daa0eff032f9",
+              "exe_sha256": "d2f2fc44891ce07168c74ea3f8fc3f8d452a1f0807bf46cd76498c849262773a",
+              "manifest_sha256": "f8866586d6dfcd1e92c6ecadb88b0a683c6f0908cdec04ad9c576f760db44706"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-check-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 488366,
-              "sha256": "6f1e1f6fc98182b89b717aa93d1941565836d9b44200632a3383ddb3139e72cb",
-              "exe_sha256": "900fe287a76088cd459ef037da05b4c17a9ce461cc92fc5f734ca37a8e333c48",
-              "manifest_sha256": "f845db12c2afde3c335e428991fa3a6bf487410ebd3ec91fe92f8aee22fe6807"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-check-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 512308,
+              "sha256": "48a294e1fa55fd36e9c9c3deb9169a9eec05546287686d58a507cf69d219ee7b",
+              "exe_sha256": "06d3c4b44d2389a591a24f07d601f33b4d637d24a86991cc69c011853494ae37",
+              "manifest_sha256": "f8866586d6dfcd1e92c6ecadb88b0a683c6f0908cdec04ad9c576f760db44706"
             }
           }
         }
@@ -66,8 +52,8 @@
       "description": "Provides the deploy (git pull, optional post-deploy command, remote oxidepm restart) and diff (remote git log, status and diff stat) commands over SSH. It has no daemon write access and writes nothing locally.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -75,33 +61,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-deploy-aarch64-apple-darwin.tar.gz",
-              "size": 419349,
-              "sha256": "399bba601d84dae718d1bdbda8e6a0b93cd30af347235a857b21f615fe7df0dc",
-              "exe_sha256": "0ecab33adae7b5b79d1be9666ef8504f17778af880c4dcf7668a4e65d0d37932",
-              "manifest_sha256": "5f0a58131c5f69d1f3167b6e2f30792539551e76069f2a9e96ebe24392aaa944"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-deploy-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 464382,
-              "sha256": "67f5eda0e18ac937e279323da0184f983e96e08124524a1424aa6e5706b06e46",
-              "exe_sha256": "ce9cc38372d1dce1df08182341c7585320162173e9156d13fe7ab32509408df1",
-              "manifest_sha256": "5f0a58131c5f69d1f3167b6e2f30792539551e76069f2a9e96ebe24392aaa944"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-deploy-x86_64-apple-darwin.tar.gz",
-              "size": 449400,
-              "sha256": "e80082938025a8be75058f8e1cbb4419122710e6eb33386bfee906824bafc1d3",
-              "exe_sha256": "a7ee838e76f4eb77bbe932725584c2ef252d50521f460a84a720ec1b786f8af7",
-              "manifest_sha256": "5f0a58131c5f69d1f3167b6e2f30792539551e76069f2a9e96ebe24392aaa944"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-deploy-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 491577,
+              "sha256": "832f3c9d68dfe4fa5aa43c207799df4fe41b10a47a05043b0b2c6d8a9a204985",
+              "exe_sha256": "85efb626be6e2a8537fc642e965210d681c1c191a739c005ef90401163b91644",
+              "manifest_sha256": "88af2cb5ce0f7576046ff3ccbe1d7df1fdb9f80cb3abea914e7d4f542305c9d3"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-deploy-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 494444,
-              "sha256": "7a7d6ab6e92a70602c3f37ddb5fe1ed24bcba9f2dc5087e07d867f6e4f30d229",
-              "exe_sha256": "5944583bf4d0f60d75a7b7fb49136a6bd8ac34e59eb902b586b493ffe4510c93",
-              "manifest_sha256": "5f0a58131c5f69d1f3167b6e2f30792539551e76069f2a9e96ebe24392aaa944"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-deploy-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 525197,
+              "sha256": "0f4bc71c5d551577d480342521c28a54a96b1aba5b23884d1d93fbc0e3071d22",
+              "exe_sha256": "0e5304228a5e2f46d2d7066fe65bca806ddb7d5a6dcb5ba13cf3df780d3d471d",
+              "manifest_sha256": "88af2cb5ce0f7576046ff3ccbe1d7df1fdb9f80cb3abea914e7d4f542305c9d3"
             }
           }
         }
@@ -117,8 +89,8 @@
       "description": "Serves /metrics in the Prometheus text format on 127.0.0.1:9616. On each scrape it asks the daemon for the status of the apps (read access only) and never touches them. It listens on loopback unless its config.toml says otherwise, and any other address needs an access key in that file. If the daemon cannot be reached the answer is HTTP 503 and oxidepm_up 0.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -126,33 +98,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-exporter-prometheus-aarch64-apple-darwin.tar.gz",
-              "size": 603481,
-              "sha256": "b15e0521acc0ad2f6f3c5b27c11214eaf98988795ef55e5ce7efe125d205f0cf",
-              "exe_sha256": "2ccf1352f7662acf4c16b1de50032fe0df237f48482e947ecad72bbc841598ef",
-              "manifest_sha256": "b729994f060f955a5fb23c9b760c949a429b3ede923e4020bf394c06c9e90c10"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-exporter-prometheus-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 645366,
-              "sha256": "15e025447dd7dd1cf977d144cd246234dd4d446f63cebeaf299f4996741f9f20",
-              "exe_sha256": "200866550d6194b04aafd606f16aa80385da9e2285a5edad7bbad34130199870",
-              "manifest_sha256": "b729994f060f955a5fb23c9b760c949a429b3ede923e4020bf394c06c9e90c10"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-exporter-prometheus-x86_64-apple-darwin.tar.gz",
-              "size": 636738,
-              "sha256": "66c85f1155a11ba8b8195f31fb9965dc4f0da022c12634743257693b899edc3e",
-              "exe_sha256": "cf20a6ae1a237ef0a980c0bdf150fb5c6efdc30cec06b9d57df6384249ba2106",
-              "manifest_sha256": "b729994f060f955a5fb23c9b760c949a429b3ede923e4020bf394c06c9e90c10"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-exporter-prometheus-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 666466,
+              "sha256": "6a95fe46ddf5c159719e193d7fdd687b7ad1b83f6e9165b00351429b7e7192a7",
+              "exe_sha256": "adc96e47c53470f76c4ce27812d50a8e0b0e5c8ce6c5894a4a5bf8710a84d366",
+              "manifest_sha256": "873cac1953fbf305f1adc554b0e23d19ff41a7bc72f81416167de4a2e2676233"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-exporter-prometheus-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 679950,
-              "sha256": "3c36d3e868f05080a6b4833d4b4bdd1f3676f34cbf68b01fb929b34a48da55d2",
-              "exe_sha256": "c0b12538faa4e192a6ac56593080e39611e481b82d676da97a53ba6d7f73a6d3",
-              "manifest_sha256": "b729994f060f955a5fb23c9b760c949a429b3ede923e4020bf394c06c9e90c10"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-exporter-prometheus-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 706515,
+              "sha256": "c7926992847ca6af3d09b5c75a19ad29234c9a101854a1cf5715f560016b6bc9",
+              "exe_sha256": "e5bd0367fc7f0eface0766e603eb2a3b6ed8d612773125a31209ccf6e465ee69",
+              "manifest_sha256": "873cac1953fbf305f1adc554b0e23d19ff41a7bc72f81416167de4a2e2676233"
             }
           }
         }
@@ -168,8 +126,8 @@
       "description": "Clones an HTTPS or SSH repository into its own state directory, prints the exact commit, and returns a launch spec for the CLI to start. It has read-only access to the daemon and writes only to its state directory. Subprocess execution is unrestricted so Git can use its transport helpers and optional npm installs can run. Dependency lifecycle scripts are disabled unless requested.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -177,33 +135,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-git-start-aarch64-apple-darwin.tar.gz",
-              "size": 540801,
-              "sha256": "d2ecddfa598069fc4c6e32527a6df5969c4f646d347e977ac4e4dc75bd470041",
-              "exe_sha256": "4636a1964c5c5a4b86a4b59586260e15c840b18eafe6b74f81b6365e27831f05",
-              "manifest_sha256": "f4fe1392df7a42103676ce7c7711e637c73d1e24b2ff5991012e9d20a977122a"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-git-start-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 585985,
-              "sha256": "c4590662b4cd778f1ba75db20978114e5643b6f5ff5ca648904043ee5440b07f",
-              "exe_sha256": "8b99c426fe032e01c8a2d5b7e4fe48482db259d18dac8e8f919f834764b8536c",
-              "manifest_sha256": "f4fe1392df7a42103676ce7c7711e637c73d1e24b2ff5991012e9d20a977122a"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-git-start-x86_64-apple-darwin.tar.gz",
-              "size": 575584,
-              "sha256": "65e88c1b0e48deb6b378ec1844ddcbb02add8983f36f2d3bee20b687ac2b6884",
-              "exe_sha256": "99083cc247899519aae29ccc8d27ff5a79cb472220d93bda9f84062b8d52923e",
-              "manifest_sha256": "f4fe1392df7a42103676ce7c7711e637c73d1e24b2ff5991012e9d20a977122a"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-git-start-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 605978,
+              "sha256": "224347521aa663db08604ca871e20cc08a5dad457a05933334b6a4afb2cfa302",
+              "exe_sha256": "0e6721ef07a0c8baefca0d1e05c8899b14b1a52aa7df7673d1f90aa3828346b6",
+              "manifest_sha256": "c8cdb4d12a5c813f800b348b9f44598ae785f2f7831a5cc6334efa829fa0aa45"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-git-start-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 623519,
-              "sha256": "f1520f39a642352ba817283832a34a81b93fa9c9774d4a6f8673753cf717f94d",
-              "exe_sha256": "e5dc55fe56042a1142f63bbdaf8441abe6213626c8133b69d445f02b24e079e1",
-              "manifest_sha256": "f4fe1392df7a42103676ce7c7711e637c73d1e24b2ff5991012e9d20a977122a"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-git-start-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 646171,
+              "sha256": "4ca08f1e73eb9c036a28e468d2246c372675b6a2fee7bb347867c5bd04dae5a2",
+              "exe_sha256": "53e62a34d1469dab3aee3425fd362805fe47f698c06f03a39a843b6f0b684f38",
+              "manifest_sha256": "c8cdb4d12a5c813f800b348b9f44598ae785f2f7831a5cc6334efa829fa0aa45"
             }
           }
         }
@@ -219,8 +163,8 @@
       "description": "Detects Cargo, Node.js, Python and Go projects in the current directory and writes a validated oxidepm.config.toml. It has no network access and spawns no programs.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -228,33 +172,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-init-aarch64-apple-darwin.tar.gz",
-              "size": 678289,
-              "sha256": "a3ffc9172930390a47b607dc9872bc4b63abedea7aee0a0dcbe0511762e42c02",
-              "exe_sha256": "d38a353ae221ff84107b02f7e1930a3575db1401f939562d3f4d0687f84c654e",
-              "manifest_sha256": "2d0e8bc2120c872d40c28438736f6552631b3c5065ee722fb2366e861360215e"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-init-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 718123,
-              "sha256": "921ff008d2c8938051f4d387bbd560d5498dd91c4c3bddcb6cc0cdf10681a084",
-              "exe_sha256": "f300e314d0577f1e123d3b529650987ed416de57b045c60722386277b021ba92",
-              "manifest_sha256": "2d0e8bc2120c872d40c28438736f6552631b3c5065ee722fb2366e861360215e"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-init-x86_64-apple-darwin.tar.gz",
-              "size": 728553,
-              "sha256": "61105b0aad34bc6e667ff6e27d7225f07bcfdee6e55506d6605718d1c71f094a",
-              "exe_sha256": "23b5fa86c97cae0b897c80445b4c3c7a17f2225041450bf0c0f326238a62e1fb",
-              "manifest_sha256": "2d0e8bc2120c872d40c28438736f6552631b3c5065ee722fb2366e861360215e"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-init-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 750491,
+              "sha256": "df713544f589207339104c54db505624adfca1e29f84b6ebf31546e1c7bc711b",
+              "exe_sha256": "10ce02886e6d4f62ce2c3fea430d73c177e5e2c4cca70b6b2fd99840afcea620",
+              "manifest_sha256": "7d041b236ec9dd4e9ab521a8f831c196b67736a3b66f819270c0c29baf37531b"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-init-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 775075,
-              "sha256": "1361f2d713295206798bdef02ead60e97bff0256ebfa40e5da412130fd8e0966",
-              "exe_sha256": "66a702c115581dc4a552c3dccfb2e21a6a6c7aab85648ded5d470854a80df37d",
-              "manifest_sha256": "2d0e8bc2120c872d40c28438736f6552631b3c5065ee722fb2366e861360215e"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-init-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 813402,
+              "sha256": "b5f7eee59cb9daf10429114b6afd9033985abdf8d2921c0c361c0575f4f06b90",
+              "exe_sha256": "a9ea6d9febba144fb2ef1a78aef09fbb6f664706a538684035e8fd50e76308f1",
+              "manifest_sha256": "7d041b236ec9dd4e9ab521a8f831c196b67736a3b66f819270c0c29baf37531b"
             }
           }
         }
@@ -270,8 +200,8 @@
       "description": "Sends a message to the channels you configure when an app starts, stops, restarts, crashes, loops, goes over its memory limit or fails its health check. It reads only those events and its own config.toml, and it never touches your apps.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -279,33 +209,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-notifier-aarch64-apple-darwin.tar.gz",
-              "size": 1767276,
-              "sha256": "a261a9e3919d007105cd53ef84410861b1f1706816930d5fcc48768bec94d24e",
-              "exe_sha256": "cc179529a6eb0e349df236a37bb3ddf0a71f29eb7398f1e45cb42983ad443929",
-              "manifest_sha256": "0d831211a18f037a1f3b423be4ae2f5f07a3a33fb0e95ef3ce2d19c637809228"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-notifier-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 1874054,
-              "sha256": "84a6486ee549621984fdc0d9a260a0f26c1be9c86807f7059db0c710eea96fbc",
-              "exe_sha256": "af71dee7bc1ee12e0d10ce9bc6d8ecf991ce710f5007012711e86ba8250b6b94",
-              "manifest_sha256": "0d831211a18f037a1f3b423be4ae2f5f07a3a33fb0e95ef3ce2d19c637809228"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-notifier-x86_64-apple-darwin.tar.gz",
-              "size": 1888583,
-              "sha256": "7dca55faaaf3bb4b29ac3ee7d31757f9d50f30dd132abdff63ad0ecd9536d3b2",
-              "exe_sha256": "e4489c6b5e68ba13549d4e0f2d17633944ef0ade9669cd7737e585f854bca011",
-              "manifest_sha256": "0d831211a18f037a1f3b423be4ae2f5f07a3a33fb0e95ef3ce2d19c637809228"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-notifier-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 1938225,
+              "sha256": "a91f47665cd4fedbd8e519cf2159328b7fd2c16440c7c87fb52ceb5b82b7e867",
+              "exe_sha256": "14b8f6809725d4eca2f228dd12ffac84a3819a59b4874b2fd4e16dd203db5401",
+              "manifest_sha256": "7bc3adf84c02d59c079ca50314c450326109826b533b238a18f6e0d12956b753"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-notifier-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 1985169,
-              "sha256": "fb055059c932aa921f4882de7f3a2d6fc633db047e149f7279f2bd8f5a0c80d6",
-              "exe_sha256": "3dd77313686e269f32a8d4a6e917a1472c77ed2fcfdb686c0036f738ed9eb7f6",
-              "manifest_sha256": "0d831211a18f037a1f3b423be4ae2f5f07a3a33fb0e95ef3ce2d19c637809228"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-notifier-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 2061164,
+              "sha256": "8e88939a9ef04954d458e120e8ae78fc27a1371b3cbe82237cd5b3c81f626925",
+              "exe_sha256": "8cc1b2f334ad5636a4a1b3ebbd2657361bff2322d55111b6b2ff8cd3845198da",
+              "manifest_sha256": "7bc3adf84c02d59c079ca50314c450326109826b533b238a18f6e0d12956b753"
             }
           }
         }
@@ -321,8 +237,8 @@
       "description": "Provides the go runtime: the app is started with go run. It tells OxidePM what to run and OxidePM runs it; this adapter starts nothing, reads none of your files and has no network.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -330,33 +246,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-go-aarch64-apple-darwin.tar.gz",
-              "size": 372125,
-              "sha256": "7955859ac6106dcd31154442e4f2c0655b06da6ea09ab9902769cb6b778d2a9c",
-              "exe_sha256": "6f71dc5f939c38265ff1a0ba389c21eb0b947202c22d3ec669ca799a9ff4e16a",
-              "manifest_sha256": "f97cec12e2adb0b293b00353f516c27853d89bee5d064d9d587ab4fbf8f140e0"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-go-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 411413,
-              "sha256": "c4e1d772ff2279f50fae273d285e67c249fa169d13c3416a07d141a697b5a9f3",
-              "exe_sha256": "4952db8388fbe1924acbbc808f6eca5c3d73b18b074d629ad06443dbb40956b2",
-              "manifest_sha256": "f97cec12e2adb0b293b00353f516c27853d89bee5d064d9d587ab4fbf8f140e0"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-go-x86_64-apple-darwin.tar.gz",
-              "size": 398223,
-              "sha256": "4a6559374e9a7648676a1158f0b3abe87ecf33ed3d9d97d4671fd7284362466d",
-              "exe_sha256": "15b82fb6d3fda276494d2d013c8ebcafe52f401531e56aba8f9f8b90e0b1dd1f",
-              "manifest_sha256": "f97cec12e2adb0b293b00353f516c27853d89bee5d064d9d587ab4fbf8f140e0"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-go-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 431174,
+              "sha256": "521b2c5ded9226453d7e285c99484e2441fc87cebd1c22d8bec862c6f8d2440a",
+              "exe_sha256": "47d3c096073b7a693fdca5135f865445f03dcae1455968d8e2d9808d1f6b9433",
+              "manifest_sha256": "8c01060ae50549e47034e6b16ead37b766b272061fa7b38ab242f0211c6f48bc"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-go-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 434686,
-              "sha256": "cdba239d78c7c8f5eb5a43c5ba6fffac5d21e6649b87cd06a72b18ed6de0a278",
-              "exe_sha256": "7d6238f8a22265bad793f89bc57fe8b0312d4880e7339043e809e5ada704a61a",
-              "manifest_sha256": "f97cec12e2adb0b293b00353f516c27853d89bee5d064d9d587ab4fbf8f140e0"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-go-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 458422,
+              "sha256": "4bea1f01117100e438c367b12e65cfb9a1313ddf1a91a956e2142918a00d7009",
+              "exe_sha256": "f714e9a4457c386a152b1e7b3f8c86ea51ac7bc5e06896fe97416938a1c588cf",
+              "manifest_sha256": "8c01060ae50549e47034e6b16ead37b766b272061fa7b38ab242f0211c6f48bc"
             }
           }
         }
@@ -372,8 +274,8 @@
       "description": "Provides the node, npm, pnpm and yarn runtimes. It tells OxidePM what to run for an app, and OxidePM runs it; this adapter starts nothing, reads none of your files and has no network.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -381,33 +283,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-node-aarch64-apple-darwin.tar.gz",
-              "size": 372814,
-              "sha256": "e78eb92d3a666f1d61b8acc051567515dc0259a4ff80747c93015516dd646c8b",
-              "exe_sha256": "bcc0de9e39b6fe61f7397ab66ec5ced9de8346861a2bef71fc6fbe20471d4816",
-              "manifest_sha256": "5f792092b715feb6fb62dbaa8e61b85c826bb4b8a5619a138811bb5f3efbe7b5"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-node-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 412277,
-              "sha256": "ead2282a14293802551bf26d11fffb1fad7ec21bef6e745e95dbe876dfb2dd3f",
-              "exe_sha256": "6e94a0c14770bf8d51da9ebbe470fe46e60b2661b329d1f55c4d39426a2b9f88",
-              "manifest_sha256": "5f792092b715feb6fb62dbaa8e61b85c826bb4b8a5619a138811bb5f3efbe7b5"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-node-x86_64-apple-darwin.tar.gz",
-              "size": 398834,
-              "sha256": "c3630f308c2f993adbf37651c091c09ad3a614d97d2e83676f63ac058ae67c1b",
-              "exe_sha256": "47eee7265887f7092ac3d73c9dd955498f383b08bd62fe42edd8d3b69aab0e1c",
-              "manifest_sha256": "5f792092b715feb6fb62dbaa8e61b85c826bb4b8a5619a138811bb5f3efbe7b5"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-node-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 432178,
+              "sha256": "94c87dbb5a2d8c42c5644654d25ba398a1dfc26bf8c2c6dfa2b89e444ea49f42",
+              "exe_sha256": "25275d428dcffc98567d5591a52d404f6ac76e07d6baa3081a734097e0f657d0",
+              "manifest_sha256": "e74fd2b7adc35b8882daf523cdc5631cbe689eb8e9c8e9833c96605a4da6a49a"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-node-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 435475,
-              "sha256": "b4d093bb73a44d0d6c319196ec87c850a443ae97fc524b64251d095a25841620",
-              "exe_sha256": "ead37011be37acf5f72d3736d510897d30f377cbbfe9014cf3b9e3bd348812dc",
-              "manifest_sha256": "5f792092b715feb6fb62dbaa8e61b85c826bb4b8a5619a138811bb5f3efbe7b5"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-node-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 459244,
+              "sha256": "e78882ff37d8cbdc2316660ed1f62789b8ed23ff647013dfb6219c6730ae8bea",
+              "exe_sha256": "84b4d8a3e81dac2112f23dbadfd65cce2d95d22f6b3e1615976315c4491adcd7",
+              "manifest_sha256": "e74fd2b7adc35b8882daf523cdc5631cbe689eb8e9c8e9833c96605a4da6a49a"
             }
           }
         }
@@ -423,8 +311,8 @@
       "description": "Provides the python runtime. It tells OxidePM which interpreter to run (the project's venv or .venv when there is one, else python3, else python) and with what, and OxidePM runs it; to find the virtualenv it has OxidePM run the system's python for a moment. This adapter starts nothing itself, reads none of your files and has no network.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -432,33 +320,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-python-aarch64-apple-darwin.tar.gz",
-              "size": 376638,
-              "sha256": "45bccca15c67fc14d47531c45069e276d7793bc33c4ef1e0ef4aa3c23122a408",
-              "exe_sha256": "e7dbe8cbf2fdd6c99ac07daf3db6f287e771762c86526c4d5850732c465c9e95",
-              "manifest_sha256": "0d363f94745e4523ebded300fb47a30ce412d47be7e6b15e941539c50df48708"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-python-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 415019,
-              "sha256": "7b625ae7d7ecd0aa5fb5c42543d38560c2aa98badb029e131f813db608350aa5",
-              "exe_sha256": "bea385b5b13465de1f89c9e89b6e4abf6e6f85f119fdbd70a02901d72c7ca4e5",
-              "manifest_sha256": "0d363f94745e4523ebded300fb47a30ce412d47be7e6b15e941539c50df48708"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-python-x86_64-apple-darwin.tar.gz",
-              "size": 402548,
-              "sha256": "e501a8d113d7078ada3b4ecf2d3a95145a46270ffe067bb934606324bf36bea3",
-              "exe_sha256": "ea31f0e66cf1cfb5dff9e251008633ec4d49c8ad4b4ea9721a869c9993b1082d",
-              "manifest_sha256": "0d363f94745e4523ebded300fb47a30ce412d47be7e6b15e941539c50df48708"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-python-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 435353,
+              "sha256": "164b866d330f476c92478b3c13716684627d589ea9d60b1ccb8ec57d331be9b0",
+              "exe_sha256": "9a2acf0febc2e873f2f5cc5985289c443e35a7626dca29c412ef032f4043b5d4",
+              "manifest_sha256": "3d19871dc24513ffaa04d91ae4bb0c4f8e430d29941edbe5fc85719bfea9b667"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-python-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 438867,
-              "sha256": "f68d6b047feeceb55c821eac2606e0d8d708efa2a5e493d6b5cae049c7dafdb5",
-              "exe_sha256": "4f11244dbcb60a96fd3535666a17076de6397572375224dabd7de18e20cde502",
-              "manifest_sha256": "0d363f94745e4523ebded300fb47a30ce412d47be7e6b15e941539c50df48708"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-python-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 462503,
+              "sha256": "674355fe709b3f8d0934c8eb112a8858acb37c787f4e39856f4813cf1ce8f9a3",
+              "exe_sha256": "34bb3ec323ff44dafe139a04d2c3ecbbb60148955926358f2d8d5aa92ff2b47f",
+              "manifest_sha256": "3d19871dc24513ffaa04d91ae4bb0c4f8e430d29941edbe5fc85719bfea9b667"
             }
           }
         }
@@ -474,8 +348,8 @@
       "description": "Provides the rust runtime (one .rs file, compiled with rustc) and the cargo runtime (a Cargo project, built in release mode; cargo metadata tells which binary and where). It tells OxidePM which programs to run and OxidePM runs them, with your app's environment and a time limit; this adapter starts nothing itself, reads none of your files and has no network. The programs it asks for are cargo and rustc, and the binary they build.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -483,33 +357,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-rust-aarch64-apple-darwin.tar.gz",
-              "size": 384792,
-              "sha256": "8c23e54b4402cdcd2a4fe8f5c397a20628f7d582f8b97ad9347eb73fe1acbe60",
-              "exe_sha256": "0ff98389e6a4644433622a7d4705c4563a373239a8601eb0dcb0aae24ba07dba",
-              "manifest_sha256": "dad920e6a746e912e21796e4cee5323128f5fe64fae6672bc8e0538d47bc950d"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-rust-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 423685,
-              "sha256": "88e8dbfe5fed81b025a110ca3ff6fdf2fbb4896dbc6cd71f0265c1b972c73b4b",
-              "exe_sha256": "0766a6a476bfd70c7e9f8ba4f249fd6de12f8a083b29aa856f524769e1f14447",
-              "manifest_sha256": "dad920e6a746e912e21796e4cee5323128f5fe64fae6672bc8e0538d47bc950d"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-rust-x86_64-apple-darwin.tar.gz",
-              "size": 410873,
-              "sha256": "9110d6133b8e6628a34c6f89f4cf6272cc3a1292bc4cdb616f63fdaed75e918a",
-              "exe_sha256": "ad2ef629d832ae8da9667145e2bc1c7c6cc1b4f386c193404a81afd0248f8c3a",
-              "manifest_sha256": "dad920e6a746e912e21796e4cee5323128f5fe64fae6672bc8e0538d47bc950d"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-rust-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 442969,
+              "sha256": "515fde606a85286a41dc3bcb1883b40d4830143e863e8d3dd4c978edcabd1a12",
+              "exe_sha256": "e4f9c5ed6c0c22516ee220c304a269bcfd917cd8f0d409ceb3b4d1cd4cbd5651",
+              "manifest_sha256": "1590bced8977684c10a40a0552bb8e691790f09fc9b1f3e6aa9de313b4594163"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-runtime-rust-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 448121,
-              "sha256": "77b5aaf608c4d45afb30873ac726e747d74d1d4ebe10ac87aa3ede18bd5f9014",
-              "exe_sha256": "ee10566aa63d26197779788d7285febf2c9b60a7f9ef7df52037542425edc87d",
-              "manifest_sha256": "dad920e6a746e912e21796e4cee5323128f5fe64fae6672bc8e0538d47bc950d"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-rust-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 471673,
+              "sha256": "dbc102710ff6993900a095f32a5571c44457978d5694dd9622a73359bf8570df",
+              "exe_sha256": "93b03921ca7cedb1f8920ad7eeb8bac42ef23141e29b34cf59607b410a1cff26",
+              "manifest_sha256": "1590bced8977684c10a40a0552bb8e691790f09fc9b1f3e6aa9de313b4594163"
             }
           }
         }
@@ -525,8 +385,8 @@
       "description": "oxidepm monit opens a full-screen dashboard on your terminal: the apps with their state, CPU and memory, the details of the selected app, and its recent log lines. Stopping and restarting an app asks for y or n first. It can stop and restart apps (the lifecycle level), nothing else, and it runs only while the dashboard is open.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -534,33 +394,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-ui-tui-aarch64-apple-darwin.tar.gz",
-              "size": 634092,
-              "sha256": "75ce96879332100655101af438e3337ae5d9e2d5ba6e43d0ca6604cf79b4d7e4",
-              "exe_sha256": "12c0998ad4c232c08da7a0d40d92534ed257d8c57fbeed6a12d6af48bdf700f8",
-              "manifest_sha256": "dd82b171a502314a1ecb15ac78ba8bc8428909f56707ea10039c89d44fae3cdb"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-ui-tui-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 678085,
-              "sha256": "25ca58933b2bd6ec48c483acec1e00b4a6190f4f0eb4ba332fc02c8afa4bb4bd",
-              "exe_sha256": "573497feeec8842727fb1c5553b6e92c7786557daf44fffc45aed3e19d9cd562",
-              "manifest_sha256": "dd82b171a502314a1ecb15ac78ba8bc8428909f56707ea10039c89d44fae3cdb"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-ui-tui-x86_64-apple-darwin.tar.gz",
-              "size": 674337,
-              "sha256": "a762889e668011aeb066ca706a9493941beff2880b3f4a8aed419da7bb673e64",
-              "exe_sha256": "f4fda3f4143f07df4f5114bc5243f0870bc0b765967fa6ad18304bb88f353c42",
-              "manifest_sha256": "dd82b171a502314a1ecb15ac78ba8bc8428909f56707ea10039c89d44fae3cdb"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-ui-tui-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 703049,
+              "sha256": "4e3b99a6f11517c143e4df9ec264efba652bb1e67daef3ea0c89b9a90d3aa7e6",
+              "exe_sha256": "9e48432098d25cac33f8a864b8714f02cca003343d8f396d896d7ec888f65e3d",
+              "manifest_sha256": "8c8a8e0abd67e3eea3a4f985b4b22c202bbec68ee605e8963a1ea717190fac6e"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-ui-tui-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 722492,
-              "sha256": "1cc8ecef0860f8907670751a04196bbba13454dfd2a77b8e8fd3430f44c60ba9",
-              "exe_sha256": "20b16444b7476f8761d278f3bb23ff2dbf9a6949abe2153b7c9e056d1730bae8",
-              "manifest_sha256": "dd82b171a502314a1ecb15ac78ba8bc8428909f56707ea10039c89d44fae3cdb"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-ui-tui-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 751121,
+              "sha256": "b4181db7bdc985514802105bf516d4e07ca7f814880c357d64388cda38c0bd6a",
+              "exe_sha256": "2e4d72515bb499f09f1cf245765d5277af42612b341c3e0eefdee19340071af3",
+              "manifest_sha256": "8c8a8e0abd67e3eea3a4f985b4b22c202bbec68ee605e8963a1ea717190fac6e"
             }
           }
         }
@@ -576,8 +422,8 @@
       "description": "Serves a REST API and a WebSocket on 127.0.0.1:9615 for showing, restarting, stopping and reloading the apps that list ui-web under adapters. Every request, loopback included, needs an access key that is generated into its config.toml the first time it starts; the Host and Origin headers are checked; the WebSocket carries the daemon's lifecycle events. By default it cannot create or delete apps or flush logs. There is no TLS: put a proxy in front for anything but a trusted network.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -585,33 +431,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-ui-web-aarch64-apple-darwin.tar.gz",
-              "size": 898179,
-              "sha256": "3968b99d9807db1a82bcd19fd87de377a2f7979fe7c9312a608dd4e78bb4c676",
-              "exe_sha256": "ffb64b7c7c2ef4feaede99a4ea7adc26e05c78f728cc4c27a5b1aaa476a9b147",
-              "manifest_sha256": "a01c812e998ae9089557d6e99de0c6134cfa04fda401e80ba7bfa53265a49c6e"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-ui-web-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 950590,
-              "sha256": "128220fb5ce4580f0375a9541899764dca571a98fc95dd6149c95c3f46265cc0",
-              "exe_sha256": "7ecf0e3bbae490c45ea071d097bacc9a8886fa7f786d5995341c0fe77dbf8799",
-              "manifest_sha256": "a01c812e998ae9089557d6e99de0c6134cfa04fda401e80ba7bfa53265a49c6e"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-ui-web-x86_64-apple-darwin.tar.gz",
-              "size": 957679,
-              "sha256": "1788cfa0da5c4c491ed697718d9f67e0131231e89abcb49bc3e176dd384f0c1d",
-              "exe_sha256": "3402d010e2e9857f3e2436b7c2d347de0884ffb7defd72d7d5bce1d615e42321",
-              "manifest_sha256": "a01c812e998ae9089557d6e99de0c6134cfa04fda401e80ba7bfa53265a49c6e"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-ui-web-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 1253122,
+              "sha256": "5bb207295ab6d83fd1f73c50c40a557db3bb0612b445351bb33395fd1a722da0",
+              "exe_sha256": "1ed1c4b9801d57a3696ef77205763cb36449593efd58417261c2d04f13b47843",
+              "manifest_sha256": "e05fb4ee238156ba9449373ff4ae6034ecf364aa23fd0b6fb5cd18a0a96e0631"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-ui-web-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 1013467,
-              "sha256": "9d271b5576c971e9b3cfdc0c3e6be488d1bc4336c63555861c281c2a07848edd",
-              "exe_sha256": "fa370a98dd8e55f3c29824d8cb66cd161a527d4f042336b09164d403f3ff1e1d",
-              "manifest_sha256": "a01c812e998ae9089557d6e99de0c6134cfa04fda401e80ba7bfa53265a49c6e"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-ui-web-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 1340688,
+              "sha256": "f20465da9c429014cfcfbac7547411f1e580f5bd72b320f000e1b8c0b41a5d91",
+              "exe_sha256": "beff89f63a8ab68b9a50552137491b81d8b631427f84175c46972e116c8c2e9d",
+              "manifest_sha256": "e05fb4ee238156ba9449373ff4ae6034ecf364aa23fd0b6fb5cd18a0a96e0631"
             }
           }
         }
@@ -627,8 +459,8 @@
       "description": "Watches the directories an app lists under adapters.watch (paths, ignore, debounce_ms) and restarts that app, and only that app, after a trailing debounce window. It has no network, spawns no programs and writes nothing.",
       "releases": [
         {
-          "version": "0.4.0",
-          "released": "2026-11-26",
+          "version": "0.5.0",
+          "released": "2026-12-05",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -636,33 +468,19 @@
           "yanked": false,
           "yank_reason": null,
           "artifacts": {
-            "aarch64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-watch-aarch64-apple-darwin.tar.gz",
-              "size": 458600,
-              "sha256": "0a88029a3f639272d0174aee4d350d5b47b90c3452d2b85bcad304d046e6a3f3",
-              "exe_sha256": "0af00a3fdc86629f5add9e24e3827b4a5160c374b494333ce6a37f35c269d77e",
-              "manifest_sha256": "6ce8b92af96fe0f06bf32a104e5ddd4df1a7c79760cc661ba3eb98d8be2e3434"
-            },
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-watch-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 531699,
-              "sha256": "3b607d47d287b41ba7311edc801fd6c3e5b4f8cd8b7f3dcb3296868fdaeb7eaa",
-              "exe_sha256": "624a056dc12b4b0cb2bfab242386ab232a918976c884bd78ed10856466a3a9ab",
-              "manifest_sha256": "6ce8b92af96fe0f06bf32a104e5ddd4df1a7c79760cc661ba3eb98d8be2e3434"
-            },
-            "x86_64-apple-darwin": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-watch-x86_64-apple-darwin.tar.gz",
-              "size": 491411,
-              "sha256": "ac751930d37eab5f5c61fd17f3ff29bd92b64d8b051b29579413d397fbf12e62",
-              "exe_sha256": "d8c0665b9d1ae4fe113f5e52187794d800b141a888a1834f14b619a5aa6aadd0",
-              "manifest_sha256": "6ce8b92af96fe0f06bf32a104e5ddd4df1a7c79760cc661ba3eb98d8be2e3434"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-watch-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 553025,
+              "sha256": "360a163479f18753249a3b1eda8703a97dd0207b91e451276d1658ed7d007401",
+              "exe_sha256": "b00f7c5ebb3387df9166cd290415107b4dafd9fcde94a3ec6387ab99beb83ab7",
+              "manifest_sha256": "3ac13735b6319e7d4a4692c6a199c9fae1b08ae51c5008c4e115273b00407a82"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.4.0/oxidepm-adapter-watch-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 565326,
-              "sha256": "bd98b2e85e29528fde6e1b26e541b1c74197e58e0dd23b7751eb623bb61a0154",
-              "exe_sha256": "134b3ed3a3f39847d5e86f368d8e51d9f8c8be18d0e2b67824a69fcb7187f0df",
-              "manifest_sha256": "6ce8b92af96fe0f06bf32a104e5ddd4df1a7c79760cc661ba3eb98d8be2e3434"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-watch-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 590796,
+              "sha256": "4c8477f8995814e573e4ec916263caa08f2b24ff8cd4ab8874f5480b7cf3396b",
+              "exe_sha256": "084d2e13636910fbefc9635e785ba1da4b34297ea546bb020a8eac584f573f54",
+              "manifest_sha256": "3ac13735b6319e7d4a4692c6a199c9fae1b08ae51c5008c4e115273b00407a82"
             }
           }
         }
