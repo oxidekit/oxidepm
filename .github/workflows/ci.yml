@@ -17,7 +17,7 @@ env:
 
 jobs:
   ci:
-    if: github.event_name != 'schedule'
+    # Also runs on the weekly schedule, so prod is retested on current runner images.
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
