@@ -25,6 +25,25 @@ class Trends(unittest.TestCase):
         rng = random.Random(43)
         self.assertEqual(self.collect("rss", lambda _: 20_000 + rng.gauss(0, 200)), [])
 
+    def test_compressed_rss_fluctuation_does_not_alarm(self):
+        # A brief fluctuation in RSS during a daemon soak, sampled in KiB.
+        samples = [
+            (157.597, 23584), (157.883, 23584), (158.200, 23584), (158.500, 23584),
+            (158.833, 23584), (159.233, 23584), (159.550, 23584), (159.885, 23584),
+            (160.183, 23584), (160.483, 23584), (160.850, 23584), (161.184, 23588),
+            (161.553, 23588), (161.917, 23668), (162.333, 23668), (162.700, 23668),
+            (162.983, 23668), (163.267, 23668), (163.600, 23668), (163.883, 23668),
+            (164.164, 23668), (164.433, 23668), (164.717, 23668), (164.983, 23680),
+            (165.317, 23680), (165.617, 23680), (165.883, 23688), (166.165, 23760),
+            (166.433, 23760), (166.783, 23760), (167.083, 23760), (167.362, 23760),
+            (167.633, 23760), (167.900, 23760), (168.217, 23760), (168.483, 23760),
+            (168.767, 23760), (169.033, 23760), (169.334, 23760),
+        ]
+        trend = Trend(warmup=120 * 600)
+        for elapsed, rss in samples:
+            trend.add(elapsed * 600, {"rss": rss})
+        self.assertEqual(trend.evaluate(samples[-1][0] * 600), [])
+
     def test_rss_leak_alarms_inside_the_first_window(self):
         rng = random.Random(51)
         alarms = self.collect("rss", lambda t: 20_000 + t / MINUTE * 1024 + rng.gauss(0, 80))
