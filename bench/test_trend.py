@@ -45,16 +45,17 @@ class Trends(unittest.TestCase):
         self.assertEqual(trend.evaluate(samples[-1][0] * 600), [])
 
     def test_sustained_fd_growth_alarms_at_both_scales(self):
+        span = 90
         for scale in (1, 600):
             with self.subTest(scale=scale):
                 trend = Trend(warmup=0, time_scale=scale)
-                for elapsed in range(MINUTE):
+                for elapsed in range(span):
                     trend.add(elapsed * scale, {"fds": 90 + elapsed})
                 if scale > 1:
-                    self.assertEqual(trend.evaluate((MINUTE - 1) * scale), [])
+                    self.assertEqual(trend.evaluate((span - 1) * scale), [])
 
-                trend.add(MINUTE * scale, {"fds": 90 + MINUTE})
-                alarms = trend.evaluate(MINUTE * scale)
+                trend.add(span * scale, {"fds": 90 + span})
+                alarms = trend.evaluate(span * scale)
                 self.assertEqual([alarm["alarm"] for alarm in alarms], ["trend.fds"])
                 self.assertEqual(alarms[0]["slope_per_s"], 1 / scale)
 

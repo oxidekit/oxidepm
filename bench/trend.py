@@ -9,7 +9,7 @@ MINUTE = 60
 HOUR = 60 * MINUTE
 DAY = 24 * HOUR
 MIN_SAMPLES = 30
-COMPRESSED_MIN_REAL_SPAN = MINUTE
+COMPRESSED_MIN_REAL_SPAN = 90
 LATENCY_BUCKET = 2 * MINUTE
 P_LIMIT = 0.01
 DEFAULT_LIMITS = {
@@ -47,7 +47,7 @@ def mann_kendall(values):
 class Trend:
     def __init__(self, window=2 * HOUR, warmup=15 * MINUTE, limits=None, time_scale=1):
         # Timestamps and projections use workload time. Leave room in the
-        # window to collect a full minute of real observations after warm-up.
+        # window for observations to cover the required span after warm-up.
         self.min_span = COMPRESSED_MIN_REAL_SPAN * time_scale if time_scale > 1 else 0
         self.window = max(window, 2 * self.min_span)
         self.warmup = warmup
