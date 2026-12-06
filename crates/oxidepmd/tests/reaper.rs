@@ -715,11 +715,9 @@ async fn a_child_started_just_after_a_quiet_period_is_still_tracked() {
     stay_quiet().await;
     std::fs::write(&go, b"\n").unwrap();
     let pid = read_app_pid(&h, "escaped.pid").await;
-    h.eventually(
-        "the detached sleeper has started",
-        Duration::from_secs(3),
-        || Harness::procs_with_cmdline(&format!("sleep {marker}")).contains(&pid),
-    )
+    h.eventually("the detached sleeper has started", common::WAIT_CAP, || {
+        Harness::procs_with_cmdline(&format!("sleep {marker}")).contains(&pid)
+    })
     .await;
     // Let the launcher leave, so the sleeper has no parent in the job when the leader exits.
     let parent: u32 = std::fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -740,12 +738,12 @@ async fn a_child_started_just_after_a_quiet_period_is_still_tracked() {
     )
     .await;
     std::fs::write(&detach_hold, b"\n").unwrap();
-    h.eventually("the launcher has left", Duration::from_secs(5), || {
+    h.eventually("the launcher has left", common::WAIT_CAP, || {
         has_exited(parent)
     })
     .await;
     end_job_and_list(&h, id, &release, pid).await;
-    h.eventually("the sleeper has ended", Duration::from_secs(3), || {
+    h.eventually("the sleeper has ended", common::WAIT_CAP, || {
         !Harness::procs_with_cmdline(&format!("sleep {marker}")).contains(&pid)
     })
     .await;
