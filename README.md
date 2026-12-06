@@ -261,7 +261,7 @@ sudo dpkg -i oxidepm_0.4.0_arm64.deb
 <details>
 <summary><b>Arch Linux</b></summary>
 
-OxidePM is not in the AUR yet, and there is no pacman repository. A PKGBUILD is generated for each release by `scripts/render-pkgbuild.sh`; none is published for the stable v0.4.0. The file under `dist/aur` is a template with placeholders and does not build from a clone. On Arch, use the [install script](#quick-install) or the release tarball, or build from source as described below.
+OxidePM is not on the AUR yet, and there is no pacman repository. Each release carries a PKGBUILD rendered by `scripts/render-pkgbuild.sh`; the file under `dist/aur` is only the template, with placeholders, and does not build from a clone. On Arch, use the [install script](#quick-install) or the release tarball, or build from source as described below.
 
 </details>
 
