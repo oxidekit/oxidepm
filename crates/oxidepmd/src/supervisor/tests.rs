@@ -766,7 +766,8 @@ async fn reload_cluster_restarts_every_child_and_reports_rolling() {
     }
     assert_eq!(fx.sup.child_ids(parent), children, "ids unchanged");
     assert_eq!(fx.sup.status().await.unwrap().len(), rows, "rows unchanged");
-    assert_eq!(procs_with(&format!("sleep {m}")), 3);
+    // a restarted child may not have exec'd its program yet, so wait for the count
+    assert_eq!(wait_procs(&format!("sleep {m}"), 3).await, 3);
 }
 
 /// The task counters see what the supervisor owns and show it gone after stop and delete.
