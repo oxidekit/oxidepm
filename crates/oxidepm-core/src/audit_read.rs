@@ -532,7 +532,11 @@ mod tests {
         let second = chained(2, &link(first.as_bytes()), "two");
         let third = chained(3, &link(second.as_bytes()), "three");
 
-        std::fs::write(dir.path().join(MAIN), format!("{first}\n{second}\n{third}\n")).unwrap();
+        std::fs::write(
+            dir.path().join(MAIN),
+            format!("{first}\n{second}\n{third}\n"),
+        )
+        .unwrap();
         let cp = link(second.as_bytes());
         let ok = verify_series(dir.path(), MAIN, Some(&cp[..12])).unwrap();
         assert_eq!(ok.files_checked, 1);
@@ -558,8 +562,7 @@ mod tests {
         // Window starting after rotation -> checkpoint_outside_window, ok unchanged.
         std::fs::write(dir.path().join("audit.1.jsonl"), format!("{second}\n")).unwrap();
         std::fs::write(dir.path().join(MAIN), format!("{third}\n")).unwrap();
-        let rotated_out =
-            verify_series(dir.path(), MAIN, Some(&link(first.as_bytes()))).unwrap();
+        let rotated_out = verify_series(dir.path(), MAIN, Some(&link(first.as_bytes()))).unwrap();
         assert_eq!(rotated_out.files_checked, 2);
         assert!(rotated_out.verdict.broken.is_none());
         assert!(rotated_out.checkpoint.is_none());
