@@ -93,6 +93,21 @@ fn read_resident_pages(pid: u32) -> Option<u64> {
         .ok()
 }
 
+fn read_open_fds_in(proc_root: &Path, pid: u32) -> Option<u64> {
+    let entries = std::fs::read_dir(proc_root.join(pid.to_string()).join("fd")).ok()?;
+    let mut count = 0u64;
+    for entry in entries {
+        if entry.is_ok() {
+            count = count.saturating_add(1);
+        }
+    }
+    Some(count)
+}
+
+fn read_open_fds(pid: u32) -> Option<u64> {
+    read_open_fds_in(Path::new("/proc"), pid)
+}
+
 /// The usage of the group `pgid` led by `leader`, from a table of every process: the members of
 /// the group plus their descendants, including helpers that left the group.
 pub fn sum_group(table: &[(i32, StatLine)], leader: i32, pgid: i32, page_size: u64) -> GroupUsage {
@@ -309,6 +324,7 @@ impl Probe for SysProbe {
                 mem_bytes: leader_rss.saturating_mul(self.page_size),
                 ..Reading::default()
             };
+            let mut open_fds_total: Option<u64> = None;
             for pid in tree_members(leader, &table, &children, cgroup) {
                 let stat = table[&pid];
                 let cpu = previous
@@ -327,7 +343,11 @@ impl Probe for SysProbe {
                 reading.tree.process_count += 1;
                 reading.tree.cpu_percent += cpu;
                 reading.tree.memory_bytes = reading.tree.memory_bytes.saturating_add(rss);
+                if let Some(fds) = read_open_fds(pid) {
+                    open_fds_total = Some(open_fds_total.unwrap_or(0).saturating_add(fds));
+                }
             }
+            reading.open_fds = open_fds_total;
             readings.insert(leader.pid, reading);
         }
         readings
@@ -872,5 +892,46 @@ mod tests {
 
         assert_eq!(h.live().mem_bytes(), 0);
         assert!(drain(&mut parts).is_empty());
+    }
+
+    #[test]
+    fn open_fd_count_tracks_real_descriptors_and_handles_missing_or_unreadable_pids() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let me = std::process::id();
+        let before = read_open_fds(me).expect("current process /proc/<pid>/fd is readable");
+        assert!(before >= 3, "expected at least stdio descriptors: {before}");
+
+        let extras: Vec<_> = (0..6)
+            .map(|_| std::fs::File::open("/dev/null").unwrap())
+            .collect();
+        let during = read_open_fds(me).unwrap();
+        assert!(
+            during >= before + 6,
+            "expected open descriptor count to reflect new files: before={before}, during={during}"
+        );
+        drop(extras);
+
+        // Missing or dead PID degrades to None.
+        assert_eq!(read_open_fds(u32::MAX), None);
+
+        // Synthetic proc root: readable directory counts entries, unreadable directory degrades to None.
+        let tmp = tempfile::tempdir().unwrap();
+        let ok_fd = tmp.path().join("42/fd");
+        std::fs::create_dir_all(&ok_fd).unwrap();
+        for name in ["0", "1", "2", "3"] {
+            std::fs::write(ok_fd.join(name), "").unwrap();
+        }
+        assert_eq!(read_open_fds_in(tmp.path(), 42), Some(4));
+
+        if nix::unistd::geteuid().as_raw() != 0 {
+            let denied_fd = tmp.path().join("99/fd");
+            std::fs::create_dir_all(&denied_fd).unwrap();
+            std::fs::write(denied_fd.join("0"), "").unwrap();
+            std::fs::set_permissions(&denied_fd, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let result = read_open_fds_in(tmp.path(), 99);
+            std::fs::set_permissions(&denied_fd, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(result, None);
+        }
     }
 }

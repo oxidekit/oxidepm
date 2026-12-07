@@ -9,6 +9,7 @@ Run `oxidepm status --json` to read process status in one request. The top-level
 | `desired` | The requested state, `running` or `stopped`. |
 | `pid` | The app's main process ID, or `null` when there is no process. |
 | `tree` | The latest sampled `process_count`, `cpu_percent` and `memory_bytes` for the whole process tree. All three are zero when no sample is available. A fully occupied CPU core is 100 percent. Memory is the sum of resident bytes across the tree. |
+| `open_fds` | The latest sampled sum of open file descriptors across the process tree, or `null` when no process is running or the descriptor count is unavailable. |
 | `seconds_since_output` | Whole seconds since stdout or stderr last produced bytes. It counts from the start of capture until the first output arrives. It is `null` when there is no active capture. |
 | `restarts` | The number of restarts tracked by the supervisor. |
 | `hold_reason` | The active hold's reason, or `null`. A cluster's instances show the parent hold. |

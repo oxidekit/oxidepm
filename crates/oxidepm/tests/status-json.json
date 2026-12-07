@@ -12,6 +12,7 @@
         "cpu_percent": 15.5,
         "memory_bytes": 134217728
       },
+      "open_fds": 18,
       "seconds_since_output": 6,
       "restarts": 4,
       "hold_reason": null,
@@ -35,6 +36,7 @@
         "cpu_percent": 0.0,
         "memory_bytes": 0
       },
+      "open_fds": null,
       "seconds_since_output": null,
       "restarts": 1,
       "hold_reason": null,

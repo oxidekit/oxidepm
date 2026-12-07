@@ -234,3 +234,69 @@ fn status_reports_hold_and_dependency_fields_additively() {
     assert!(rows[1]["hold_reason"].is_null());
     assert!(rows[1]["wait_reason"].as_str().unwrap().contains("base"));
 }
+
+#[test]
+fn status_snapshot_counts_open_file_descriptors_across_the_process_tree() {
+    let tmp = TempDir::new().unwrap();
+    let daemon = DaemonProc::spawn_with_env(
+        &tmp.path().join("home"),
+        &[("OXIDEPM_SAMPLE_INTERVAL_MS", "50")],
+    );
+    let spec = |name: &str, script: &str| {
+        let mut spec = AppSpec::new(name.into(), Runtime::CMD, "sh".into(), tmp.path().into());
+        spec.args = vec!["-c".into(), script.into()];
+        spec.restart_mode = RestartMode::Never;
+        spec
+    };
+    let lean = daemon.rpc(json!({
+        "type": "start",
+        "spec": spec("lean", "exec sleep 300")
+    }));
+    assert_eq!(lean["type"], "started", "{lean}");
+    let busy = daemon.rpc(json!({
+        "type": "start",
+        "spec": spec(
+            "busy",
+            "exec 3</dev/null 4</dev/null 5</dev/null 6</dev/null 7</dev/null 8</dev/null 9</dev/null; sleep 300 & wait"
+        )
+    }));
+    assert_eq!(busy["type"], "started", "{busy}");
+    let exited = daemon.rpc(json!({"type": "start", "spec": spec("done", "exit 0")}));
+    assert_eq!(exited["type"], "started", "{exited}");
+
+    let deadline = Instant::now() + common::WAIT_CAP;
+    let apps = loop {
+        let reply = daemon.rpc(json!({"type": "status_snapshot"}));
+        assert_eq!(reply["type"], "status_snapshot", "{reply}");
+        let apps = reply["apps"].as_array().unwrap();
+        assert_eq!(apps.len(), 3, "{apps:?}");
+        if apps[0]["tree"]["process_count"] == 1
+            && apps[0]["open_fds"].as_u64().is_some()
+            && apps[1]["tree"]["process_count"] == 2
+            && apps[1]["open_fds"].as_u64().is_some()
+            && apps[2]["pid"].is_null()
+            && apps[2]["state"] == "errored"
+        {
+            break apps.clone();
+        }
+        assert!(Instant::now() < deadline, "{reply}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let lean_fds = apps[0]["open_fds"].as_u64().unwrap();
+    let busy_fds = apps[1]["open_fds"].as_u64().unwrap();
+    assert!(lean_fds >= 3, "expected at least stdio fds: {lean_fds}");
+    assert!(
+        busy_fds >= lean_fds + 14,
+        "expected extra descriptors across parent and child: lean={lean_fds}, busy={busy_fds}"
+    );
+    assert_eq!(apps[2].get("open_fds"), Some(&Value::Null));
+
+    assert_eq!(
+        daemon.rpc(json!({"type": "stop", "selector": {"by": "name", "value": "lean"}}))["type"],
+        "stopped"
+    );
+    let after_stop = daemon.rpc(json!({"type": "status_snapshot"}));
+    assert_eq!(after_stop["apps"][0].get("open_fds"), Some(&Value::Null));
+    assert_eq!(daemon.rpc(json!({"type": "kill"}))["type"], "ok");
+}

@@ -846,6 +846,7 @@ pub struct ProcessTreeStats {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AppStats {
     pub tree: ProcessTreeStats,
+    pub open_fds: Option<u64>,
     pub output: OutputStats,
 }
 

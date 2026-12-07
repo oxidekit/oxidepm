@@ -115,6 +115,7 @@ pub(super) struct Reading {
     pub cpu_percent: f32,
     pub mem_bytes: u64,
     pub tree: ProcessTreeStats,
+    pub open_fds: Option<u64>,
 }
 
 impl super::Supervisor {
@@ -127,8 +128,10 @@ impl super::Supervisor {
         } else {
             Default::default()
         };
+        let metrics = live.metrics();
         Some(AppStats {
-            tree: live.metrics().tree,
+            tree: metrics.tree,
+            open_fds: metrics.open_fds,
             output,
         })
     }
@@ -142,7 +145,8 @@ impl super::Supervisor {
                 let snap = handle.snapshot();
                 let state = &snap.state;
                 let live = handle.live();
-                let (mut tree, mut seconds_since_output) = (ProcessTreeStats::default(), None);
+                let (mut tree, mut open_fds, mut seconds_since_output) =
+                    (ProcessTreeStats::default(), None, None);
                 let mut health = StatusHealth {
                     healthy: state.healthy,
                     last_check_at: state.last_health_check,
@@ -159,6 +163,7 @@ impl super::Supervisor {
                     // A restart can replace the measurements while the snapshot is being read.
                     if live.proc() == Some(proc) {
                         tree = metrics.tree;
+                        open_fds = metrics.open_fds;
                         seconds_since_output = output.seconds_since_output;
                         health.last_check_at = last_check_at;
                         health.failures = failures;
@@ -174,6 +179,7 @@ impl super::Supervisor {
                     desired: snap.desired,
                     pid: state.pid,
                     tree,
+                    open_fds,
                     seconds_since_output,
                     restarts: state.restarts,
                     hold_reason: hold.as_ref().map(|hold| hold.value.reason.clone()),

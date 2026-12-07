@@ -129,6 +129,9 @@ pub struct AppStatusSnapshot {
     pub desired: Desired,
     pub pid: Option<u32>,
     pub tree: ProcessTreeStats,
+    /// Summed open file descriptors across the process tree, or `None` when unavailable.
+    #[serde(default)]
+    pub open_fds: Option<u64>,
     pub seconds_since_output: Option<u64>,
     pub restarts: u32,
     /// Reason for the effective app hold, including an inherited cluster hold.

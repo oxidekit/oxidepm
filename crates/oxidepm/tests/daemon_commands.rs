@@ -817,6 +817,26 @@ fn status_reports_hold_and_dependency_fields_additively() {
 }
 
 #[test]
+fn status_json_defaults_open_fds_when_omitted_by_older_daemon() {
+    let home = TestHome::new();
+    let mut prior: Value = serde_json::from_str(include_str!("status-json.json")).unwrap();
+    for row in prior["apps"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("open_fds");
+    }
+    let apps: Vec<oxidepm_ipc::protocol::AppStatusSnapshot> =
+        serde_json::from_value(prior["apps"].clone()).unwrap();
+    assert!(apps.iter().all(|row| row.open_fds.is_none()));
+    let _daemon = MockDaemon::start(&home, move |request| match request {
+        Request::StatusSnapshot => Some(Response::StatusSnapshot { apps: apps.clone() }),
+        _ => None,
+    });
+    let output = home.cmd().args(["status", "--json"]).assert().success();
+    let actual: Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert!(actual["apps"][0]["open_fds"].is_null());
+    assert!(actual["apps"][1]["open_fds"].is_null());
+}
+
+#[test]
 fn status_table_lists_held_and_waiting_apps_under_it() {
     let home = TestHome::new();
     let prior: Value = serde_json::from_str(include_str!("status-json.json")).unwrap();
