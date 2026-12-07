@@ -56,6 +56,7 @@ fn is_slow(request: &Request) -> bool {
             | Request::Delete { .. }
             | Request::Resurrect
             | Request::Kill
+            | Request::AuditVerify { .. }
     ) || matches!(request, Request::Adapter(a) if a.is_slow())
 }
 
@@ -686,5 +687,21 @@ mod tests {
         let result = client.connect().await;
 
         assert!(matches!(result, Err(Error::DaemonNotRunning)));
+    }
+
+    #[test]
+    fn audit_verify_is_slow_and_audit_tail_is_fast() {
+        assert!(is_slow(&Request::AuditVerify {
+            security: false,
+            expect_head: None,
+        }));
+        assert!(!is_slow(&Request::AuditTail {
+            limit: None,
+            app: None,
+            actor: None,
+            op: None,
+            since: None,
+            security: false,
+        }));
     }
 }

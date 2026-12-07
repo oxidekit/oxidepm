@@ -10,12 +10,14 @@ use chrono::{DateTime, Utc};
 use oxidepm_adapter_proto::messages::{ActorView as ActorWire, OutputStream};
 use oxidepm_adapter_proto::VerbTier;
 use oxidepm_core::actor::ActorClass;
+use oxidepm_core::audit_chain;
+use oxidepm_core::audit_read::{self, AuditReadError, Filter as AuditFilter};
 use oxidepm_core::Tier;
 use oxidepm_core::{redact_spec, scrub_text, AppInfo, AppSpec, Error, Result, Selector};
 use oxidepm_ipc::protocol::changed_count;
 use oxidepm_ipc::{
-    AdapterReply, AdapterRequest, DryRunPlan, InvokeArgs, ItemOutcome, ItemResult, Request,
-    Response,
+    AdapterReply, AdapterRequest, AuditBreak, AuditCheckpoint, AuditTornWrite, DryRunPlan,
+    InvokeArgs, ItemOutcome, ItemResult, Request, Response,
 };
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
@@ -53,6 +55,16 @@ pub const LOG_READERS: usize = 4;
 pub const LOG_SCRUB_MIN: usize = 6;
 /// Most readers whose one-at-a-time slot is remembered.
 const MAX_READER_SLOTS: usize = 512;
+/// Default number of records returned by `audit.tail`.
+pub const AUDIT_TAIL_DEFAULT_LIMIT: u32 = 50;
+/// Maximum number of records returned by `audit.tail`.
+pub const AUDIT_TAIL_MAX_LIMIT: u32 = 500;
+/// Maximum serialized byte budget for `audit.tail` lines (fits inside the 256 KiB adapter frame).
+pub const AUDIT_TAIL_MAX_BYTES: usize = 192 * 1024;
+/// Maximum concurrent audit reads or verifications across the daemon.
+pub const AUDIT_READERS: usize = 2;
+/// Maximum torn write entries included in one `audit.verify` response.
+pub const AUDIT_VERIFY_MAX_TORN_WRITES: usize = 64;
 
 /// What a request leaves behind between its decision and its result: the number the daemon gave
 /// it, when it began, and the files its result line goes to. Made by [`RequestHandler::begin`]
@@ -83,6 +95,8 @@ pub struct RequestHandler {
     log_readers: Arc<Semaphore>,
     /// ... and one at a time for each reader (an adapter, or the way in of an AI).
     reader_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// Concurrent `audit.tail` and `audit.verify` reads across the daemon (`AUDIT_READERS`).
+    audit_readers: Arc<Semaphore>,
     #[cfg(feature = "test-hooks")]
     pause: Mutex<Option<Arc<GatePause>>>,
 }
@@ -106,6 +120,7 @@ impl RequestHandler {
             agent_socket: (false, false),
             log_readers: Arc::new(Semaphore::new(LOG_READERS)),
             reader_slots: Mutex::new(HashMap::new()),
+            audit_readers: Arc::new(Semaphore::new(AUDIT_READERS)),
             #[cfg(feature = "test-hooks")]
             pause: Mutex::new(None),
         }
@@ -764,6 +779,21 @@ impl RequestHandler {
             Request::Flush { selector } => self.flush(&selector, ids).await,
             Request::Describe { selector } => self.describe(selector, auth.reveal()).await,
             Request::DaemonStatus => self.daemon_status(),
+            Request::AuditTail {
+                limit,
+                app,
+                actor,
+                op,
+                since,
+                security,
+            } => {
+                self.audit_tail(limit, app, actor, op, since, security)
+                    .await
+            }
+            Request::AuditVerify {
+                security,
+                expect_head,
+            } => self.audit_verify(security, expect_head).await,
             Request::SetPolicy {
                 selector,
                 protected,
@@ -1650,6 +1680,173 @@ impl RequestHandler {
             runtime: spec.mode.to_string(),
             reload: spec.reload,
         })
+    }
+
+    /// Handle `audit.tail`: read bounded, newest-first records from the configured audit series.
+    async fn audit_tail(
+        &self,
+        limit: Option<u32>,
+        app: Option<String>,
+        actor: Option<String>,
+        op: Option<String>,
+        since: Option<String>,
+        security: bool,
+    ) -> Result<Response> {
+        let limit = match limit {
+            None => AUDIT_TAIL_DEFAULT_LIMIT,
+            Some(n) if (1..=AUDIT_TAIL_MAX_LIMIT).contains(&n) => n,
+            Some(_) => {
+                return Err(Error::InvalidSpec(format!(
+                    "audit tail limit must be between 1 and {AUDIT_TAIL_MAX_LIMIT}"
+                )));
+            }
+        };
+        let app = validate_audit_filter_text("app", app)?;
+        let actor = validate_audit_filter_text("actor", actor)?;
+        let op = validate_audit_filter_text("op", op)?;
+        let since = match since {
+            None => None,
+            Some(raw) => {
+                if raw.chars().any(char::is_control) {
+                    return Err(Error::InvalidSpec(
+                        "audit filter 'since' must be an RFC 3339 timestamp".to_string(),
+                    ));
+                }
+                let parsed = DateTime::parse_from_rfc3339(&raw).map_err(|_| {
+                    Error::InvalidSpec(
+                        "audit filter 'since' must be an RFC 3339 timestamp".to_string(),
+                    )
+                })?;
+                Some(parsed.with_timezone(&Utc))
+            }
+        };
+
+        let permit = Arc::clone(&self.audit_readers)
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy("another audit read is running; try again".to_string()))?;
+
+        let (dir, file) = self.audit.series(security);
+        let dir = dir.to_path_buf();
+        let file = file.to_string();
+        let file_for_err = file.clone();
+        let filter = AuditFilter {
+            app,
+            actor,
+            op,
+            since,
+        };
+        let report = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            audit_read::tail(&dir, &file, &filter, limit as usize, AUDIT_TAIL_MAX_BYTES)
+        })
+        .await
+        .map_err(|_| Error::Internal(format!("could not read audit series {file_for_err}")))?
+        .map_err(|err| map_audit_read_error(&file_for_err, err))?;
+
+        Ok(Response::AuditLines {
+            file: file_for_err,
+            lines: report.lines,
+            matched: report.matched,
+            truncated: report.truncated,
+        })
+    }
+
+    /// Handle `audit.verify`: verify the hash chain of the configured audit series.
+    async fn audit_verify(&self, security: bool, expect_head: Option<String>) -> Result<Response> {
+        if let Some(ref head) = expect_head {
+            if !(12..=audit_chain::GENESIS.len()).contains(&head.len())
+                || !head.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(Error::InvalidSpec(
+                    "expect_head must be 12 to 32 hex digits".to_string(),
+                ));
+            }
+        }
+
+        let permit = Arc::clone(&self.audit_readers)
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy("another audit read is running; try again".to_string()))?;
+
+        let (dir, file) = self.audit.series(security);
+        let dir = dir.to_path_buf();
+        let file = file.to_string();
+        let file_for_err = file.clone();
+        let report = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            audit_read::verify_series(&dir, &file, expect_head.as_deref())
+        })
+        .await
+        .map_err(|_| Error::Internal(format!("could not verify audit series {file_for_err}")))?
+        .map_err(|err| map_audit_read_error(&file_for_err, err))?;
+
+        let broken = report.verdict.broken.map(|b| AuditBreak {
+            file: b.at.file,
+            line: b.at.line as u64,
+            seq: b.at.seq,
+            reason: b.reason.to_string(),
+        });
+        let total_torn = report.verdict.torn_writes.len();
+        let torn_writes_more = total_torn.saturating_sub(AUDIT_VERIFY_MAX_TORN_WRITES) as u64;
+        let torn_writes = report
+            .verdict
+            .torn_writes
+            .into_iter()
+            .take(AUDIT_VERIFY_MAX_TORN_WRITES)
+            .map(|tw| AuditTornWrite {
+                file: tw.file,
+                line: tw.line as u64,
+                recovered: tw.recovered,
+            })
+            .collect();
+        let checkpoint = report.checkpoint.map(|cp| AuditCheckpoint {
+            file: cp.file,
+            line: cp.line as u64,
+            following: cp.following as u64,
+        });
+
+        Ok(Response::AuditVerified {
+            file: file_for_err,
+            ok: broken.is_none(),
+            files_checked: report.files_checked,
+            lines: report.verdict.lines as u64,
+            first_ts: report.verdict.first_ts,
+            last_ts: report.verdict.last_ts,
+            head: report.verdict.head,
+            broken,
+            window_starts_after_rotation: report.verdict.window_starts_after_rotation,
+            torn_writes,
+            torn_writes_more,
+            checkpoint,
+            checkpoint_outside_window: report.checkpoint_outside_window,
+        })
+    }
+}
+
+fn validate_audit_filter_text(field: &str, value: Option<String>) -> Result<Option<String>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let chars = value.chars().count();
+    if !(1..=64).contains(&chars) || value.chars().any(char::is_control) {
+        return Err(Error::InvalidSpec(format!(
+            "audit filter '{field}' must be 1 to 64 characters without control characters"
+        )));
+    }
+    Ok(Some(value))
+}
+
+fn map_audit_read_error(file: &str, error: AuditReadError) -> Error {
+    match error {
+        AuditReadError::Rotated => {
+            Error::Busy("audit files rotated during the read; try again".to_string())
+        }
+        AuditReadError::BadExpectHead => {
+            Error::InvalidSpec("expect_head must be 12 to 32 hex digits".to_string())
+        }
+        AuditReadError::NotRegular { .. } => {
+            Error::Internal(format!("audit series {file} contains a non-regular file"))
+        }
+        AuditReadError::Io { .. } => Error::Internal(format!("could not read audit series {file}")),
     }
 }
 

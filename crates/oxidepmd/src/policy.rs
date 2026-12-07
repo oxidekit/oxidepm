@@ -194,6 +194,9 @@ pub fn classify(request: &Request, reveal: bool) -> Classified {
         Request::Describe { .. } => (Tier::Safe, "describe", false, false),
         Request::Logs { .. } => (Tier::Safe, "logs", false, false),
         Request::DaemonStatus => (Tier::Safe, "daemon_status", false, false),
+        Request::AuditTail { .. } | Request::AuditVerify { .. } => {
+            (Tier::Safe, request.name(), false, false)
+        }
         Request::Stop { .. } => (Tier::Caution, "stop", true, false),
         Request::Reap { list: true, .. } => (Tier::Safe, "reap", false, false),
         Request::Reap { .. } => (Tier::Caution, "reap", true, false),
@@ -449,6 +452,8 @@ fn is_read(request: &Request) -> bool {
             | Request::Describe { .. }
             | Request::ApprovalList { .. }
             | Request::ApprovalShow { .. }
+            | Request::AuditTail { .. }
+            | Request::AuditVerify { .. }
     ) || matches!(request, Request::Adapter(a) if a.is_read())
 }
 
@@ -793,7 +798,9 @@ mod tests {
                 | Request::Describe { .. }
                 | Request::SetPolicy { .. }
                 | Request::Adapter(_)
-                | Request::DaemonStatus => {}
+                | Request::DaemonStatus
+                | Request::AuditTail { .. }
+                | Request::AuditVerify { .. } => {}
             }
             fn _every_adapter_request_is_handled(request: &AdapterRequest) {
                 match request {
@@ -816,6 +823,26 @@ mod tests {
             (Request::Status, Tier::Safe, false),
             (Request::StatusSnapshot, Tier::Safe, false),
             (Request::DaemonStatus, Tier::Safe, false),
+            (
+                Request::AuditTail {
+                    limit: None,
+                    app: None,
+                    actor: None,
+                    op: None,
+                    since: None,
+                    security: false,
+                },
+                Tier::Safe,
+                false,
+            ),
+            (
+                Request::AuditVerify {
+                    security: false,
+                    expect_head: None,
+                },
+                Tier::Safe,
+                false,
+            ),
             (Request::Show { selector: sel() }, Tier::Safe, false),
             (Request::Describe { selector: sel() }, Tier::Safe, false),
             (
@@ -999,7 +1026,7 @@ mod tests {
         let mut names: Vec<&str> = all.iter().map(|(r, ..)| r.name()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 29, "one entry per request: {names:?}");
+        assert_eq!(names.len(), 31, "one entry per request: {names:?}");
         for (request, tier, mutates) in &all {
             let c = classify(request, false);
             assert_eq!((c.tier, c.mutates), (*tier, *mutates), "{}", request.name());
@@ -1489,5 +1516,48 @@ mod tests {
             ),
             ("adapter:ui", Via::AdapterChannel, Some(g), false, true)
         );
+    }
+
+    #[test]
+    fn audit_read_requests_are_safe_for_ai_and_read_adapters_and_ignore_dry_run() {
+        let requests = [
+            Request::AuditTail {
+                limit: Some(50),
+                app: None,
+                actor: None,
+                op: None,
+                since: None,
+                security: false,
+            },
+            Request::AuditVerify {
+                security: true,
+                expect_head: None,
+            },
+        ];
+        for req in &requests {
+            let c = classify(req, true);
+            assert_eq!(c.tier, Tier::Safe);
+            assert!(!c.mutates, "reads ignore dry_run");
+            assert!(!c.human_only);
+            assert!(!c.admission);
+            assert!(!c.global);
+            assert!(is_read(req));
+
+            for scope in [HostScope::All, HostScope::OptedIn] {
+                let g = grant(HostLevel::Read, scope);
+                assert!(
+                    adapter_stage1(Some(&g), &c).is_ok(),
+                    "read adapter ({scope:?}) may call {}",
+                    c.op
+                );
+                assert!(
+                    authorize(&adapter("mcp"), Some(&g), &c, Vec::new(), &[]).is_ok(),
+                    "read adapter ({scope:?}) authorizes {}",
+                    c.op
+                );
+            }
+            assert!(stage1(&ai(), None, &c).is_ok());
+            assert!(authorize(&ai(), None, &c, Vec::new(), &[]).is_ok());
+        }
     }
 }

@@ -33,6 +33,7 @@ pub const FEATURES: &[&str] = &[
     "hold",
     "reap",
     "approvals",
+    "audit-read",
 ];
 
 /// One request line on the wire: the request plus who sent it and with what rights.
@@ -380,6 +381,32 @@ pub enum Request {
     /// and what the operator should know.
     DaemonStatus,
 
+    /// Read the newest audit records through the daemon (bounded). A read.
+    #[serde(rename = "audit.tail")]
+    AuditTail {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        op: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        security: bool,
+    },
+
+    /// Check the hash chain of the retained audit files through the daemon. A read.
+    #[serde(rename = "audit.verify")]
+    AuditVerify {
+        #[serde(default, skip_serializing_if = "is_false")]
+        security: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_head: Option<String>,
+    },
+
     /// Install, enable, disable, update, remove and list adapters. Everything that changes
     /// something is a person's request.
     Adapter(Box<crate::adapter::AdapterRequest>),
@@ -421,6 +448,8 @@ impl Request {
             Request::Describe { .. } => "describe",
             Request::SetPolicy { .. } => "set_policy",
             Request::DaemonStatus => "daemon_status",
+            Request::AuditTail { .. } => "audit.tail",
+            Request::AuditVerify { .. } => "audit.verify",
             Request::Adapter(_) => "adapter",
         }
     }
@@ -557,6 +586,31 @@ impl DryRunPlan {
             warnings: Vec::new(),
         }
     }
+}
+
+/// Where verification found the first problem in an audit log series.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditBreak {
+    pub file: String,
+    pub line: u64,
+    pub seq: Option<u64>,
+    pub reason: String,
+}
+
+/// An interrupted audit write observed during verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditTornWrite {
+    pub file: String,
+    pub line: u64,
+    pub recovered: bool,
+}
+
+/// A matched checkpoint record inside a verified audit series.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditCheckpoint {
+    pub file: String,
+    pub line: u64,
+    pub following: u64,
 }
 
 /// IPC Response from daemon to CLI
@@ -757,6 +811,36 @@ pub enum Response {
         /// What the sandbox can enforce on this machine.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sandbox: Option<SandboxStatus>,
+    },
+
+    /// Bounded newest-first tail of an audit log series.
+    AuditLines {
+        file: String,
+        lines: Vec<serde_json::Value>,
+        matched: u64,
+        truncated: bool,
+    },
+
+    /// Hash-chain verification report for an audit log series.
+    AuditVerified {
+        file: String,
+        ok: bool,
+        files_checked: u32,
+        lines: u64,
+        first_ts: Option<String>,
+        last_ts: Option<String>,
+        head: Option<String>,
+        #[serde(rename = "break")]
+        broken: Option<AuditBreak>,
+        window_starts_after_rotation: bool,
+        #[serde(default)]
+        torn_writes: Vec<AuditTornWrite>,
+        #[serde(default)]
+        torn_writes_more: u64,
+        #[serde(default)]
+        checkpoint: Option<AuditCheckpoint>,
+        #[serde(default)]
+        checkpoint_outside_window: bool,
     },
 }
 
@@ -994,5 +1078,202 @@ mod tests {
         assert!(json.contains("myapp"));
         assert!(json.contains("node"));
         assert!(json.contains("NODE_ENV"));
+    }
+
+    #[test]
+    fn audit_read_requests_and_responses_round_trip() {
+        assert!(FEATURES.contains(&"audit-read"));
+
+        // Minimal frames parse with defaults.
+        let bare_tail: Request = serde_json::from_str(r#"{"type":"audit.tail"}"#).unwrap();
+        assert_eq!(bare_tail.name(), "audit.tail");
+        assert!(matches!(
+            bare_tail,
+            Request::AuditTail {
+                limit: None,
+                app: None,
+                actor: None,
+                op: None,
+                since: None,
+                security: false,
+            }
+        ));
+        let bare_tail_json = serde_json::to_string(&bare_tail).unwrap();
+        assert!(!bare_tail_json.contains("security"), "{bare_tail_json}");
+        assert_eq!(bare_tail_json, r#"{"type":"audit.tail"}"#);
+
+        let bare_verify: Request = serde_json::from_str(r#"{"type":"audit.verify"}"#).unwrap();
+        assert_eq!(bare_verify.name(), "audit.verify");
+        assert!(matches!(
+            bare_verify,
+            Request::AuditVerify {
+                security: false,
+                expect_head: None,
+            }
+        ));
+        let bare_verify_json = serde_json::to_string(&bare_verify).unwrap();
+        assert!(!bare_verify_json.contains("security"), "{bare_verify_json}");
+        assert!(
+            !bare_verify_json.contains("expect_head"),
+            "{bare_verify_json}"
+        );
+        assert_eq!(bare_verify_json, r#"{"type":"audit.verify"}"#);
+
+        // Full requests round-trip.
+        let full_tail = Request::AuditTail {
+            limit: Some(25),
+            app: Some("web".into()),
+            actor: Some("ai:demo".into()),
+            op: Some("restart".into()),
+            since: Some("2026-11-02T09:00:00Z".into()),
+            security: true,
+        };
+        let tail_json = serde_json::to_string(&full_tail).unwrap();
+        assert!(tail_json.contains(r#""type":"audit.tail""#), "{tail_json}");
+        match serde_json::from_str::<Request>(&tail_json).unwrap() {
+            Request::AuditTail {
+                limit,
+                app,
+                actor,
+                op,
+                since,
+                security,
+            } => {
+                assert_eq!(limit, Some(25));
+                assert_eq!(app.as_deref(), Some("web"));
+                assert_eq!(actor.as_deref(), Some("ai:demo"));
+                assert_eq!(op.as_deref(), Some("restart"));
+                assert_eq!(since.as_deref(), Some("2026-11-02T09:00:00Z"));
+                assert!(security);
+            }
+            other => panic!("wrong request: {other:?}"),
+        }
+
+        let full_verify = Request::AuditVerify {
+            security: true,
+            expect_head: Some("0123456789abcdef".into()),
+        };
+        let verify_json = serde_json::to_string(&full_verify).unwrap();
+        assert!(
+            verify_json.contains(r#""type":"audit.verify""#),
+            "{verify_json}"
+        );
+        match serde_json::from_str::<Request>(&verify_json).unwrap() {
+            Request::AuditVerify {
+                security,
+                expect_head,
+            } => {
+                assert!(security);
+                assert_eq!(expect_head.as_deref(), Some("0123456789abcdef"));
+            }
+            other => panic!("wrong request: {other:?}"),
+        }
+
+        // Responses round-trip including "break".
+        let lines_resp = Response::AuditLines {
+            file: "audit.jsonl".into(),
+            lines: vec![serde_json::json!({"seq": 1, "op": "status"})],
+            matched: 10,
+            truncated: true,
+        };
+        let lines_json = serde_json::to_string(&lines_resp).unwrap();
+        assert!(
+            lines_json.contains(r#""type":"audit_lines""#),
+            "{lines_json}"
+        );
+        match serde_json::from_str::<Response>(&lines_json).unwrap() {
+            Response::AuditLines {
+                file,
+                lines,
+                matched,
+                truncated,
+            } => {
+                assert_eq!(file, "audit.jsonl");
+                assert_eq!(lines.len(), 1);
+                assert_eq!(matched, 10);
+                assert!(truncated);
+            }
+            other => panic!("wrong response: {other:?}"),
+        }
+
+        let verify_resp = Response::AuditVerified {
+            file: "audit-security.jsonl".into(),
+            ok: false,
+            files_checked: 2,
+            lines: 42,
+            first_ts: Some("2026-11-02T09:00:00.000Z".into()),
+            last_ts: Some("2026-11-02T10:00:00.000Z".into()),
+            head: Some("0123456789abcdef0123456789abcdef".into()),
+            broken: Some(AuditBreak {
+                file: "audit-security.1.jsonl".into(),
+                line: 7,
+                seq: Some(12),
+                reason: "previous hash does not match".into(),
+            }),
+            window_starts_after_rotation: true,
+            torn_writes: vec![AuditTornWrite {
+                file: "audit-security.jsonl".into(),
+                line: 43,
+                recovered: false,
+            }],
+            torn_writes_more: 3,
+            checkpoint: Some(AuditCheckpoint {
+                file: "audit-security.1.jsonl".into(),
+                line: 4,
+                following: 38,
+            }),
+            checkpoint_outside_window: false,
+        };
+        let verify_resp_json = serde_json::to_string(&verify_resp).unwrap();
+        assert!(
+            verify_resp_json.contains(r#""type":"audit_verified""#),
+            "{verify_resp_json}"
+        );
+        assert!(
+            verify_resp_json.contains(r#""break":{"#),
+            "{verify_resp_json}"
+        );
+        match serde_json::from_str::<Response>(&verify_resp_json).unwrap() {
+            Response::AuditVerified {
+                file,
+                ok,
+                files_checked,
+                lines,
+                broken,
+                window_starts_after_rotation,
+                torn_writes,
+                torn_writes_more,
+                checkpoint,
+                checkpoint_outside_window,
+                ..
+            } => {
+                assert_eq!(file, "audit-security.jsonl");
+                assert!(!ok);
+                assert_eq!(files_checked, 2);
+                assert_eq!(lines, 42);
+                assert!(window_starts_after_rotation);
+                assert_eq!(
+                    broken,
+                    Some(AuditBreak {
+                        file: "audit-security.1.jsonl".into(),
+                        line: 7,
+                        seq: Some(12),
+                        reason: "previous hash does not match".into(),
+                    })
+                );
+                assert_eq!(torn_writes.len(), 1);
+                assert_eq!(torn_writes_more, 3);
+                assert_eq!(
+                    checkpoint,
+                    Some(AuditCheckpoint {
+                        file: "audit-security.1.jsonl".into(),
+                        line: 4,
+                        following: 38,
+                    })
+                );
+                assert!(!checkpoint_outside_window);
+            }
+            other => panic!("wrong response: {other:?}"),
+        }
     }
 }

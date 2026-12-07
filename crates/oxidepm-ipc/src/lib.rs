@@ -13,7 +13,7 @@ pub use adapter::{
 };
 pub use client::{CallOptions, IpcClient};
 pub use protocol::{
-    AdapterStatus, DryRunPlan, Envelope, ItemOutcome, ItemResult, PlannedItem, PolicyDecision,
-    Request, Response, ResponseEnvelope, SandboxStatus,
+    AdapterStatus, AuditBreak, AuditCheckpoint, AuditTornWrite, DryRunPlan, Envelope, ItemOutcome,
+    ItemResult, PlannedItem, PolicyDecision, Request, Response, ResponseEnvelope, SandboxStatus,
 };
 pub use server::IpcServer;
