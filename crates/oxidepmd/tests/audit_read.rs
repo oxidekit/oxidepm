@@ -387,6 +387,35 @@ fn audit_verify_covers_clean_rotated_tampered_checkpoints_and_security() {
     );
     assert_eq!(dry["response"]["type"], "audit_verified", "{dry}");
 
+    // Wait for the asynchronous audit writer to flush both records of the `ai:demo` read
+    // before replacing `audit.jsonl` with synthetic rotated fixtures below.
+    let deadline = Instant::now() + common::WAIT_CAP;
+    loop {
+        let records: Vec<Value> = std::fs::read_to_string(audit_dir.join("audit.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let req_id = records
+            .iter()
+            .find(|r| r["phase"] == "decision" && r["client_req"] == "dry-verify")
+            .and_then(|r| r["req"].as_str())
+            .map(str::to_string);
+        if let Some(req_id) = req_id {
+            if records
+                .iter()
+                .any(|r| r["phase"] == "result" && r["req"].as_str() == Some(req_id.as_str()))
+            {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for ai:demo dry-verify audit records to flush"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
     // Rotated series (window starts after rotation -> checkpoint_outside_window).
     std::fs::write(audit_dir.join("audit.1.jsonl"), format!("{second}\n")).unwrap();
     std::fs::write(audit_dir.join("audit.jsonl"), format!("{third}\n")).unwrap();
