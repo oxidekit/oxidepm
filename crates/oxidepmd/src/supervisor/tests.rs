@@ -2167,10 +2167,7 @@ async fn scale_down_with_a_stuck_instance_aborts_and_reports_how_many_were_remov
     assert!(fx.sup.registry.by_name("ut-scale-stuck-1").is_some());
     assert!(fx.sup.registry.by_name("ut-scale-stuck-0").is_some());
     assert_eq!(fx.sup.child_ids(id).len(), 2);
-    assert_eq!(
-        fx.handle("ut-scale-stuck").snapshot().spec.instances,
-        2
-    );
+    assert_eq!(fx.handle("ut-scale-stuck").snapshot().spec.instances, 2);
 
     // Clean up remaining live children directly before drop.
     fx.handle("ut-scale-stuck-1").kill_now();

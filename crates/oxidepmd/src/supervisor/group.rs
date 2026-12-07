@@ -36,6 +36,19 @@ pub struct GroupInit {
     pub children: Vec<AppId>,
 }
 
+/// How long scale-up waits for every newly added instance to reach `running`:
+/// at least 60 s, or `2 * start_period + interval * retries`, capped at 600 s.
+pub(super) fn scale_ready_timeout(spec: &AppSpec) -> Duration {
+    const MIN_SECS: u64 = 60;
+    const MAX_SECS: u64 = 600;
+    let health_secs = spec.health_check.as_ref().map_or(0, |hc| {
+        hc.start_period_secs
+            .saturating_mul(2)
+            .saturating_add(hc.interval_secs.saturating_mul(u64::from(hc.retries)))
+    });
+    Duration::from_secs(health_secs.max(MIN_SECS).min(MAX_SECS))
+}
+
 /// The port of cluster instance `index`: `start + index` of the range if there is one, else
 /// the base port plus the index. `None` if the spec has no port, or (never for a validated
 /// spec, which has room for every instance) if the index does not fit.
@@ -847,6 +860,8 @@ impl GroupActor {
             return Err(err);
         }
 
+        self.wait_scaled_ready(from, to, &new_handles).await?;
+
         self.publish();
         info!(
             "Cluster '{}' scaled up from {} to {} instances",
@@ -858,6 +873,107 @@ impl GroupActor {
             added: added_names,
             removed: Vec::new(),
         })
+    }
+
+    async fn wait_scaled_ready(
+        &mut self,
+        from: u32,
+        to: u32,
+        new_handles: &[ProcessHandle],
+    ) -> Result<()> {
+        let timeout = scale_ready_timeout(&self.spec);
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut watchers: Vec<(String, watch::Receiver<Arc<Snapshot>>)> = new_handles
+            .iter()
+            .map(|h| (h.snapshot().spec.name.clone(), h.subscribe()))
+            .collect();
+
+        let timed_out = loop {
+            let mut all_running = true;
+            let mut any_pending = false;
+            for (_, rx) in &mut watchers {
+                match rx.borrow_and_update().state.status {
+                    AppStatus::Running => {}
+                    AppStatus::Unhealthy | AppStatus::Errored | AppStatus::Stopped => {
+                        all_running = false;
+                    }
+                    _ => {
+                        all_running = false;
+                        any_pending = true;
+                    }
+                }
+            }
+            if all_running {
+                self.publish();
+                return Ok(());
+            }
+            if !any_pending {
+                break false;
+            }
+
+            let wait_children = async {
+                let pending: Vec<_> = watchers
+                    .iter_mut()
+                    .filter(|(_, rx)| {
+                        !matches!(
+                            rx.borrow().state.status,
+                            AppStatus::Running
+                                | AppStatus::Unhealthy
+                                | AppStatus::Errored
+                                | AppStatus::Stopped
+                        )
+                    })
+                    .map(|(_, rx)| Box::pin(rx.changed()))
+                    .collect();
+                if !pending.is_empty() {
+                    let _ = futures::future::select_all(pending).await;
+                }
+            };
+
+            tokio::select! {
+                biased;
+                _ = self.kill.cancelled() => return Err(Error::ShuttingDown),
+                _ = self.changed.notified() => self.publish(),
+                _ = wait_children => self.publish(),
+                _ = tokio::time::sleep_until(deadline) => break true,
+            }
+        };
+
+        self.publish();
+        let failed: Vec<String> = watchers
+            .iter_mut()
+            .filter_map(|(name, rx)| {
+                let status = rx.borrow_and_update().state.status;
+                (status != AppStatus::Running).then(|| format!("{name} ({status})"))
+            })
+            .collect();
+        let not_running = self
+            .child_handles()
+            .iter()
+            .filter(|h| h.snapshot().state.status != AppStatus::Running)
+            .count();
+        let verb = if not_running == 1 { "is" } else { "are" };
+        let reason = if timed_out {
+            format!("timed out after {} s waiting for health", timeout.as_secs())
+        } else {
+            "did not reach running".to_string()
+        };
+        let message = format!(
+            "scale of '{}' {}: {}; the cluster now has {} instances of which {} {} not running (run `oxidepm scale {} {}` to return to the previous count)",
+            self.spec.name,
+            reason,
+            failed.join(", "),
+            to,
+            not_running,
+            verb,
+            self.spec.name,
+            from
+        );
+        if timed_out {
+            Err(Error::Timeout(message))
+        } else {
+            Err(Error::ProcessStartFailed(message))
+        }
     }
 
     async fn rollback_scale_up(
@@ -972,7 +1088,10 @@ impl GroupActor {
                     })
                     .await
                 {
-                    warn!("Could not delete scaled-down instance {}: {}", child_name, e);
+                    warn!(
+                        "Could not delete scaled-down instance {}: {}",
+                        child_name, e
+                    );
                 }
             }
             if let Some(registry) = self.ctx.registry() {
@@ -1104,5 +1223,39 @@ mod tests {
         spec.port_range = Some((65_534, 65_535));
         assert_eq!(instance_port(&spec, 1), Some(65_535));
         assert_eq!(instance_port(&spec, 65_537), None);
+    }
+
+    #[test]
+    fn scale_ready_timeout_obeys_floor_formula_and_cap() {
+        let mut spec = AppSpec::new(
+            "p".into(),
+            oxidepm_core::Runtime::CMD,
+            "true".into(),
+            "/".into(),
+        );
+        // No health check: floor of 60 s.
+        assert_eq!(scale_ready_timeout(&spec), Duration::from_secs(60));
+
+        // Short health check: floor of 60 s still wins.
+        let mut hc = oxidepm_core::HealthCheck::script("true");
+        hc.start_period_secs = 5;
+        hc.interval_secs = 5;
+        hc.retries = 3;
+        spec.health_check = Some(hc.clone());
+        assert_eq!(scale_ready_timeout(&spec), Duration::from_secs(60));
+
+        // Larger health check: 2 * 40 + 30 * 4 = 200 s.
+        hc.start_period_secs = 40;
+        hc.interval_secs = 30;
+        hc.retries = 4;
+        spec.health_check = Some(hc.clone());
+        assert_eq!(scale_ready_timeout(&spec), Duration::from_secs(200));
+
+        // Huge health check: capped at 600 s.
+        hc.start_period_secs = 400;
+        hc.interval_secs = 60;
+        hc.retries = 10;
+        spec.health_check = Some(hc);
+        assert_eq!(scale_ready_timeout(&spec), Duration::from_secs(600));
     }
 }

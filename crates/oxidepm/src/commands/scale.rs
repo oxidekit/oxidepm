@@ -55,11 +55,7 @@ pub async fn execute(selector: &str, instances: u32) -> Result<()> {
                         }
                     }
                     ItemOutcome::Err { code, message } => {
-                        errors.push(format!(
-                            "{}: {}",
-                            code.as_str(),
-                            sanitize_terminal(message)
-                        ));
+                        errors.push(format!("{}: {}", code.as_str(), sanitize_terminal(message)));
                     }
                 }
             }
@@ -73,11 +69,17 @@ pub async fn execute(selector: &str, instances: u32) -> Result<()> {
                         print_success(&format!(
                             "Cluster {clean_name} already has {to} instance(s)"
                         ));
-                    } else if let Some(detail) = detail {
-                        print_success(&format!(
-                            "Scaled {clean_name} from {from} to {to} instances ({})",
-                            sanitize_terminal(&detail)
-                        ));
+                    } else if to < from {
+                        if let Some(detail) = detail {
+                            print_success(&format!(
+                                "Scaled {clean_name} from {from} to {to} instances ({})",
+                                sanitize_terminal(&detail)
+                            ));
+                        } else {
+                            print_success(&format!(
+                                "Scaled {clean_name} from {from} to {to} instances"
+                            ));
+                        }
                     } else {
                         print_success(&format!(
                             "Scaled {clean_name} from {from} to {to} instances"

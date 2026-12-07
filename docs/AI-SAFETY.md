@@ -35,6 +35,7 @@ oxidepm --version               # Version info
 | `oxidepm stop <selector>` | Medium | Stops the process; it stays stopped and is not auto-restarted. With several apps (`all`, a tag) dependents are stopped before their dependencies |
 | `oxidepm restart <selector>` | Medium | Brief downtime while the process restarts |
 | `oxidepm reload <selector>` | Medium | Replaces eligible cluster instances one at a time and falls back to restart for single apps. Uses the same caution tier and actor cooldown as `restart` |
+| `oxidepm scale <cluster> <n>` | Medium | Adds or removes cluster instances. Caution tier: an AI actor needs `ai_control` and not `protected` on the cluster, and must name it directly |
 | `oxidepm save` | Low | Writes the apps that should be running to `saved.json`; refuses to replace a non-empty file with an empty list unless `--force` |
 | `oxidepm startup` | Low | Generates an autostart script (systemd) |
 | `oxidepm resurrect` | Medium | Starts every app the daemon's registry says should be running and is not up (apps you stopped stay stopped), and re-adds apps from `saved.json` that the registry no longer has — verify the saved state first |
@@ -74,7 +75,7 @@ Selectors can be a name, an id, `@tag`, or `all`. Treat `all` as a higher-risk v
 | `building` | Building from source | Wait |
 | `waiting` | Accepted, held back by `depends_on` (or a startup delay); it fails closed (`errored`, "dependency ... not running after Ns", 60 s unless `depends_timeout` says otherwise) if the dependency does not come up | Look at the dependency with `status`; do not restart the dependent |
 
-A cluster (`instances > 1`) is a parent app plus one app per instance (`web`, `web-0`, `web-1`). `delete web` removes all of them; `start web` after `stop web-1` starts only `web-1`; the instance count cannot change, and a single app cannot be started as a cluster or the reverse (delete and recreate; the start is refused with `E_INVALID_SPEC`). A new cluster that fails to launch an instance is deleted again, so a failed `start` leaves nothing to clean up.
+A cluster (`instances > 1`) is a parent app plus one app per instance (`web`, `web-0`, `web-1`). `delete web` removes all of them; `start web` after `stop web-1` starts only `web-1`; `oxidepm scale web <n>` changes a cluster's instance count without recreating it (single apps cannot be scaled, and `start` refuses to change an existing app's instance count with `E_INVALID_SPEC`). A new cluster that fails to launch an instance is deleted again, so a failed `start` leaves nothing to clean up.
 
 ---
 
@@ -175,7 +176,7 @@ Every request has a tier. A person (`human`, any label) may make every request. 
 | Tier | Requests | `ai` actor |
 |---|---|---|
 | safe | `status`, `show`, `describe`, `logs`, `ping`, `hello`, `reap --list`, `audit.tail`, `audit.verify` | yes, on every app, protected ones too |
-| caution | `stop`, `restart`, `reload`, `reap` | only on an app marked `ai_control` and not `protected` |
+| caution | `stop`, `restart`, `reload`, `scale`, `reap` | only on an app marked `ai_control` and not `protected` |
 | caution | `hold`, `release` | denied |
 | dangerous | `start` (and a config file: a spec is arbitrary code), `delete`, `flush`, `kill`, `save`, `resurrect`, `show --reveal` | never |
 

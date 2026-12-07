@@ -886,10 +886,9 @@ impl RequestHandler {
             ),
             Request::Restart { .. } => (self.supervisor.plan_restart(ids, false)?, Vec::new()),
             Request::Reload { .. } => (self.supervisor.plan_restart(ids, true)?, Vec::new()),
-            Request::Scale { .. } => (
-                Vec::new(),
-                vec!["scale dry-run plan is not available yet".to_string()],
-            ),
+            Request::Scale { instances, .. } => {
+                (self.supervisor.plan_scale(ids, instances)?, Vec::new())
+            }
             Request::Delete { .. } => (self.supervisor.plan_delete(ids), Vec::new()),
             Request::Flush { .. } => (self.supervisor.plan_flush(ids), Vec::new()),
             Request::Save { force } => self.supervisor.plan_save(force).await?,
@@ -1645,11 +1644,7 @@ impl RequestHandler {
                 }
                 Ok(None) => ItemResult::unchanged(id, name),
                 Err(error) => {
-                    error!(
-                        "Error scaling {}: {}",
-                        log_field(&name),
-                        log_field(&error)
-                    );
+                    error!("Error scaling {}: {}", log_field(&name), log_field(&error));
                     ItemResult::failed(id, name, &error)
                 }
             };

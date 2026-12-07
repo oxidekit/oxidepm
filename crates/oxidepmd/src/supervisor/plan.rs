@@ -200,6 +200,111 @@ impl Supervisor {
         Ok(items)
     }
 
+    /// `scale`: per cluster, report `from`, `to`, instances to add with their ports or to remove
+    /// in order (highest index first), and any refusal from a hold, port range or name conflict.
+    pub fn plan_scale(&self, ids: &[u32], instances: u32) -> Result<Vec<PlannedItem>> {
+        self.refuse_if_closed()?;
+        let mut items = Vec::new();
+        for id in ids {
+            let handle = match self.planned_handle(*id) {
+                Ok(handle) => handle,
+                Err(gone) => {
+                    items.push(gone);
+                    continue;
+                }
+            };
+            let snap = handle.snapshot();
+            let name = snap.spec.name.clone();
+            if handle.kind != HandleKind::Group {
+                let err = Error::InvalidSpec(format!(
+                    "'{}' is a single app; scale applies to clusters",
+                    name
+                ));
+                items.push(PlannedItem::new(Some(handle.id), name, "refuse").detail(refusal(&err)));
+                continue;
+            }
+            let from = snap.children.len() as u32;
+            if let Err(err) = super::validate_scale_target(&snap.spec, instances) {
+                items.push(
+                    PlannedItem::new(Some(handle.id), name, "refuse")
+                        .detail(format!("from {from} to {instances}: {}", refusal(&err))),
+                );
+                continue;
+            }
+            if instances == from {
+                items.push(
+                    PlannedItem::new(Some(handle.id), name, "noop").detail(format!(
+                        "from {from} to {instances}; already has {from} instance(s)"
+                    )),
+                );
+                continue;
+            }
+            if instances > from {
+                let add_list: Vec<String> = (from..instances)
+                    .map(|idx| match super::group::instance_port(&snap.spec, idx) {
+                        Some(port) => format!("{name}-{idx} (port {port})"),
+                        None => format!("{name}-{idx}"),
+                    })
+                    .collect();
+                if snap.desired == Desired::Running {
+                    if let Some(hold) = self.effective_hold(&handle, super::Cause::User) {
+                        let err = super::holds::held_restart(&name);
+                        items.push(PlannedItem::new(Some(handle.id), name, "refuse").detail(
+                            format!(
+                                "from {from} to {instances}; add {}; {} ({})",
+                                add_list.join(", "),
+                                refusal(&err),
+                                super::holds::wait_description(&hold.value)
+                            ),
+                        ));
+                        continue;
+                    }
+                }
+                if let Some(collision) = (from..instances)
+                    .map(|idx| format!("{name}-{idx}"))
+                    .find(|child| self.registry.by_name(child).is_some())
+                {
+                    let err = Error::AppAlreadyExists(collision);
+                    items.push(
+                        PlannedItem::new(Some(handle.id), name, "refuse")
+                            .detail(format!("from {from} to {instances}: {}", refusal(&err))),
+                    );
+                    continue;
+                }
+                let mode = if snap.desired == Desired::Running {
+                    "start and wait for health"
+                } else {
+                    "created stopped"
+                };
+                items.push(
+                    PlannedItem::new(Some(handle.id), name, "scale").detail(format!(
+                        "from {from} to {instances}; add {} ({mode})",
+                        add_list.join(", ")
+                    )),
+                );
+            } else {
+                let remove_list: Vec<String> = snap.children[instances as usize..]
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .map(|(offset, child_id)| {
+                        self.registry
+                            .get(*child_id)
+                            .map(|h| h.snapshot().spec.name.clone())
+                            .unwrap_or_else(|| format!("{name}-{}", from - 1 - offset as u32))
+                    })
+                    .collect();
+                items.push(
+                    PlannedItem::new(Some(handle.id), name, "scale").detail(format!(
+                        "from {from} to {instances}; remove in order: {}",
+                        remove_list.join(", ")
+                    )),
+                );
+            }
+        }
+        Ok(items)
+    }
+
     /// `delete`: the apps, in the order they are deleted (the order of the request, an app's
     /// instances with it), and the log files that stay on disk.
     pub fn plan_delete(&self, ids: &[u32]) -> Vec<PlannedItem> {

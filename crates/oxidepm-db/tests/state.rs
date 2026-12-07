@@ -892,7 +892,10 @@ async fn scale_group_updates_parent_and_children_in_one_transaction() {
         .await
         .unwrap();
     assert_eq!(added_ids.len(), 2);
-    assert_eq!(names(&db).await, ["web", "web-0", "web-1", "web-2", "web-3"]);
+    assert_eq!(
+        names(&db).await,
+        ["web", "web-0", "web-1", "web-2", "web-3"]
+    );
     match apps.record_by_id(parent_id).await.unwrap().unwrap() {
         AppRecord::Ok { spec, .. } => assert_eq!(spec.instances, 4),
         other => panic!("{other:?}"),

@@ -184,6 +184,88 @@ fn the_cli_reload_sends_a_reload_request_and_prints_the_kind() {
     }
 }
 
+#[test]
+fn the_cli_scale_prints_the_documented_lines() {
+    // Scale up prints "Scaled <app> from 2 to 4 instances".
+    let home = TestHome::new();
+    let daemon = MockDaemon::start(&home, |request| match request {
+        Request::Scale { .. } => Some(Response::Scaled {
+            count: 1,
+            items: vec![oxidepm_ipc::ItemResult {
+                id: 1,
+                name: "web".into(),
+                result: oxidepm_ipc::ItemOutcome::Ok {
+                    changed: true,
+                    detail: Some("added: web-2, web-3".into()),
+                },
+            }],
+            from: 2,
+            to: 4,
+        }),
+        _ => None,
+    });
+    let out = home.cmd().args(["scale", "web", "4"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Scaled web from 2 to 4 instances"),
+        "{stdout}"
+    );
+    assert!(matches!(
+        daemon.requests.lock().unwrap().as_slice(),
+        [Request::Scale { selector: oxidepm_core::Selector::ByName(name), instances: 4 }] if name == "web"
+    ));
+
+    // Scale down prints the removed instance names in order.
+    let home = TestHome::new();
+    let _daemon = MockDaemon::start(&home, |request| match request {
+        Request::Scale { .. } => Some(Response::Scaled {
+            count: 1,
+            items: vec![oxidepm_ipc::ItemResult {
+                id: 1,
+                name: "web".into(),
+                result: oxidepm_ipc::ItemOutcome::Ok {
+                    changed: true,
+                    detail: Some("removed: web-3, web-2".into()),
+                },
+            }],
+            from: 4,
+            to: 2,
+        }),
+        _ => None,
+    });
+    let out = home.cmd().args(["scale", "web", "2"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Scaled web from 4 to 2 instances (removed: web-3, web-2)"),
+        "{stdout}"
+    );
+
+    // Failure prints the daemon's failure text and exits non-zero.
+    let home = TestHome::new();
+    const FAILURE: &str = "scale of 'web' did not reach running: web-3 (unhealthy); the cluster now has 4 instances of which 1 is not running (run `oxidepm scale web 2` to return to the previous count)";
+    let _daemon = MockDaemon::start(&home, |request| match request {
+        Request::Scale { .. } => Some(Response::error(
+            oxidepm_core::ErrorCode::SpawnFailed,
+            FAILURE,
+        )),
+        _ => None,
+    });
+    let out = home.cmd().args(["scale", "web", "4"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(FAILURE), "{stderr}");
+}
+
 // ---- tracing output goes to stderr ----
 
 #[test]

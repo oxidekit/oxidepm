@@ -126,6 +126,7 @@ fn dry_run_is_sent_by_every_write_command_and_the_plan_is_shown() {
         (vec!["stop", "web"], "stop"),
         (vec!["restart", "web"], "restart"),
         (vec!["reload", "web"], "reload"),
+        (vec!["scale", "web", "4"], "scale"),
         (vec!["delete", "web"], "delete"),
         (vec!["flush", "web"], "flush"),
         (vec!["save"], "save"),

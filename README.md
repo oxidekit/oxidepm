@@ -444,6 +444,7 @@ Use `--allow-reserved-name` for locally built adapters with reserved names, as s
 | `reap <app\|--all> [--list]` | End recorded job survivors, or preview them with `--list` |
 | `restart <selector>` | Hard restart process(es) |
 | `reload <selector>` | Replace cluster instances one at a time, with a restart fallback for other targets |
+| `scale <cluster> <n>` | Add or remove instances of a cluster |
 | `hold <app> --reason <text> [--for <duration>] [--allow-crash-restarts]` | Park future launches of one app or cluster |
 | `release <app>` | Clear a launch hold |
 | `delete <selector>` | Remove from registry |
@@ -479,7 +480,7 @@ Use `--allow-reserved-name` for locally built adapters with reserved names, as s
 
 **Global flags:** `--json` for machine-readable output, `-v` for verbose logging, `--dry-run` to see what a command would do and change nothing.
 
-**Dry run:** `--dry-run` works on `start`, `stop`, `reap`, `restart`, `reload`, `hold`, `release`, `delete`, `flush`, `save`,
+**Dry run:** `--dry-run` works on `start`, `stop`, `reap`, `restart`, `reload`, `scale`, `hold`, `release`, `delete`, `flush`, `save`,
 `resurrect`, `kill` and `policy set`. The daemon returns a plan with targets, order and refusals.
 `startup`, `update`, `backup` and `restore` also support it. An update preview verifies and unpacks
 the download in a temporary directory, then removes it. `start --check` cannot be combined with
@@ -562,7 +563,24 @@ that ran `oxidepm start`). Build steps (`cargo build`, `rustc`) always get the d
 oxidepm start ./server -i 4 --port 3000
 ```
 
-A cluster is a parent (`web`, no process) and one app per instance (`web-0`, `web-1`, ...); at most 256 instances and a cluster name of at most 59 characters. Instance `i` gets port `port + i`, or `port_range` start `+ i` (the range must hold every instance, and `port` and `port_range` together are refused). The cluster is created all at once: a name that is already taken (`web-1` included) refuses the start with `E_APP_EXISTS` and writes nothing, and if an instance cannot launch on that first start the whole cluster is deleted again and the instance's error is returned. Starting a cluster that exists starts only the instances that are at rest (`stop web-1`, then `start web` brings back `web-1` and leaves the others running); if one of them fails to launch it stays `errored` and the others are not touched. The number of instances cannot change (`E_INVALID_SPEC`: delete and recreate), and that includes starting an existing single app with `-i` greater than 1, or an existing cluster with one instance: the start is refused before anything else is looked at, whether the app is up or at rest. `delete` of a cluster removes the parent and all instance rows in one transaction before any instance is stopped. A tag or `all` that matches a cluster and its instances acts on the cluster once; `web-1` by name acts on that instance only.
+A cluster is a parent (`web`, no process) and one app per instance (`web-0`, `web-1`, ...); at most 256 instances and a cluster name of at most 59 characters. Instance `i` gets port `port + i`, or `port_range` start `+ i` (the range must hold every instance, and `port` and `port_range` together are refused). The cluster is created all at once: a name that is already taken (`web-1` included) refuses the start with `E_APP_EXISTS` and writes nothing, and if an instance cannot launch on that first start the whole cluster is deleted again and the instance's error is returned. Starting a cluster that exists starts only the instances that are at rest (`stop web-1`, then `start web` brings back `web-1` and leaves the others running); if one of them fails to launch it stays `errored` and the others are not touched. `start` cannot change the instance count (`E_INVALID_SPEC`; use `oxidepm scale` for a cluster, or delete and recreate to switch between a single app and a cluster). `delete` of a cluster removes the parent and all instance rows in one transaction before any instance is stopped. A tag or `all` that matches a cluster and its instances acts on the cluster once; `web-1` by name acts on that instance only.
+
+#### Scale
+
+```bash
+oxidepm scale web 4
+oxidepm scale web 2
+oxidepm --dry-run scale web 4
+```
+
+`oxidepm scale <cluster> <n>` adds or removes cluster instances without deleting and recreating the cluster. Scale applies only to clusters (single apps are refused). `n` must be between `1` and `256` (instance `0` is never removed). When the cluster uses `port_range`, `n` cannot exceed the range size; when it uses a base `port`, `port + n - 1` must fit in a 16-bit port number.
+
+- **Scale up:** Adds `<cluster>-<i>` for each new index `i` with port `port + i` (or `port_range` start `+ i`), inserts the child rows and updates the parent spec in one database transaction, and inherits the cluster's policy markers and desired state. A stopped cluster creates the new instances stopped. A running cluster starts them and waits for every new instance to reach `running` (health check passed, or started when no health check is configured) for up to `max(60 s, 2 * start_period + interval * retries)` capped at `600 s`.
+- **Unhealthy or timed-out scale-up:** If a newly added instance fails its health check, exits errored, or does not reach `running` in time, OxidePM does **not** roll back automatically so an operator can inspect the failing instance. The command returns an error naming the non-running instance(s), stating that the cluster now has `n` instances of which `k` are not running, and noting that `oxidepm scale <cluster> <old>` returns to the previous count. Launch failures before the process starts (such as a name collision or unwritable log path) still roll back cleanly with no rows or processes left behind.
+- **Scale down:** Removes the highest-indexed instances first (`<cluster>-(old-1)` down to `<cluster>-n`), stopping each gracefully through the normal stop path (`kill_timeout`) before deleting its row and updating the parent spec in one transaction. The response lists the removed instance names in order. If stopping an instance fails, scale-down stops immediately without removing any further instances and reports how many were already removed.
+- **Holds and persistence:** An active launch hold on the cluster refuses a scale-up that would start processes, while still allowing scale-down. The new instance count is persisted in `state.db` and written by `oxidepm save`, so it survives daemon restarts and `oxidepm resurrect`.
+- **Dry run:** `oxidepm --dry-run scale <cluster> <n>` previews `from` and `to`, the instance names and ports to add or the instance names to remove in order, and any refusal from a hold, port range or name collision without starting, stopping or writing anything.
+- **Protocol:** Over IPC, `scale` sends `{"type":"scale","selector":...,"instances":n}` and receives `{"type":"scaled","count":...,"items":[...],"from":...,"to":...}`. Older daemons answer with an unknown-request error.
 
 #### Reload
 
