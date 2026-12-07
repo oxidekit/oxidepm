@@ -364,6 +364,9 @@ pub enum Request {
     /// Graceful reload (zero-downtime restart)
     Reload { selector: Selector },
 
+    /// Scale a cluster to the requested number of instances.
+    Scale { selector: Selector, instances: u32 },
+
     /// Flush/truncate log files for process(es)
     Flush { selector: Selector },
 
@@ -447,6 +450,7 @@ impl Request {
             Request::Resurrect => "resurrect",
             Request::Kill => "kill",
             Request::Reload { .. } => "reload",
+            Request::Scale { .. } => "scale",
             Request::Flush { .. } => "flush",
             Request::Describe { .. } => "describe",
             Request::SetPolicy { .. } => "set_policy",
@@ -711,6 +715,15 @@ pub enum Response {
         count: usize,
         #[serde(default)]
         items: Vec<ItemResult>,
+    },
+
+    /// Scale response.
+    Scaled {
+        count: usize,
+        #[serde(default)]
+        items: Vec<ItemResult>,
+        from: u32,
+        to: u32,
     },
 
     /// Delete response

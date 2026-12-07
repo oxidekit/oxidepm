@@ -212,6 +212,7 @@ pub fn classify(request: &Request, reveal: bool) -> Classified {
         }
         Request::ApprovalDecide { .. } => (Tier::Dangerous, request.name(), true, false),
         Request::Reload { .. } => (Tier::Caution, "reload", true, false),
+        Request::Scale { .. } => (Tier::Caution, "scale", true, false),
         Request::Start { .. } => (Tier::Dangerous, "start", true, false),
         Request::StartBatch { .. } => (Tier::Dangerous, "start_batch", true, false),
         Request::Save { .. } => (Tier::Caution, "save", true, true),
@@ -794,6 +795,7 @@ mod tests {
                 | Request::Resurrect
                 | Request::Kill
                 | Request::Reload { .. }
+                | Request::Scale { .. }
                 | Request::Flush { .. }
                 | Request::Describe { .. }
                 | Request::SetPolicy { .. }
@@ -941,6 +943,14 @@ mod tests {
                 true,
             ),
             (Request::Reload { selector: sel() }, Tier::Caution, true),
+            (
+                Request::Scale {
+                    selector: sel(),
+                    instances: 3,
+                },
+                Tier::Caution,
+                true,
+            ),
             (Request::Save { force: false }, Tier::Caution, true),
             (Request::Resurrect, Tier::Caution, true),
             (Request::Start { spec: spec() }, Tier::Dangerous, true),
@@ -1026,7 +1036,7 @@ mod tests {
         let mut names: Vec<&str> = all.iter().map(|(r, ..)| r.name()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 31, "one entry per request: {names:?}");
+        assert_eq!(names.len(), 32, "one entry per request: {names:?}");
         for (request, tier, mutates) in &all {
             let c = classify(request, false);
             assert_eq!((c.tier, c.mutates), (*tier, *mutates), "{}", request.name());

@@ -36,7 +36,7 @@ pub use self::actor::RuntimeSourceRef;
 pub use self::events::{
     EventDetail, EventDraft, EventSink, Lifecycle, LifecycleEvent, LifecycleKind,
 };
-pub use self::handle::{AppId, Cause, RestartKind, RestartOutcome, CURRENT_ACTOR};
+pub use self::handle::{AppId, Cause, RestartKind, RestartOutcome, ScaleOutcome, CURRENT_ACTOR};
 pub use self::hooks::{HookCtx, HookRunner};
 pub(crate) use self::pids::sweep_adapter_groups;
 pub use self::pids::{
@@ -255,6 +255,102 @@ fn keep_stored_markers(spec: &mut AppSpec, protected: bool, ai_control: bool) {
     spec.ai_control = ai_control;
 }
 
+/// Validate that a cluster with `spec` can be scaled to `instances`.
+pub(super) fn validate_scale_target(spec: &AppSpec, instances: u32) -> Result<()> {
+    let max = oxidepm_core::validate::MAX_INSTANCES;
+    if !(1..=max).contains(&instances) {
+        return Err(Error::InvalidSpec(format!(
+            "instances must be between 1 and {max} (got {instances})"
+        )));
+    }
+    if let Some((start, end)) = spec.port_range {
+        let capacity = u32::from(end) - u32::from(start) + 1;
+        if instances > capacity {
+            return Err(Error::InvalidSpec(format!(
+                "the port range of '{}' has room for {} instances",
+                spec.name, capacity
+            )));
+        }
+    } else if let Some(base) = spec.port {
+        if u32::from(base)
+            .checked_add(instances - 1)
+            .is_none_or(|p| p > u32::from(u16::MAX))
+        {
+            let capacity = u32::from(u16::MAX) - u32::from(base) + 1;
+            return Err(Error::InvalidSpec(format!(
+                "base port {} of '{}' has room for {} instances",
+                base, spec.name, capacity
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Add instances `from..to` to an existing cluster: reserve every new name first, insert the new
+/// rows and update the parent's stored spec in one database transaction, then spawn and register
+/// the new child actors. A collision or failure leaves no rows and no registered actors behind.
+pub(super) async fn add_instances(
+    ctx: &Arc<ActorCtx>,
+    parent_id: AppId,
+    parent_spec: &AppSpec,
+    from: u32,
+    to: u32,
+) -> Result<(AppSpec, Vec<ProcessHandle>)> {
+    let registry = ctx.registry().ok_or(Error::ShuttingDown)?;
+    let (protected, ai_control) = registry
+        .get(parent_id)
+        .map(|h| (h.markers().protected(), h.markers().ai_control()))
+        .unwrap_or((parent_spec.protected, parent_spec.ai_control));
+
+    let mut updated_parent = parent_spec.clone();
+    updated_parent.instances = to;
+    updated_parent.protected = protected;
+    updated_parent.ai_control = ai_control;
+
+    let child_specs: Vec<AppSpec> = (from..to)
+        .map(|index| updated_parent.for_instance(index, instance_port(&updated_parent, index)))
+        .collect();
+
+    let mut guards = Vec::with_capacity(child_specs.len());
+    for child in &child_specs {
+        guards.push(registry.reserve_name(&child.name)?);
+    }
+
+    let ids = ctx
+        .store
+        .scale_up_group(parent_id, &updated_parent, &child_specs)
+        .await?;
+
+    let mut handles: Vec<ProcessHandle> = Vec::with_capacity(ids.len());
+    for ((mut child_spec, id), guard) in child_specs.into_iter().zip(&ids).zip(guards) {
+        child_spec.id = *id;
+        let child_name = child_spec.name.clone();
+        let handle = spawn_process_actor(
+            ctx,
+            ActorInit {
+                spec: Arc::new(child_spec),
+                log_subscriptions: AppLogSubscriptions::new(),
+                desired: Desired::Stopped,
+                parent_id: Some(parent_id),
+                created_pending: false,
+                initial: Initial::Idle,
+            },
+        );
+        if let Err(e) = registry.insert(&child_name, handle.clone(), Some(guard)) {
+            for added in &handles {
+                registry.remove(added.id);
+            }
+            let _ = ctx
+                .store
+                .scale_down_group(parent_id, parent_spec, &ids)
+                .await;
+            return Err(e);
+        }
+        handles.push(handle);
+    }
+    Ok((updated_parent, handles))
+}
+
 /// Does the spec ask for a cluster (and not for one instance of it)?
 fn asks_for_cluster(spec: &AppSpec) -> bool {
     spec.instances > 1 && spec.instance_id.is_none()
@@ -450,6 +546,12 @@ impl Supervisor {
         self.refuse_if_closed()?;
         let records = self.store().records().await?;
         let mut load = RegistryLoad::default();
+        let group_parents: HashSet<AppId> = records
+            .iter()
+            .filter_map(|record| match record {
+                AppRecord::Ok { parent_id, .. } | AppRecord::Broken { parent_id, .. } => *parent_id,
+            })
+            .collect();
 
         // Everything that is not a cluster parent first (instances included), so that a group
         // finds its children registered.
@@ -464,7 +566,9 @@ impl Supervisor {
                     parent_id: None,
                     desired,
                     log_subscriptions,
-                } if spec.instances > 1 && spec.instance_id.is_none() => {
+                } if (spec.instances > 1 || group_parents.contains(&spec.id))
+                    && spec.instance_id.is_none() =>
+                {
                     groups.push((spec, desired, log_subscriptions))
                 }
                 AppRecord::Ok {
@@ -640,12 +744,17 @@ impl Supervisor {
         };
         let snap = handle.snapshot();
         let cluster = handle.kind == handle::HandleKind::Group;
-        if cluster != asks_for_cluster(spec) {
-            let have = if cluster { snap.spec.instances } else { 1 };
+        if !cluster && asks_for_cluster(spec) {
             return Err(Error::InvalidSpec(count_conflict_message(
                 &spec.name,
-                have,
+                1,
                 spec.instances,
+            )));
+        }
+        if cluster && spec.instances != snap.spec.instances {
+            return Err(Error::InvalidSpec(instance_count_message(
+                &spec.name,
+                snap.spec.instances,
             )));
         }
         Ok(())
@@ -1206,6 +1315,30 @@ impl Supervisor {
     /// Reload with the actual outcome. Returns `None` if the app is no longer registered.
     pub async fn reload_outcome(&self, id: u32) -> Result<Option<RestartOutcome>> {
         self.restart_outcome(id, RestartCause::Reload).await
+    }
+
+    /// Scale a cluster to `instances`. Returns `None` if the app is no longer registered.
+    pub async fn scale(&self, id: u32, instances: u32) -> Result<Option<ScaleOutcome>> {
+        self.refuse_if_closed()?;
+        let Some(handle) = self.registry.get(id) else {
+            return Ok(None);
+        };
+        let snap = handle.snapshot();
+        if handle.kind != HandleKind::Group {
+            return Err(Error::InvalidSpec(format!(
+                "'{}' is a single app; scale applies to clusters",
+                snap.spec.name
+            )));
+        }
+        validate_scale_target(&snap.spec, instances)?;
+        let outcome = handle
+            .request(|reply| Command::Scale {
+                instances,
+                ctx: CmdCtx::user(),
+                reply,
+            })
+            .await?;
+        Ok(Some(outcome))
     }
 
     async fn restart_outcome(

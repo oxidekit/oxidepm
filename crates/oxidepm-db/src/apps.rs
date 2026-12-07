@@ -134,6 +134,65 @@ impl AppsRepository {
         Ok((parent_id, ids))
     }
 
+    /// Add instances to an existing cluster and update its stored parent spec in one transaction.
+    /// Child rows start `stopped`; either every insert and the parent update commit or none does.
+    pub async fn scale_up_group(
+        &self,
+        parent_id: u32,
+        parent: &AppSpec,
+        new_children: &[AppSpec],
+    ) -> Result<Vec<u32>> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut ids = Vec::with_capacity(new_children.len());
+        for child in new_children {
+            ids.push(insert_row(&mut tx, child, Some(parent_id), Desired::Stopped).await?);
+        }
+        let result = sqlx::query("UPDATE apps SET spec_json = ?, updated_at = ? WHERE id = ?")
+            .bind(spec_json(parent)?)
+            .bind(rfc3339(Utc::now()))
+            .bind(parent_id as i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if result.rows_affected() == 0 {
+            return Err(Error::AppNotFound(parent_id.to_string()));
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(ids)
+    }
+
+    /// Remove cluster instances and update the parent's stored spec in one transaction.
+    pub async fn scale_down_group(
+        &self,
+        parent_id: u32,
+        parent: &AppSpec,
+        remove_child_ids: &[u32],
+    ) -> Result<usize> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let mut removed = 0usize;
+        for &child_id in remove_child_ids {
+            let result = sqlx::query("DELETE FROM apps WHERE id = ? AND parent_id = ?")
+                .bind(child_id as i64)
+                .bind(parent_id as i64)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            removed += result.rows_affected() as usize;
+        }
+        let result = sqlx::query("UPDATE apps SET spec_json = ?, updated_at = ? WHERE id = ?")
+            .bind(spec_json(parent)?)
+            .bind(rfc3339(Utc::now()))
+            .bind(parent_id as i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if result.rows_affected() == 0 {
+            return Err(Error::AppNotFound(parent_id.to_string()));
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(removed)
+    }
+
     /// Replace the stored spec. `created_at`, the parent and the desired state are kept.
     pub async fn update_spec(&self, id: u32, spec: &AppSpec) -> Result<()> {
         self.apply_start(id, spec, &AppLogSubscriptions::new(), None)

@@ -32,7 +32,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     (
         "Processes",
         &[
-            "start", "stop", "restart", "reload", "delete", "hold", "release", "reap",
+            "start", "stop", "restart", "reload", "scale", "delete", "hold", "release", "reap",
         ],
     ),
     (
@@ -295,6 +295,7 @@ impl Commands {
             | Commands::Reap { .. }
             | Commands::Restart { .. }
             | Commands::Reload { .. }
+            | Commands::Scale { .. }
             | Commands::Hold { .. }
             | Commands::Release { .. }
             | Commands::Delete { .. }
@@ -368,6 +369,7 @@ impl Commands {
             Commands::Kill => "kill",
             Commands::Startup { .. } => "startup",
             Commands::Reload { .. } => "reload",
+            Commands::Scale { .. } => "scale",
             Commands::Flush { .. } => "flush",
             Commands::Describe { .. } => "describe",
             Commands::Update { .. } => "update",
@@ -569,6 +571,14 @@ pub enum Commands {
     Reload {
         /// Process name, id, or "all"
         selector: String,
+    },
+
+    /// Scale a cluster to a new number of instances
+    Scale {
+        /// Cluster name or id
+        selector: String,
+        /// Desired instance count (at least 1)
+        instances: u32,
     },
 
     /// Clear/truncate log files for process(es).

@@ -13,8 +13,8 @@
 
 use super::actor::{AbortOnDrop, ActorCtx};
 use super::handle::{
-    AppId, CmdCtx, Command, HandleKind, HandleParts, ProcessHandle, Reply, RestartCause,
-    RestartKind, RestartOutcome, Snapshot, StartOrigin, StartOutcome, StopOutcome,
+    AppId, Cause, CmdCtx, Command, HandleKind, HandleParts, ProcessHandle, Reply, RestartCause,
+    RestartKind, RestartOutcome, ScaleOutcome, Snapshot, StartOrigin, StartOutcome, StopOutcome,
 };
 use super::holds::held_restart;
 use super::instance_count_message;
@@ -102,8 +102,46 @@ pub struct GroupActor {
     changed: Arc<Notify>,
     roll: Option<roll::Active>,
     reload: Arc<roll::Control>,
-    _watchers: Vec<AbortOnDrop>,
+    watchers: Vec<(AppId, AbortOnDrop)>,
     _alive: Counted,
+}
+
+fn spawn_child_watcher(
+    ctx: &Arc<ActorCtx>,
+    changed: &Arc<Notify>,
+    child: &ProcessHandle,
+) -> Option<(AppId, AbortOnDrop)> {
+    let registry = ctx.registry()?;
+    let id = child.id;
+    let mut snapshots = child.subscribe();
+    let changed = Arc::clone(changed);
+    let registry = Arc::downgrade(&registry);
+    let task = AbortOnDrop::new(tokio::spawn(async move {
+        loop {
+            while snapshots.changed().await.is_ok() {
+                changed.notify_one();
+            }
+            changed.notify_one();
+            loop {
+                let Some(current) = registry.upgrade() else {
+                    return;
+                };
+                let Some(child) = current.get(id) else { return };
+                let next = child.subscribe();
+                if !snapshots.same_channel(&next) {
+                    snapshots = next;
+                    changed.notify_one();
+                    break;
+                }
+                if current.is_closed() {
+                    return;
+                }
+                drop(current);
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
+    }));
+    Some((id, task))
 }
 
 /// Create a group actor over children that are already registered, spawn it and return its
@@ -136,35 +174,9 @@ pub fn spawn_group_actor(ctx: &Arc<ActorCtx>, init: GroupInit) -> ProcessHandle 
     let mut watchers = Vec::new();
     if let Some(registry) = ctx.registry() {
         for child in children.iter().filter_map(|id| registry.get(*id)) {
-            let id = child.id;
-            let mut snapshots = child.subscribe();
-            let changed = Arc::clone(&changed);
-            let registry = Arc::downgrade(&registry);
-            watchers.push(AbortOnDrop::new(tokio::spawn(async move {
-                loop {
-                    while snapshots.changed().await.is_ok() {
-                        changed.notify_one();
-                    }
-                    changed.notify_one();
-                    loop {
-                        let Some(current) = registry.upgrade() else {
-                            return;
-                        };
-                        let Some(child) = current.get(id) else { return };
-                        let next = child.subscribe();
-                        if !snapshots.same_channel(&next) {
-                            snapshots = next;
-                            changed.notify_one();
-                            break;
-                        }
-                        if current.is_closed() {
-                            return;
-                        }
-                        drop(current);
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                    }
-                }
-            })));
+            if let Some(watcher) = spawn_child_watcher(ctx, &changed, &child) {
+                watchers.push(watcher);
+            }
         }
     }
 
@@ -182,7 +194,7 @@ pub fn spawn_group_actor(ctx: &Arc<ActorCtx>, init: GroupInit) -> ProcessHandle 
         changed,
         roll: None,
         reload,
-        _watchers: watchers,
+        watchers,
         _alive: Counted::new(&ctx.stats, Kind::Actor),
     };
     actor.publish();
@@ -227,6 +239,9 @@ impl GroupActor {
                     let _ = reply.send(Err(err()));
                 }
                 Command::Restart { reply, .. } => {
+                    let _ = reply.send(Err(err()));
+                }
+                Command::Scale { reply, .. } => {
                     let _ = reply.send(Err(err()));
                 }
                 Command::Shutdown { reply, .. } => {
@@ -310,6 +325,15 @@ impl GroupActor {
             }
             Command::Restart { cause, ctx, reply } => {
                 self.on_restart(cause, ctx, reply).await;
+                false
+            }
+            Command::Scale {
+                instances,
+                ctx,
+                reply,
+            } => {
+                let result = self.on_scale(instances, ctx).await;
+                let _ = reply.send(result);
                 false
             }
             Command::Delete {
@@ -710,6 +734,269 @@ impl GroupActor {
         }
     }
 
+    async fn on_scale(&mut self, instances: u32, ctx: CmdCtx) -> Result<ScaleOutcome> {
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Error::ShuttingDown);
+        }
+        if self.roll.as_ref().is_some_and(roll::Active::is_running) {
+            return Err(Error::Busy(format!(
+                "a reload of '{}' is already running",
+                self.spec.name
+            )));
+        }
+        self.roll = None;
+        super::validate_scale_target(&self.spec, instances)?;
+
+        let from = self.children.len() as u32;
+        if instances == from {
+            return Ok(ScaleOutcome {
+                from,
+                to: from,
+                added: Vec::new(),
+                removed: Vec::new(),
+            });
+        }
+        if instances > from {
+            self.scale_up(from, instances, ctx).await
+        } else {
+            self.scale_down(from, instances, ctx).await
+        }
+    }
+
+    async fn scale_up(&mut self, from: u32, to: u32, ctx: CmdCtx) -> Result<ScaleOutcome> {
+        if self.desired == Desired::Running {
+            if self
+                .ctx
+                .store
+                .holds
+                .effective(self.id, Cause::User, Utc::now())
+                .is_some()
+            {
+                return Err(held_restart(&self.spec.name));
+            }
+            self.ctx.runtimes.ready(&self.spec.mode)?;
+        }
+
+        let old_spec = Arc::clone(&self.spec);
+        let (updated_parent, new_handles) =
+            super::add_instances(&self.ctx, self.id, &self.spec, from, to).await?;
+        let new_ids: Vec<AppId> = new_handles.iter().map(|h| h.id).collect();
+        let added_names: Vec<String> = new_handles
+            .iter()
+            .map(|h| h.snapshot().spec.name.clone())
+            .collect();
+
+        self.spec = Arc::new(updated_parent);
+        self.children.extend(&new_ids);
+        for child in &new_handles {
+            if let Some(watcher) = spawn_child_watcher(&self.ctx, &self.changed, child) {
+                self.watchers.push(watcher);
+            }
+        }
+
+        if self.desired == Desired::Stopped {
+            self.publish();
+            info!(
+                "Cluster '{}' scaled from {} to {} instances (stopped)",
+                self.spec.name, from, to
+            );
+            return Ok(ScaleOutcome {
+                from,
+                to,
+                added: added_names,
+                removed: Vec::new(),
+            });
+        }
+
+        let instance_ctx = ctx.for_instance();
+        let starts = new_handles.iter().map(|child| {
+            let child_spec = Arc::clone(&child.snapshot().spec);
+            let name = child_spec.name.clone();
+            let instance_ctx = instance_ctx.clone();
+            let request = child.request(move |reply| Command::Start {
+                spec: child_spec,
+                origin: StartOrigin::Group,
+                created: false,
+                ctx: instance_ctx.clone(),
+                reply,
+            });
+            async move { (name, request.await) }
+        });
+        let all = futures::future::join_all(starts);
+        tokio::pin!(all);
+        let results = loop {
+            tokio::select! {
+                results = &mut all => break results,
+                _ = self.changed.notified() => self.publish(),
+            }
+        };
+
+        let mut first_error: Option<Error> = None;
+        for (name, result) in results {
+            if let Err(err) = result {
+                warn!(
+                    "Failed to start scaled instance {} of {}: {}",
+                    name, self.spec.name, err
+                );
+                first_error.get_or_insert(err);
+            }
+        }
+        if let Some(err) = first_error {
+            self.rollback_scale_up(&old_spec, &new_handles, &new_ids, &ctx)
+                .await;
+            return Err(err);
+        }
+
+        self.publish();
+        info!(
+            "Cluster '{}' scaled up from {} to {} instances",
+            self.spec.name, from, to
+        );
+        Ok(ScaleOutcome {
+            from,
+            to,
+            added: added_names,
+            removed: Vec::new(),
+        })
+    }
+
+    async fn rollback_scale_up(
+        &mut self,
+        old_spec: &Arc<AppSpec>,
+        new_handles: &[ProcessHandle],
+        new_ids: &[AppId],
+        ctx: &CmdCtx,
+    ) {
+        if let Err(e) = self
+            .ctx
+            .store
+            .scale_down_group(self.id, old_spec, new_ids)
+            .await
+        {
+            warn!(
+                "Could not revert database rows after failed scale-up of {}: {}",
+                old_spec.name, e
+            );
+        }
+        let instance_ctx = ctx.for_instance();
+        let deletes = new_handles.iter().map(|child| {
+            let instance_ctx = instance_ctx.clone();
+            async move {
+                let _ = child
+                    .request_unchecked(|reply| Command::Delete {
+                        row_removed: true,
+                        ctx: instance_ctx,
+                        reply,
+                    })
+                    .await;
+            }
+        });
+        futures::future::join_all(deletes).await;
+        if let Some(registry) = self.ctx.registry() {
+            for id in new_ids {
+                registry.remove(*id);
+            }
+        }
+        self.children.retain(|id| !new_ids.contains(id));
+        self.watchers.retain(|(id, _)| !new_ids.contains(id));
+        self.spec = Arc::clone(old_spec);
+        self.publish();
+    }
+
+    async fn scale_down(&mut self, from: u32, to: u32, ctx: CmdCtx) -> Result<ScaleOutcome> {
+        let mut removed = Vec::new();
+        let instance_ctx = ctx.for_instance();
+        let stop_budget =
+            Duration::from_millis(self.spec.kill_timeout_ms).saturating_add(super::REPLY_GRACE);
+
+        while self.children.len() as u32 > to {
+            let child_id = *self.children.last().expect("scale target is at least 1");
+            let child = self.ctx.registry().and_then(|r| r.get(child_id));
+            let child_name = child
+                .as_ref()
+                .map(|h| h.snapshot().spec.name.clone())
+                .unwrap_or_else(|| format!("{}-{}", self.spec.name, self.children.len() - 1));
+
+            if let Some(child) = &child {
+                let stop_res = tokio::time::timeout(
+                    stop_budget,
+                    child.request(|reply| Command::Stop {
+                        ctx: instance_ctx.clone(),
+                        reply,
+                    }),
+                )
+                .await;
+                let stop_err = match stop_res {
+                    Ok(Ok(_)) => None,
+                    Ok(Err(e)) => Some(e),
+                    Err(_) => Some(Error::Timeout(format!(
+                        "instance '{}' did not stop within {} s",
+                        child_name,
+                        stop_budget.as_secs()
+                    ))),
+                };
+                if let Some(err) = stop_err {
+                    self.publish();
+                    return Err(scale_down_abort_error(
+                        &self.spec.name,
+                        &removed,
+                        &child_name,
+                        &err,
+                    ));
+                }
+            }
+
+            let mut next_spec = (*self.spec).clone();
+            next_spec.instances = (self.children.len() - 1) as u32;
+            if let Err(err) = self
+                .ctx
+                .store
+                .scale_down_group(self.id, &next_spec, &[child_id])
+                .await
+            {
+                self.publish();
+                return Err(scale_down_abort_error(
+                    &self.spec.name,
+                    &removed,
+                    &child_name,
+                    &err,
+                ));
+            }
+
+            if let Some(child) = child {
+                if let Err(e) = child
+                    .request_unchecked(|reply| Command::Delete {
+                        row_removed: true,
+                        ctx: instance_ctx.clone(),
+                        reply,
+                    })
+                    .await
+                {
+                    warn!("Could not delete scaled-down instance {}: {}", child_name, e);
+                }
+            }
+            if let Some(registry) = self.ctx.registry() {
+                registry.remove(child_id);
+            }
+            self.children.pop();
+            self.watchers.retain(|(id, _)| *id != child_id);
+            self.spec = Arc::new(next_spec);
+            removed.push(child_name);
+            self.publish();
+        }
+
+        info!(
+            "Cluster '{}' scaled down from {} to {} instances",
+            self.spec.name, from, to
+        );
+        Ok(ScaleOutcome {
+            from,
+            to,
+            added: Vec::new(),
+            removed,
+        })
+    }
+
     /// One delete removes the parent row (its children go with it) before any actor exits; if
     /// that fails nothing changes.
     async fn on_delete(
@@ -733,6 +1020,27 @@ impl GroupActor {
         }));
         true
     }
+}
+
+fn scale_down_abort_error(
+    cluster: &str,
+    removed: &[String],
+    failed_instance: &str,
+    err: &Error,
+) -> Error {
+    let removed_note = if removed.is_empty() {
+        "0 instances were removed".to_string()
+    } else {
+        format!(
+            "{} instance(s) were removed ({})",
+            removed.len(),
+            removed.join(", ")
+        )
+    };
+    Error::Internal(format!(
+        "scale down of '{}' aborted while stopping '{}': {}; {}",
+        cluster, failed_instance, err, removed_note
+    ))
 }
 
 #[cfg(test)]

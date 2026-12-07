@@ -523,6 +523,9 @@ impl ProcessActor {
                 Command::Restart { reply, .. } => {
                     let _ = reply.send(Err(err()));
                 }
+                Command::Scale { reply, .. } => {
+                    let _ = reply.send(Err(err()));
+                }
                 Command::Shutdown { reply, .. } => {
                     let _ = reply.send(Ok(false));
                 }
@@ -683,6 +686,13 @@ impl ProcessActor {
             }
             Command::Restart { cause, ctx, reply } => {
                 self.on_restart(cause, ctx, reply).await;
+                Flow::Continue
+            }
+            Command::Scale { reply, .. } => {
+                let _ = reply.send(Err(Error::InvalidSpec(format!(
+                    "'{}' is a single app; scale applies to clusters",
+                    self.spec.name
+                ))));
                 Flow::Continue
             }
             Command::Delete {

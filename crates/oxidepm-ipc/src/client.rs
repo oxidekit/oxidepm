@@ -53,6 +53,7 @@ fn is_slow(request: &Request) -> bool {
             | Request::Reap { list: false, .. }
             | Request::Restart { .. }
             | Request::Reload { .. }
+            | Request::Scale { .. }
             | Request::Delete { .. }
             | Request::Resurrect
             | Request::Kill

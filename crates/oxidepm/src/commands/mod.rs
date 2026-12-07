@@ -20,6 +20,7 @@ pub mod reload;
 pub mod restart;
 pub mod resurrect;
 pub mod save;
+pub mod scale;
 pub mod session;
 pub mod show;
 pub mod start;

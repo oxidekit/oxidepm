@@ -80,6 +80,10 @@ fn request_name_is_the_wire_tag() {
         Request::Resurrect,
         Request::Kill,
         Request::Reload { selector: sel() },
+        Request::Scale {
+            selector: sel(),
+            instances: 3,
+        },
         Request::Flush { selector: sel() },
         Request::Describe { selector: sel() },
     ];
@@ -87,6 +91,48 @@ fn request_name_is_the_wire_tag() {
         let value = serde_json::to_value(&request).unwrap();
         assert_eq!(value["type"], request.name());
     }
+}
+
+#[test]
+fn scale_request_and_response_roundtrip() {
+    let req = Request::Scale {
+        selector: Selector::ByName("web".into()),
+        instances: 4,
+    };
+    let wire = serde_json::to_value(&req).unwrap();
+    assert_eq!(wire["type"], "scale");
+    assert_eq!(wire["instances"], 4);
+    assert!(!req.crosses_versions());
+    let back: Request = serde_json::from_value(wire).unwrap();
+    assert!(matches!(
+        back,
+        Request::Scale {
+            selector: Selector::ByName(ref name),
+            instances: 4
+        } if name == "web"
+    ));
+
+    let resp = Response::Scaled {
+        count: 1,
+        items: vec![],
+        from: 2,
+        to: 4,
+    };
+    let wire = serde_json::to_value(&resp).unwrap();
+    assert_eq!(wire["type"], "scaled");
+    assert_eq!(wire["count"], 1);
+    assert_eq!(wire["from"], 2);
+    assert_eq!(wire["to"], 4);
+    let back: Response = serde_json::from_value(wire).unwrap();
+    assert!(matches!(
+        back,
+        Response::Scaled {
+            count: 1,
+            from: 2,
+            to: 4,
+            ..
+        }
+    ));
 }
 
 #[test]

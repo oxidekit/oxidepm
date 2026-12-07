@@ -147,6 +147,10 @@ async fn main() -> Result<()> {
         Commands::Kill => kill::execute().await,
         Commands::Startup { target } => startup::execute(target, dry_run),
         Commands::Reload { selector } => reload::execute(&selector).await,
+        Commands::Scale {
+            selector,
+            instances,
+        } => scale::execute(&selector, instances).await,
         Commands::Flush { selector } => flush::execute(&selector).await,
         Commands::Describe { target } => describe::execute(&target).await,
         Commands::Update { version, force } => update::execute(version, force, dry_run).await,

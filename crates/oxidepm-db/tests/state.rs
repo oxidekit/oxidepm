@@ -871,3 +871,69 @@ async fn the_v6_migration_keeps_existing_approvals() {
     );
     db.close().await;
 }
+
+#[tokio::test]
+async fn scale_group_updates_parent_and_children_in_one_transaction() {
+    let tmp = tempdir().unwrap();
+    let db = Database::new(&tmp.path().join("state.db")).await.unwrap();
+    let apps = db.apps();
+
+    let mut parent = spec("web");
+    parent.instances = 2;
+    let initial: Vec<AppSpec> = (0..2).map(|i| parent.for_instance(i, None)).collect();
+    let (parent_id, initial_ids) = apps.insert_group(&parent, &initial).await.unwrap();
+
+    // Scale up to 4 in one transaction.
+    let mut scaled_up = parent.clone();
+    scaled_up.instances = 4;
+    let added: Vec<AppSpec> = (2..4).map(|i| scaled_up.for_instance(i, None)).collect();
+    let added_ids = apps
+        .scale_up_group(parent_id, &scaled_up, &added)
+        .await
+        .unwrap();
+    assert_eq!(added_ids.len(), 2);
+    assert_eq!(names(&db).await, ["web", "web-0", "web-1", "web-2", "web-3"]);
+    match apps.record_by_id(parent_id).await.unwrap().unwrap() {
+        AppRecord::Ok { spec, .. } => assert_eq!(spec.instances, 4),
+        other => panic!("{other:?}"),
+    }
+
+    // A name collision on scale up rolls back completely.
+    apps.insert_with(&spec("web-5"), None, Desired::Stopped)
+        .await
+        .unwrap();
+    let mut conflicting = scaled_up.clone();
+    conflicting.instances = 6;
+    let conflict_children: Vec<AppSpec> =
+        (4..6).map(|i| conflicting.for_instance(i, None)).collect();
+    let err = apps
+        .scale_up_group(parent_id, &conflicting, &conflict_children)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, oxidepm_core::Error::AppAlreadyExists(ref n) if n == "web-5"));
+    assert_eq!(
+        names(&db).await,
+        ["web", "web-0", "web-1", "web-2", "web-3", "web-5"]
+    );
+    match apps.record_by_id(parent_id).await.unwrap().unwrap() {
+        AppRecord::Ok { spec, .. } => assert_eq!(spec.instances, 4),
+        other => panic!("{other:?}"),
+    }
+
+    // Scale down removes only the specified children and updates the parent spec atomically.
+    let mut scaled_down = scaled_up.clone();
+    scaled_down.instances = 2;
+    let removed = apps
+        .scale_down_group(parent_id, &scaled_down, &added_ids)
+        .await
+        .unwrap();
+    assert_eq!(removed, 2);
+    assert_eq!(names(&db).await, ["web", "web-0", "web-1", "web-5"]);
+    match apps.record_by_id(parent_id).await.unwrap().unwrap() {
+        AppRecord::Ok { spec, .. } => assert_eq!(spec.instances, 2),
+        other => panic!("{other:?}"),
+    }
+    assert!(apps.record_by_id(initial_ids[0]).await.unwrap().is_some());
+    assert!(apps.record_by_id(initial_ids[1]).await.unwrap().is_some());
+    db.close().await;
+}

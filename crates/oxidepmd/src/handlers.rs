@@ -551,6 +551,7 @@ impl RequestHandler {
             Request::Stop { selector }
             | Request::Restart { selector }
             | Request::Reload { selector }
+            | Request::Scale { selector, .. }
             | Request::Delete { selector }
             | Request::Flush { selector }
             | Request::SetPolicy { selector, .. } => selector,
@@ -776,6 +777,10 @@ impl RequestHandler {
             Request::Save { force } => self.save(force).await,
             Request::Resurrect => self.resurrect(auth).await,
             Request::Reload { selector } => self.reload(&selector, ids).await,
+            Request::Scale {
+                selector,
+                instances,
+            } => self.scale(&selector, ids, instances).await,
             Request::Flush { selector } => self.flush(&selector, ids).await,
             Request::Describe { selector } => self.describe(selector, auth.reveal()).await,
             Request::DaemonStatus => self.daemon_status(),
@@ -881,6 +886,10 @@ impl RequestHandler {
             ),
             Request::Restart { .. } => (self.supervisor.plan_restart(ids, false)?, Vec::new()),
             Request::Reload { .. } => (self.supervisor.plan_restart(ids, true)?, Vec::new()),
+            Request::Scale { .. } => (
+                Vec::new(),
+                vec!["scale dry-run plan is not available yet".to_string()],
+            ),
             Request::Delete { .. } => (self.supervisor.plan_delete(ids), Vec::new()),
             Request::Flush { .. } => (self.supervisor.plan_flush(ids), Vec::new()),
             Request::Save { force } => self.supervisor.plan_save(force).await?,
@@ -1584,6 +1593,76 @@ impl RequestHandler {
         })
     }
 
+    /// Scale cluster(s) to the requested instance count.
+    async fn scale(&self, selector: &Selector, ids: &[u32], instances: u32) -> Result<Response> {
+        info!(
+            "Handling scale request for {} to {} instance(s)",
+            log_field(selector),
+            instances
+        );
+
+        if ids.len() == 1 {
+            let id = ids[0];
+            let name = self.name_of(id).await;
+            let outcome = self
+                .supervisor
+                .scale(id, instances)
+                .await?
+                .ok_or_else(|| Error::AppNotFound(selector.to_string()))?;
+            let changed = outcome.from != outcome.to;
+            let detail = scale_outcome_detail(&outcome);
+            let items = vec![ItemResult {
+                id,
+                name,
+                result: ItemOutcome::Ok { changed, detail },
+            }];
+            return Ok(Response::Scaled {
+                count: usize::from(changed),
+                items,
+                from: outcome.from,
+                to: outcome.to,
+            });
+        }
+
+        let mut items = Vec::with_capacity(ids.len());
+        let mut last_from = 0;
+        let mut last_to = 0;
+        for &id in ids {
+            let name = self.name_of(id).await;
+            let item = match self.supervisor.scale(id, instances).await {
+                Ok(Some(outcome)) => {
+                    let changed = outcome.from != outcome.to;
+                    last_from = outcome.from;
+                    last_to = outcome.to;
+                    ItemResult {
+                        id,
+                        name,
+                        result: ItemOutcome::Ok {
+                            changed,
+                            detail: scale_outcome_detail(&outcome),
+                        },
+                    }
+                }
+                Ok(None) => ItemResult::unchanged(id, name),
+                Err(error) => {
+                    error!(
+                        "Error scaling {}: {}",
+                        log_field(&name),
+                        log_field(&error)
+                    );
+                    ItemResult::failed(id, name, &error)
+                }
+            };
+            items.push(item);
+        }
+        Ok(Response::Scaled {
+            count: changed_count(&items),
+            items,
+            from: last_from,
+            to: last_to,
+        })
+    }
+
     /// Handle flush request (truncate log files)
     async fn flush(&self, selector: &Selector, ids: &[u32]) -> Result<Response> {
         info!("Handling flush request for: {}", log_field(selector));
@@ -1948,6 +2027,7 @@ fn decision_record(
         | Request::Reap { selector, .. }
         | Request::Restart { selector }
         | Request::Reload { selector }
+        | Request::Scale { selector, .. }
         | Request::Delete { selector }
         | Request::Flush { selector }
         | Request::Show { selector }
@@ -2015,6 +2095,16 @@ fn decision_record(
     record
 }
 
+fn scale_outcome_detail(outcome: &crate::supervisor::ScaleOutcome) -> Option<String> {
+    if !outcome.removed.is_empty() {
+        Some(format!("removed: {}", outcome.removed.join(", ")))
+    } else if !outcome.added.is_empty() {
+        Some(format!("added: {}", outcome.added.join(", ")))
+    } else {
+        None
+    }
+}
+
 /// What a request did, as a result line.
 fn result_record(req: String, result: &Result<Response>, ms: u64) -> Record {
     let (ok, code, changed, failed) = summarize(result);
@@ -2046,6 +2136,7 @@ fn summarize(result: &Result<Response>) -> (bool, Option<String>, u64, u64) {
                 | Response::Restarted { items, .. }
                 | Response::Deleted { items, .. }
                 | Response::Reloaded { items, .. }
+                | Response::Scaled { items, .. }
                 | Response::Flushed { items, .. }
                 | Response::PolicySet { items, .. }
                 | Response::StartedBatch { items } => counts(items),

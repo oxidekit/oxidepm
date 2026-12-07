@@ -174,6 +174,15 @@ impl RestartOutcome {
     }
 }
 
+/// What scaling a cluster changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScaleOutcome {
+    pub from: u32,
+    pub to: u32,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
 /// What an actor takes from its mailbox.
 pub enum Command {
     // from the daemon
@@ -193,6 +202,11 @@ pub enum Command {
         cause: RestartCause,
         ctx: CmdCtx,
         reply: Reply<RestartOutcome>,
+    },
+    Scale {
+        instances: u32,
+        ctx: CmdCtx,
+        reply: Reply<ScaleOutcome>,
     },
     Delete {
         /// The row is already gone (a group removed it in its transaction).

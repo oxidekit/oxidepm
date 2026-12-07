@@ -2134,3 +2134,45 @@ async fn failed_hold_write_leaves_previous_admission_in_force() {
     assert_eq!(handle.snapshot().state.status, AppStatus::Waiting);
     assert_eq!(handle.snapshot().generation, 1);
 }
+
+#[tokio::test]
+async fn scale_down_with_a_stuck_instance_aborts_and_reports_how_many_were_removed() {
+    let fx = fixture().await;
+    let (mut spec, _) = fx.sleeper("ut-scale-stuck");
+    spec.instances = 3;
+    let id = fx.sup.start(spec).await.unwrap();
+    assert_eq!(fx.sup.child_ids(id).len(), 3);
+
+    // Mark the middle instance closed so its Stop command fails while instance 2 can still stop.
+    let child1 = fx.handle("ut-scale-stuck-1");
+    child1.close();
+
+    let err = fx
+        .sup
+        .scale(id, 1)
+        .await
+        .expect_err("stuck instance should abort scale down");
+    let text = err.to_string();
+    assert!(
+        text.contains("ut-scale-stuck-1") && text.contains("1 instance(s) were removed"),
+        "expected error to name stuck instance and report 1 removed: {text}"
+    );
+    assert!(
+        text.contains("ut-scale-stuck-2"),
+        "expected error to name removed instance: {text}"
+    );
+
+    // Instance 2 was removed cleanly; instances 0 and 1 remain in registry and database.
+    assert!(fx.sup.registry.by_name("ut-scale-stuck-2").is_none());
+    assert!(fx.sup.registry.by_name("ut-scale-stuck-1").is_some());
+    assert!(fx.sup.registry.by_name("ut-scale-stuck-0").is_some());
+    assert_eq!(fx.sup.child_ids(id).len(), 2);
+    assert_eq!(
+        fx.handle("ut-scale-stuck").snapshot().spec.instances,
+        2
+    );
+
+    // Clean up remaining live children directly before drop.
+    fx.handle("ut-scale-stuck-1").kill_now();
+    let _ = fx.sup.stop(fx.handle("ut-scale-stuck-0").id).await;
+}

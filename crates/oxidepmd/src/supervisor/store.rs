@@ -47,6 +47,32 @@ impl AppStore {
             .await
     }
 
+    /// Add instances to a cluster and update its parent spec in one transaction.
+    pub async fn scale_up_group(
+        &self,
+        parent_id: AppId,
+        parent: &AppSpec,
+        new_children: &[AppSpec],
+    ) -> Result<Vec<AppId>> {
+        self.db
+            .apps()
+            .scale_up_group(parent_id, parent, new_children)
+            .await
+    }
+
+    /// Remove cluster instances and update the parent spec in one transaction.
+    pub async fn scale_down_group(
+        &self,
+        parent_id: AppId,
+        parent: &AppSpec,
+        remove_child_ids: &[AppId],
+    ) -> Result<usize> {
+        self.db
+            .apps()
+            .scale_down_group(parent_id, parent, remove_child_ids)
+            .await
+    }
+
     pub async fn apply_start(
         &self,
         id: AppId,
