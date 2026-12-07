@@ -174,7 +174,7 @@ Every request has a tier. A person (`human`, any label) may make every request. 
 
 | Tier | Requests | `ai` actor |
 |---|---|---|
-| safe | `status`, `show`, `describe`, `logs`, `ping`, `hello`, `reap --list` | yes, on every app, protected ones too |
+| safe | `status`, `show`, `describe`, `logs`, `ping`, `hello`, `reap --list`, `audit.tail`, `audit.verify` | yes, on every app, protected ones too |
 | caution | `stop`, `restart`, `reload`, `reap` | only on an app marked `ai_control` and not `protected` |
 | caution | `hold`, `release` | denied |
 | dangerous | `start` (and a config file: a spec is arbitrary code), `delete`, `flush`, `kill`, `save`, `resurrect`, `show --reveal` | never |
@@ -238,6 +238,8 @@ A non-human actor's caution or dangerous request is written to disk before it ru
 A non-human actor is also rate limited: 50 requests a second (a burst of 100), and requests that change something, or are refused for being dangerous, 5 a minute (a burst of 10). Over the limit the answer is `E_RATE_LIMITED`; the refusals are counted into one line per actor per minute instead of one line each. An `ai` actor's allowance is shared by every `ai` actor on the same socket, so changing the label in the claim does not buy a new one.
 
 `oxidepm audit` reads the files directly, so it works with the daemon down: `--tail N` (the newest N lines, 50 by default), `--actor ai:example-agent` (or just `ai`, or just `example-agent`), `--op restart`, `--since 30m` (or an RFC 3339 time), `--security` for the second file, and the global `--json` for one JSON object per line. A request that matches keeps its result line. Every string an actor could have written (labels, reasons, notes) is printed with control characters replaced, so a label cannot move the cursor or paint over the lines around it.
+
+The daemon also serves bounded, newest-first reads (`audit.tail`, capped at 500 records and 192 KiB) and the same chain verification (`audit.verify`) over IPC to people, AI actors and read-level adapters (`Hello.features` advertises `audit-read`). Records never contain environment values, scripts, arguments, log lines or specs, but text written by actors (labels, end-user tags, notes and denial reasons) is untrusted data. `oxidepm audit` continues to read the files directly and works with the daemon down.
 
 The files rotate at 10 MiB (5 MiB for the security file) and keep ten each. Each newly written line carries a hash of the previous complete line in its own series, including across rotation.
 
