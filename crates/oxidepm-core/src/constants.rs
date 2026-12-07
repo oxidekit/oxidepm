@@ -22,6 +22,9 @@ pub const AUDIT_LOG_FILE: &str = "audit.jsonl";
 /// The file that holds denials, dangerous requests and what non-humans changed.
 pub const AUDIT_SECURITY_FILE: &str = "audit-security.jsonl";
 
+/// Files kept per audit log series, the live one included.
+pub const AUDIT_MAX_FILES: usize = 10;
+
 /// The adapter database: the installed adapters, their grants and the plan cache. Its own file
 /// with its own migrator, so a home with no adapters never has an adapter schema in `state.db`.
 pub const ADAPTERS_DB_FILE: &str = "adapters.db";

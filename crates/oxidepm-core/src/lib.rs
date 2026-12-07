@@ -5,6 +5,7 @@
 pub mod actor;
 pub mod approval;
 pub mod audit_chain;
+pub mod audit_read;
 pub mod config;
 pub mod constants;
 pub mod cron;

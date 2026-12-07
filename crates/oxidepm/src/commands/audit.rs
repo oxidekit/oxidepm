@@ -3,73 +3,23 @@
 //! The files are read directly, like `logs` does, so the command works with the daemon down.
 //! Every string that came from an actor goes through the terminal sanitizer before it is printed.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use chrono::{DateTime, Duration, Utc};
-use oxidepm_core::audit_chain::{self, Break, Location, TornWrite};
+use oxidepm_core::audit_chain::TornWrite;
+use oxidepm_core::audit_read::{self, AuditReadError, Checkpoint, Filter};
 use oxidepm_core::constants::{AUDIT_LOG_FILE, AUDIT_SECURITY_FILE};
 use oxidepm_core::Paths;
 use serde_json::{json, Value};
-use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use crate::cli::{parse_duration, AuditArgs};
 use crate::output::{is_json_mode, print_info, sanitize_terminal};
 use crate::style::{self, Role, Theme};
 
-/// Files kept per log by the daemon, the live one included.
-const MAX_FILES: usize = 10;
-
 pub enum AuditExit {
     Success = 0,
     Broken = 3,
     CheckpointOutsideWindow = 4,
-}
-
-/// What a line must match to be shown.
-#[derive(Debug, Default)]
-pub struct Filter {
-    /// `class:label`, `class` or `label`.
-    pub actor: Option<String>,
-    pub op: Option<String>,
-    pub since: Option<DateTime<Utc>>,
-}
-
-impl Filter {
-    /// Does a decision line match the actor and operation filters?
-    fn matches_request(&self, line: &Value) -> bool {
-        if let Some(op) = &self.op {
-            if line["op"].as_str() != Some(op.as_str()) {
-                return false;
-            }
-        }
-        if let Some(wanted) = &self.actor {
-            let class = line["actor"]["class"].as_str().unwrap_or("");
-            let label = line["actor"]["label"].as_str().unwrap_or("");
-            let hit = match wanted.split_once(':') {
-                Some((c, l)) => c == class && l == label,
-                None => wanted == class || wanted == label,
-            };
-            if !hit {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn is_open(&self) -> bool {
-        self.actor.is_none() && self.op.is_none()
-    }
-
-    fn since_ok(&self, line: &Value) -> bool {
-        let Some(since) = self.since else { return true };
-        line["ts"]
-            .as_str()
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-            .is_some_and(|t| t >= since)
-    }
 }
 
 /// The time `--since` means: a length of time ago (`30m`) or an RFC 3339 time.
@@ -83,161 +33,35 @@ pub fn parse_since(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
     }
 }
 
-fn series_names(file: &str) -> impl Iterator<Item = String> + '_ {
-    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
-    (1..MAX_FILES)
-        .rev()
-        .map(move |i| format!("{stem}.{i}.{ext}"))
-        .chain(std::iter::once(file.to_owned()))
-}
-
-/// Every parsable line of the series of `file` (`audit.jsonl`, `audit.1.jsonl`, ...), oldest
-/// first. A line that does not parse (a torn last line) is skipped.
-pub fn read_series(dir: &Path, file: &str) -> Vec<Value> {
-    let mut out = Vec::new();
-    for name in series_names(file) {
-        if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
-            out.extend(
-                text.lines()
-                    .filter_map(|l| serde_json::from_str::<Value>(l).ok()),
-            );
-        }
-    }
-    out
-}
-
-fn absent_if_missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-type RawLine = (String, usize, Vec<u8>);
-
-/// Read retained files oldest first, keeping their line numbers and exact bytes.
-fn read_series_raw(dir: &Path, file: &str) -> Result<Vec<RawLine>> {
-    let paths: Vec<_> = series_names(file).map(|name| dir.join(name)).collect();
-    for _ in 0..3 {
-        let mut opened = Vec::new();
-        for path in &paths {
-            let file = absent_if_missing(
-                OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-                    .open(path),
-            )
-            .with_context(|| {
-                format!("cannot open {}", sanitize_terminal(&path.to_string_lossy()))
-            })?;
-            opened.push(file);
-        }
-        // Keep these descriptors even if the daemon rotates after this check. Retry if a
-        // rotation moved a file between opens and left the descriptors in a mixed order.
-        let mut stable = true;
-        for (path, file) in paths.iter().zip(&opened) {
-            let current = absent_if_missing(path.symlink_metadata()).with_context(|| {
-                format!(
-                    "cannot check {}",
-                    sanitize_terminal(&path.to_string_lossy())
-                )
-            })?;
-            let original = file
-                .as_ref()
-                .map(File::metadata)
-                .transpose()
-                .with_context(|| {
-                    format!(
-                        "cannot check {}",
-                        sanitize_terminal(&path.to_string_lossy())
-                    )
-                })?;
-            if original.as_ref().is_some_and(|meta| !meta.is_file()) {
-                bail!(
-                    "{} is not a regular audit file",
-                    sanitize_terminal(&path.to_string_lossy())
-                );
-            }
-            let identity = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
-            if original.map(identity) != current.map(identity) {
-                stable = false;
-                break;
+fn format_read_error(error: AuditReadError, for_verify: bool) -> anyhow::Error {
+    match error {
+        AuditReadError::Io { path, source } => anyhow::anyhow!(
+            "cannot read {}: {source}",
+            sanitize_terminal(&path.to_string_lossy())
+        ),
+        AuditReadError::NotRegular { path } => anyhow::anyhow!(
+            "{} is not a regular audit file",
+            sanitize_terminal(&path.to_string_lossy())
+        ),
+        AuditReadError::Rotated => {
+            if for_verify {
+                anyhow::anyhow!("audit files rotated during verification; try again")
+            } else {
+                anyhow::anyhow!("audit files rotated during the read; try again")
             }
         }
-        if !stable {
-            continue;
+        AuditReadError::BadExpectHead => {
+            anyhow::anyhow!("--expect-head requires 12 to 32 hex digits")
         }
-        let mut lines = Vec::new();
-        for ((name, path), file) in series_names(file).zip(&paths).zip(opened) {
-            let Some(file) = file else { continue };
-            let mut reader = BufReader::new(file);
-            for line in 1.. {
-                let mut bytes = Vec::new();
-                let count = reader.read_until(b'\n', &mut bytes).with_context(|| {
-                    format!("cannot read {}", sanitize_terminal(&path.to_string_lossy()))
-                })?;
-                if count == 0 {
-                    break;
-                }
-                lines.push((name.clone(), line, bytes));
-            }
-        }
-        return Ok(lines);
     }
-    bail!("audit files rotated during verification; try again")
-}
-
-/// Search a verified window from newest to oldest, counting only complete records.
-fn find_checkpoint<'a>(
-    lines: &'a [RawLine],
-    torn_writes: &[TornWrite],
-    prefix: &str,
-) -> Option<(&'a str, usize, usize)> {
-    let mut torn = torn_writes.iter().rev().peekable();
-    let complete = lines.iter().rev().filter(|(file, line, _)| {
-        if torn
-            .peek()
-            .is_some_and(|torn| *file == torn.file && *line == torn.line)
-        {
-            torn.next();
-            return false;
-        }
-        true
-    });
-    complete
-        .enumerate()
-        .find_map(|(following, (file, line, bytes))| {
-            audit_chain::link(bytes.strip_suffix(b"\n")?)
-                .starts_with(prefix)
-                .then_some((file.as_str(), *line, following))
-        })
 }
 
 fn verify_series(dir: &Path, file: &str, expected: Option<&str>) -> Result<AuditExit> {
-    if expected.is_some_and(|head| {
-        !(12..=audit_chain::GENESIS.len()).contains(&head.len())
-            || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
-    }) {
-        bail!("--expect-head requires 12 to 32 hex digits");
-    }
-    let lines = read_series_raw(dir, file)?;
-    let mut verdict = audit_chain::verify(&lines);
-    let checkpoint = expected
-        .filter(|_| verdict.broken.is_none())
-        .and_then(|head| find_checkpoint(&lines, &verdict.torn_writes, &head.to_ascii_lowercase()));
-    let checkpoint_missing = expected.is_some() && verdict.broken.is_none() && checkpoint.is_none();
-    let checkpoint_outside_window = checkpoint_missing && verdict.window_starts_after_rotation;
-    if checkpoint_missing && !checkpoint_outside_window {
-        verdict.broken = Some(Break {
-            at: verdict.last_record.take().unwrap_or_else(|| Location {
-                file: file.to_owned(),
-                line: 0,
-                seq: None,
-            }),
-            reason: "expected head does not match",
-        });
-    }
+    let report = audit_read::verify_series(dir, file, expected)
+        .map_err(|err| format_read_error(err, true))?;
+    let verdict = report.verdict;
+    let checkpoint = report.checkpoint;
+    let checkpoint_outside_window = report.checkpoint_outside_window;
 
     let first_ts = verdict.first_ts.as_deref().map(sanitize_terminal);
     let last_ts = verdict.last_ts.as_deref().map(sanitize_terminal);
@@ -309,8 +133,13 @@ fn verify_series(dir: &Path, file: &str, expected: Option<&str>) -> Result<Audit
             eprintln!("{file}:{line}: torn last line skipped");
         }
     }
-    if let Some((file, line, following)) = checkpoint {
-        let file = sanitize_terminal(file);
+    if let Some(Checkpoint {
+        file,
+        line,
+        following,
+    }) = checkpoint
+    {
+        let file = sanitize_terminal(&file);
         let records = if following == 1 {
             "record follows"
         } else {
@@ -331,40 +160,6 @@ fn verify_series(dir: &Path, file: &str, expected: Option<&str>) -> Result<Audit
     } else {
         Ok(AuditExit::Broken)
     }
-}
-
-/// The lines to show: those that pass the filters, the result lines of the requests that do, and
-/// at most the newest `tail`.
-pub fn select(lines: Vec<Value>, filter: &Filter, tail: usize) -> Vec<Value> {
-    let wanted: HashSet<String> = if filter.is_open() {
-        HashSet::new()
-    } else {
-        lines
-            .iter()
-            .filter(|l| l["actor"].is_object() && filter.matches_request(l))
-            .filter_map(|l| l["req"].as_str().map(str::to_string))
-            .collect()
-    };
-    let mut kept: Vec<Value> = lines
-        .into_iter()
-        .filter(|l| {
-            if !filter.since_ok(l) {
-                return false;
-            }
-            if filter.is_open() {
-                return true;
-            }
-            // a line of a request that matched (its result), or a decision that matches itself
-            if l["actor"].is_object() {
-                return filter.matches_request(l);
-            }
-            l["req"].as_str().is_some_and(|r| wanted.contains(r))
-        })
-        .collect();
-    if kept.len() > tail {
-        kept.drain(..kept.len() - tail);
-    }
-    kept
 }
 
 /// One line of text for a record. Everything an actor could have written is sanitized.
@@ -503,6 +298,7 @@ pub fn execute(args: AuditArgs) -> Result<AuditExit> {
     }
 
     let filter = Filter {
+        app: None,
         actor: args.actor.filter(|a| !a.is_empty()),
         op: args.op.filter(|o| !o.is_empty()),
         since: args
@@ -511,8 +307,9 @@ pub fn execute(args: AuditArgs) -> Result<AuditExit> {
             .map(|s| parse_since(s, Utc::now()))
             .transpose()?,
     };
-    let lines = read_series(&paths.audit_dir(), file);
-    let shown = select(lines, &filter, args.tail);
+    let shown = audit_read::tail(&paths.audit_dir(), file, &filter, args.tail, usize::MAX)
+        .map_err(|err| format_read_error(err, false))?
+        .lines;
 
     if is_json_mode() {
         // one object per line; JSON escapes control characters, so this is safe on a terminal
@@ -561,6 +358,7 @@ fn paint_line(theme: &Theme, line: &Value, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxidepm_core::audit_read::select;
     use serde_json::json;
 
     #[test]

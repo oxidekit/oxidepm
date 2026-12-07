@@ -1,0 +1,614 @@
+//! Reading, filtering and verifying retained audit log series.
+//!
+//! Shared by the daemon (over IPC) and the CLI (reading files directly when the daemon is down).
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::audit_chain::{self, Break, Location, TornWrite, Verdict};
+use crate::constants::AUDIT_MAX_FILES;
+
+/// One raw line from an audit file series: `(file_name, one_based_line_number, bytes_with_lf)`.
+pub type RawLine = (String, usize, Vec<u8>);
+
+/// Errors that can happen while reading or verifying an audit log series.
+#[derive(Debug, thiserror::Error)]
+pub enum AuditReadError {
+    #[error("cannot read {}: {source}", path.display())]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{} is not a regular audit file", path.display())]
+    NotRegular { path: PathBuf },
+    #[error("audit files rotated during the read; try again")]
+    Rotated,
+    #[error("expect_head requires 12 to 32 hex digits")]
+    BadExpectHead,
+}
+
+/// What a line must match to be kept by [`select`] or [`tail`].
+#[derive(Debug, Default, Clone)]
+pub struct Filter {
+    /// Exact app name: matches `targets[].name` or `selector`.
+    pub app: Option<String>,
+    /// `class:label`, `class` or `label`.
+    pub actor: Option<String>,
+    pub op: Option<String>,
+    pub since: Option<DateTime<Utc>>,
+}
+
+impl Filter {
+    /// Does a decision line match the app, actor and operation filters?
+    fn matches_request(&self, line: &Value) -> bool {
+        if let Some(app) = &self.app {
+            let in_targets = line["targets"].as_array().is_some_and(|targets| {
+                targets
+                    .iter()
+                    .any(|t| t["name"].as_str() == Some(app.as_str()))
+            });
+            let in_selector = line["selector"].as_str() == Some(app.as_str());
+            if !in_targets && !in_selector {
+                return false;
+            }
+        }
+        if let Some(op) = &self.op {
+            if line["op"].as_str() != Some(op.as_str()) {
+                return false;
+            }
+        }
+        if let Some(wanted) = &self.actor {
+            let class = line["actor"]["class"].as_str().unwrap_or("");
+            let label = line["actor"]["label"].as_str().unwrap_or("");
+            let hit = match wanted.split_once(':') {
+                Some((c, l)) => c == class && l == label,
+                None => wanted == class || wanted == label,
+            };
+            if !hit {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn is_open(&self) -> bool {
+        self.app.is_none() && self.actor.is_none() && self.op.is_none()
+    }
+
+    fn since_ok(&self, line: &Value) -> bool {
+        let Some(since) = self.since else { return true };
+        line["ts"]
+            .as_str()
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .is_some_and(|t| t >= since)
+    }
+}
+
+/// Bounded tail result returned by [`tail`].
+#[derive(Debug, Clone)]
+pub struct TailReport {
+    pub lines: Vec<Value>,
+    /// Number of records matching the filter before the count and byte limits were applied.
+    pub matched: u64,
+    /// True when either `limit` or `max_bytes` removed at least one matching record.
+    pub truncated: bool,
+}
+
+/// A matched checkpoint inside a verified audit series.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checkpoint {
+    pub file: String,
+    pub line: usize,
+    pub following: usize,
+}
+
+/// Result of verifying an audit log series with [`verify_series`].
+#[derive(Debug)]
+pub struct VerifyReport {
+    pub files_checked: u32,
+    pub verdict: Verdict,
+    pub checkpoint: Option<Checkpoint>,
+    pub checkpoint_outside_window: bool,
+}
+
+/// The retained file names for `file` (`audit.9.jsonl`, ..., `audit.1.jsonl`, `audit.jsonl`),
+/// ordered oldest first.
+pub fn series_names(file: &str) -> impl Iterator<Item = String> + '_ {
+    let split = file.rsplit_once('.');
+    (1..AUDIT_MAX_FILES)
+        .rev()
+        .map(move |i| match split {
+            Some((stem, ext)) => format!("{stem}.{i}.{ext}"),
+            None => format!("{file}.{i}"),
+        })
+        .chain(std::iter::once(file.to_owned()))
+}
+
+fn absent_if_missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Read retained files oldest first, keeping their line numbers and exact bytes.
+pub fn read_series_raw(dir: &Path, file: &str) -> Result<Vec<RawLine>, AuditReadError> {
+    read_series_raw_inner(dir, file, |_| {}).map(|(lines, _)| lines)
+}
+
+fn read_series_raw_inner(
+    dir: &Path,
+    file: &str,
+    mut after_open: impl FnMut(&[PathBuf]),
+) -> Result<(Vec<RawLine>, u32), AuditReadError> {
+    let paths: Vec<PathBuf> = series_names(file).map(|name| dir.join(name)).collect();
+    for _ in 0..3 {
+        let mut opened = Vec::with_capacity(paths.len());
+        for path in &paths {
+            let opened_file = match absent_if_missing(
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                    .open(path),
+            ) {
+                Ok(file) => file,
+                Err(source)
+                    if source.raw_os_error() == Some(libc::ELOOP)
+                        && path
+                            .symlink_metadata()
+                            .is_ok_and(|meta| meta.file_type().is_symlink()) =>
+                {
+                    return Err(AuditReadError::NotRegular { path: path.clone() });
+                }
+                Err(source) => {
+                    return Err(AuditReadError::Io {
+                        path: path.clone(),
+                        source,
+                    });
+                }
+            };
+            opened.push(opened_file);
+        }
+        after_open(&paths);
+        // Keep these descriptors even if the daemon rotates after this check. Retry if a
+        // rotation moved a file between opens and left the descriptors in a mixed order.
+        let mut stable = true;
+        for (path, file) in paths.iter().zip(&opened) {
+            let current = absent_if_missing(path.symlink_metadata()).map_err(|source| {
+                AuditReadError::Io {
+                    path: path.clone(),
+                    source,
+                }
+            })?;
+            let original = file
+                .as_ref()
+                .map(File::metadata)
+                .transpose()
+                .map_err(|source| AuditReadError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+            if original.as_ref().is_some_and(|meta| !meta.is_file()) {
+                return Err(AuditReadError::NotRegular { path: path.clone() });
+            }
+            let identity = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+            if original.map(identity) != current.map(identity) {
+                stable = false;
+                break;
+            }
+        }
+        if !stable {
+            continue;
+        }
+        let files_checked = opened.iter().filter(|file| file.is_some()).count() as u32;
+        let mut lines = Vec::new();
+        for ((name, path), file) in series_names(file).zip(&paths).zip(opened) {
+            let Some(file) = file else { continue };
+            let mut reader = BufReader::new(file);
+            for line in 1.. {
+                let mut bytes = Vec::new();
+                let count =
+                    reader
+                        .read_until(b'\n', &mut bytes)
+                        .map_err(|source| AuditReadError::Io {
+                            path: path.clone(),
+                            source,
+                        })?;
+                if count == 0 {
+                    break;
+                }
+                lines.push((name.clone(), line, bytes));
+            }
+        }
+        return Ok((lines, files_checked));
+    }
+    Err(AuditReadError::Rotated)
+}
+
+/// Filter lines, keeping matching requests and their paired result lines.
+fn filter_lines(lines: Vec<Value>, filter: &Filter) -> Vec<Value> {
+    let wanted: HashSet<String> = if filter.is_open() {
+        HashSet::new()
+    } else {
+        lines
+            .iter()
+            .filter(|l| l["actor"].is_object() && filter.matches_request(l))
+            .filter_map(|l| l["req"].as_str().map(str::to_string))
+            .collect()
+    };
+    lines
+        .into_iter()
+        .filter(|l| {
+            if !filter.since_ok(l) {
+                return false;
+            }
+            if filter.is_open() {
+                return true;
+            }
+            // a line of a request that matched (its result), or a decision that matches itself
+            if l["actor"].is_object() {
+                return filter.matches_request(l);
+            }
+            l["req"].as_str().is_some_and(|r| wanted.contains(r))
+        })
+        .collect()
+}
+
+/// The lines to show: those that pass the filters, the result lines of the requests that do, and
+/// at most the newest `tail`.
+pub fn select(lines: Vec<Value>, filter: &Filter, tail: usize) -> Vec<Value> {
+    let mut kept = filter_lines(lines, filter);
+    if kept.len() > tail {
+        kept.drain(..kept.len() - tail);
+    }
+    kept
+}
+
+/// Read the series, apply `filter`, then keep the newest records within both `limit` and
+/// `max_bytes` (each record counted as its compact JSON length plus one byte for newline).
+pub fn tail(
+    dir: &Path,
+    file: &str,
+    filter: &Filter,
+    limit: usize,
+    max_bytes: usize,
+) -> Result<TailReport, AuditReadError> {
+    let raw = read_series_raw(dir, file)?;
+    let parsed: Vec<Value> = raw
+        .into_iter()
+        .filter_map(|(_, _, bytes)| {
+            let complete = bytes.strip_suffix(b"\n")?;
+            serde_json::from_slice::<Value>(complete).ok()
+        })
+        .collect();
+    let mut kept = filter_lines(parsed, filter);
+    let matched = kept.len() as u64;
+    let mut truncated = false;
+    if kept.len() > limit {
+        kept.drain(..kept.len() - limit);
+        truncated = true;
+    }
+    let mut used = 0usize;
+    let mut keep = 0usize;
+    for line in kept.iter().rev() {
+        let size = serde_json::to_string(line).map_or(0, |s| s.len() + 1);
+        if used.saturating_add(size) > max_bytes {
+            break;
+        }
+        used += size;
+        keep += 1;
+    }
+    if keep < kept.len() {
+        kept.drain(..kept.len() - keep);
+        truncated = true;
+    }
+    Ok(TailReport {
+        lines: kept,
+        matched,
+        truncated,
+    })
+}
+
+/// Search a verified window from newest to oldest, counting only complete records.
+pub fn find_checkpoint<'a>(
+    lines: &'a [RawLine],
+    torn_writes: &[TornWrite],
+    prefix: &str,
+) -> Option<(&'a str, usize, usize)> {
+    let mut torn = torn_writes.iter().rev().peekable();
+    let complete = lines.iter().rev().filter(|(file, line, _)| {
+        if torn
+            .peek()
+            .is_some_and(|torn| *file == torn.file && *line == torn.line)
+        {
+            torn.next();
+            return false;
+        }
+        true
+    });
+    complete
+        .enumerate()
+        .find_map(|(following, (file, line, bytes))| {
+            audit_chain::link(bytes.strip_suffix(b"\n")?)
+                .starts_with(prefix)
+                .then_some((file.as_str(), *line, following))
+        })
+}
+
+/// Verify the retained audit series, checking an optional checkpoint hash prefix (12..=32 hex).
+pub fn verify_series(
+    dir: &Path,
+    file: &str,
+    expect_head: Option<&str>,
+) -> Result<VerifyReport, AuditReadError> {
+    if expect_head.is_some_and(|head| {
+        !(12..=audit_chain::GENESIS.len()).contains(&head.len())
+            || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return Err(AuditReadError::BadExpectHead);
+    }
+    let (lines, files_checked) = read_series_raw_inner(dir, file, |_| {})?;
+    let mut verdict = audit_chain::verify(&lines);
+    let checkpoint = expect_head
+        .filter(|_| verdict.broken.is_none())
+        .and_then(|head| find_checkpoint(&lines, &verdict.torn_writes, &head.to_ascii_lowercase()))
+        .map(|(file, line, following)| Checkpoint {
+            file: file.to_owned(),
+            line,
+            following,
+        });
+    let checkpoint_missing =
+        expect_head.is_some() && verdict.broken.is_none() && checkpoint.is_none();
+    let checkpoint_outside_window = checkpoint_missing && verdict.window_starts_after_rotation;
+    if checkpoint_missing && !checkpoint_outside_window {
+        verdict.broken = Some(Break {
+            at: verdict.last_record.take().unwrap_or_else(|| Location {
+                file: file.to_owned(),
+                line: 0,
+                seq: None,
+            }),
+            reason: "expected head does not match",
+        });
+    }
+    Ok(VerifyReport {
+        files_checked,
+        verdict,
+        checkpoint,
+        checkpoint_outside_window,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit_chain::{link, GENESIS};
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+    use tempfile::tempdir;
+
+    const MAIN: &str = "audit.jsonl";
+    const TS: &str = "2026-11-02T10:00:00.000Z";
+
+    fn chained(seq: u64, prev: &str, text: &str) -> String {
+        json!({"seq": seq, "prev": prev, "ts": TS, "text": text}).to_string()
+    }
+
+    #[test]
+    fn series_order_reads_rotated_files_oldest_first() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("audit.2.jsonl"),
+            format!("{}\n", json!({"seq": 1, "ts": TS})),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("audit.1.jsonl"),
+            format!("{}\n", json!({"seq": 2, "ts": TS})),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(MAIN),
+            format!("{}\n", json!({"seq": 3, "ts": TS})),
+        )
+        .unwrap();
+        // Outside AUDIT_MAX_FILES (10 -> 1..=9 plus live)
+        std::fs::write(
+            dir.path().join("audit.10.jsonl"),
+            format!("{}\n", json!({"seq": 0, "ts": TS})),
+        )
+        .unwrap();
+
+        let report = tail(dir.path(), MAIN, &Filter::default(), 50, usize::MAX).unwrap();
+        let seqs: Vec<u64> = report
+            .lines
+            .iter()
+            .map(|l| l["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, [1, 2, 3]);
+        assert_eq!(report.matched, 3);
+        assert!(!report.truncated);
+    }
+
+    #[test]
+    fn select_keeps_matching_requests_and_their_results_including_app_filter() {
+        let lines = vec![
+            json!({"seq":1,"ts":"2026-11-02T10:00:00.000Z","phase":"decision","req":"r1","op":"stop","selector":"web","actor":{"class":"ai","label":"a"}}),
+            json!({"seq":2,"ts":"2026-11-02T10:00:00.100Z","phase":"result","req":"r1","ok":true}),
+            json!({"seq":3,"ts":"2026-11-02T10:00:01.000Z","phase":"decision","req":"r2","op":"restart","targets":[{"id":2,"name":"api"}],"actor":{"class":"human","label":"cli"}}),
+            json!({"seq":4,"ts":"2026-11-02T10:00:01.100Z","phase":"result","req":"r2","ok":true}),
+        ];
+
+        let by_selector = Filter {
+            app: Some("web".into()),
+            ..Filter::default()
+        };
+        let seqs: Vec<u64> = select(lines.clone(), &by_selector, 10)
+            .iter()
+            .map(|l| l["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, [1, 2]);
+
+        let by_target = Filter {
+            app: Some("api".into()),
+            ..Filter::default()
+        };
+        let seqs: Vec<u64> = select(lines.clone(), &by_target, 10)
+            .iter()
+            .map(|l| l["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, [3, 4]);
+
+        let by_actor = Filter {
+            actor: Some("ai".into()),
+            ..Filter::default()
+        };
+        let seqs: Vec<u64> = select(lines.clone(), &by_actor, 10)
+            .iter()
+            .map(|l| l["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, [1, 2]);
+
+        let by_human_stop = Filter {
+            actor: Some("human:cli".into()),
+            op: Some("restart".into()),
+            ..Filter::default()
+        };
+        assert_eq!(select(lines, &by_human_stop, 10).len(), 2);
+    }
+
+    #[test]
+    fn tail_byte_cut_keeps_the_newest_and_reports_matched_and_truncated() {
+        let dir = tempdir().unwrap();
+        let mut content = String::new();
+        let mut line_sizes = Vec::new();
+        for seq in 1..=10u64 {
+            let line = json!({
+                "seq": seq,
+                "ts": TS,
+                "text": format!("{seq:02}-{}", "x".repeat(60)),
+            })
+            .to_string();
+            line_sizes.push(line.len() + 1);
+            content.push_str(&line);
+            content.push('\n');
+        }
+        std::fs::write(dir.path().join(MAIN), &content).unwrap();
+
+        // Allow room for exactly the newest 3 records.
+        let budget: usize = line_sizes[7..].iter().sum();
+        let report = tail(dir.path(), MAIN, &Filter::default(), 50, budget).unwrap();
+        let seqs: Vec<u64> = report
+            .lines
+            .iter()
+            .map(|l| l["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, [8, 9, 10]);
+        assert_eq!(report.matched, 10);
+        assert!(report.truncated);
+
+        // Count limit also sets truncated and preserves matched count.
+        let count_cut = tail(dir.path(), MAIN, &Filter::default(), 4, usize::MAX).unwrap();
+        let seqs: Vec<u64> = count_cut
+            .lines
+            .iter()
+            .map(|l| l["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, [7, 8, 9, 10]);
+        assert_eq!(count_cut.matched, 10);
+        assert!(count_cut.truncated);
+    }
+
+    #[test]
+    fn verify_series_checks_checkpoints_inside_and_outside_window() {
+        let dir = tempdir().unwrap();
+        let first = chained(1, GENESIS, "one");
+        let second = chained(2, &link(first.as_bytes()), "two");
+        let third = chained(3, &link(second.as_bytes()), "three");
+
+        std::fs::write(dir.path().join(MAIN), format!("{first}\n{second}\n{third}\n")).unwrap();
+        let cp = link(second.as_bytes());
+        let ok = verify_series(dir.path(), MAIN, Some(&cp[..12])).unwrap();
+        assert_eq!(ok.files_checked, 1);
+        assert!(ok.verdict.broken.is_none());
+        assert!(!ok.checkpoint_outside_window);
+        assert_eq!(
+            ok.checkpoint,
+            Some(Checkpoint {
+                file: MAIN.into(),
+                line: 2,
+                following: 1,
+            })
+        );
+
+        // Missing checkpoint when window starts at genesis -> broken.
+        let missing = verify_series(dir.path(), MAIN, Some(GENESIS)).unwrap();
+        assert!(!missing.checkpoint_outside_window);
+        assert_eq!(
+            missing.verdict.broken.as_ref().map(|b| b.reason),
+            Some("expected head does not match")
+        );
+
+        // Window starting after rotation -> checkpoint_outside_window, ok unchanged.
+        std::fs::write(dir.path().join("audit.1.jsonl"), format!("{second}\n")).unwrap();
+        std::fs::write(dir.path().join(MAIN), format!("{third}\n")).unwrap();
+        let rotated_out =
+            verify_series(dir.path(), MAIN, Some(&link(first.as_bytes()))).unwrap();
+        assert_eq!(rotated_out.files_checked, 2);
+        assert!(rotated_out.verdict.broken.is_none());
+        assert!(rotated_out.checkpoint.is_none());
+        assert!(rotated_out.checkpoint_outside_window);
+
+        // Invalid expect_head length or characters.
+        assert!(matches!(
+            verify_series(dir.path(), MAIN, Some("abcd")),
+            Err(AuditReadError::BadExpectHead)
+        ));
+        assert!(matches!(
+            verify_series(dir.path(), MAIN, Some("zzzzzzzzzzzz")),
+            Err(AuditReadError::BadExpectHead)
+        ));
+    }
+
+    #[test]
+    fn rotation_race_returns_rotated_after_three_retries() {
+        let dir = tempdir().unwrap();
+        let live = dir.path().join(MAIN);
+        std::fs::write(&live, format!("{}\n", chained(1, GENESIS, "one"))).unwrap();
+        let mut swaps = 0usize;
+        let err = read_series_raw_inner(dir.path(), MAIN, |_| {
+            swaps += 1;
+            let replacement = dir.path().join(format!("swap-{swaps}.jsonl"));
+            std::fs::write(&replacement, format!("{}\n", chained(1, GENESIS, "one"))).unwrap();
+            std::fs::rename(&replacement, &live).unwrap();
+        })
+        .unwrap_err();
+        assert_eq!(swaps, 3);
+        assert!(matches!(err, AuditReadError::Rotated));
+    }
+
+    #[test]
+    fn symlinked_and_non_regular_series_files_are_refused() {
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("real.jsonl");
+        std::fs::write(&real, format!("{}\n", chained(1, GENESIS, "one"))).unwrap();
+        symlink(&real, dir.path().join(MAIN)).unwrap();
+        assert!(matches!(
+            read_series_raw(dir.path(), MAIN),
+            Err(AuditReadError::NotRegular { .. })
+        ));
+
+        std::fs::remove_file(dir.path().join(MAIN)).unwrap();
+        std::fs::create_dir(dir.path().join(MAIN)).unwrap();
+        assert!(matches!(
+            read_series_raw(dir.path(), MAIN),
+            Err(AuditReadError::NotRegular { .. })
+        ));
+    }
+}

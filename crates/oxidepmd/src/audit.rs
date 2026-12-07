@@ -64,7 +64,7 @@ pub const MAIN_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// Rotation of `audit-security.jsonl`: at 5 MiB, ten files.
 pub const SECURITY_MAX_BYTES: u64 = 5 * 1024 * 1024;
 /// Files kept per log, the live one included.
-pub const MAX_FILES: usize = 10;
+pub const MAX_FILES: usize = oxidepm_core::constants::AUDIT_MAX_FILES;
 
 /// Security records for non-human refusals share a burst and a refill, independent
 /// of the request limiter and of the records for allowed actions.
@@ -708,6 +708,7 @@ pub struct AuditWriter {
     health: Arc<Health>,
     #[cfg(any(test, feature = "test-hooks"))]
     pause: Arc<Pause>,
+    dir: PathBuf,
     file: String,
 }
 
@@ -723,6 +724,7 @@ impl AuditWriter {
         let health = Arc::new(Health::default());
         let pause = Arc::new(Pause::default());
         let (seq, last_hash) = recover_tail(&config.dir, &config.file, config.max_files);
+        let dir = config.dir.clone();
         let file = config.file.clone();
         let mut state = Writer {
             config,
@@ -752,8 +754,14 @@ impl AuditWriter {
             health,
             #[cfg(any(test, feature = "test-hooks"))]
             pause,
+            dir,
             file,
         }
+    }
+
+    /// Directory and live file name configured for this writer.
+    pub fn location(&self) -> (&Path, &str) {
+        (&self.dir, &self.file)
     }
 
     /// Queue `record` and go on. False when the queue is full or the writer is gone; the loss is
@@ -1432,6 +1440,16 @@ impl Audit {
     /// The daemon's number for the next request (`r4121`).
     pub fn next_req(&self) -> String {
         format!("r{}", self.next_req.fetch_add(1, Ordering::SeqCst))
+    }
+
+    /// The directory and live file name of the main (`security == false`) or security
+    /// (`security == true`) audit series, as configured on its writer.
+    pub fn series(&self, security: bool) -> (&Path, &str) {
+        if security {
+            self.security.location()
+        } else {
+            self.main.location()
+        }
     }
 
     fn now(&self) -> Instant {
