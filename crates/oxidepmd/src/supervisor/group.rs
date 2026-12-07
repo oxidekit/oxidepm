@@ -46,7 +46,7 @@ pub(super) fn scale_ready_timeout(spec: &AppSpec) -> Duration {
             .saturating_mul(2)
             .saturating_add(hc.interval_secs.saturating_mul(u64::from(hc.retries)))
     });
-    Duration::from_secs(health_secs.max(MIN_SECS).min(MAX_SECS))
+    Duration::from_secs(health_secs.clamp(MIN_SECS, MAX_SECS))
 }
 
 /// The port of cluster instance `index`: `start + index` of the range if there is one, else
