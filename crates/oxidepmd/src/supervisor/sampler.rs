@@ -896,23 +896,49 @@ mod tests {
 
     #[test]
     fn open_fd_count_tracks_real_descriptors_and_handles_missing_or_unreadable_pids() {
+        use std::io::{BufRead, BufReader};
         use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command as ProcCommand, Stdio};
 
-        let me = std::process::id();
-        let before = read_open_fds(me).expect("current process /proc/<pid>/fd is readable");
-        assert!(before >= 3, "expected at least stdio descriptors: {before}");
+        let spawn_ready = |script: &str| {
+            let mut child = ProcCommand::new("sh")
+                .args(["-c", script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn child");
+            let stdout = child.stdout.take().unwrap();
+            let mut line = String::new();
+            BufReader::new(stdout).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "ready");
+            child
+        };
 
-        let extras: Vec<_> = (0..6)
-            .map(|_| std::fs::File::open("/dev/null").unwrap())
-            .collect();
-        let during = read_open_fds(me).unwrap();
-        assert!(
-            during >= before + 6,
-            "expected open descriptor count to reflect new files: before={before}, during={during}"
+        let mut lean = spawn_ready("echo ready; exec sleep 60");
+        let mut busy = spawn_ready(
+            "exec 3</dev/null 4</dev/null 5</dev/null 6</dev/null 7</dev/null 8</dev/null; echo ready; exec sleep 60",
         );
-        drop(extras);
+
+        let lean_fds = read_open_fds(lean.id()).expect("lean child /proc/<pid>/fd is readable");
+        let busy_fds = read_open_fds(busy.id()).expect("busy child /proc/<pid>/fd is readable");
+        let _ = lean.kill();
+        let _ = lean.wait();
+        let _ = busy.kill();
+        let _ = busy.wait();
+
+        assert!(
+            lean_fds >= 3,
+            "expected at least stdio descriptors: {lean_fds}"
+        );
+        assert_eq!(
+            busy_fds,
+            lean_fds + 6,
+            "expected busy child to hold 6 extra descriptors: lean={lean_fds}, busy={busy_fds}"
+        );
 
         // Missing or dead PID degrades to None.
+        assert_eq!(read_open_fds(lean.id()), None);
         assert_eq!(read_open_fds(u32::MAX), None);
 
         // Synthetic proc root: readable directory counts entries, unreadable directory degrades to None.
