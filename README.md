@@ -222,6 +222,8 @@ Build from the `prod` branch to try them.
 
 </details>
 
+**Benchmarks** — Measured idle daemon with 10 apps on an 8 dedicated-vCPU AMD EPYC-Milan Linux VM (`7.0.0-44-generic`, OxidePM 0.5.0): 19.32 MiB RSS, 1.783% CPU; see [measured benchmarks and 24-hour soak results](https://oxidepm.com/benchmarks/).
+
 **Recipes** — [Install on Linux](docs/recipes/install-on-linux.md) · [Check processes, hold a start and approve an agent request](docs/recipes/core-status-hold-approve.md) · [Share a prebuilt engine checkout with OverlayFS](docs/recipes/engine-views.md)
 
 **More docs** — [Run a Procfile](docs/PROCFILE.md) · [Reaping job survivors](docs/REAPER.md) · [Approval inbox](docs/APPROVALS.md) · [JSON process status](docs/STATUS-JSON.md) · [AI safety](docs/AI-SAFETY.md) · [Adapter protocol](docs/ADAPTER-PROTOCOL.md) · [Testing](docs/TESTING.md) · [Benchmarks](docs/BENCHMARKS.md)
