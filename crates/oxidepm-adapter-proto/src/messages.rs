@@ -25,6 +25,7 @@ pub mod method {
     pub const HOST_REQUEST: &str = "host.request";
     pub const HOST_AUDIT_NOTE: &str = "host.audit_note";
     pub const INVOKE_OUTPUT: &str = "invoke.output";
+    pub const PROVIDER_SECRET: &str = "provider.secret";
 }
 
 /// Namespaces reserved in protocol 1: `provider.*` and `gate.*`.
@@ -300,4 +301,34 @@ pub struct InvokeOutputParams {
     pub id: u64,
     pub stream: OutputStream,
     pub text: String,
+}
+
+/// Minimum length in UTF-8 bytes of a resolved secret value returned by `provider.secret`.
+pub const MIN_SECRET_VALUE_BYTES: usize = 6;
+/// Maximum length in UTF-8 bytes of a resolved secret value returned by `provider.secret`.
+pub const MAX_SECRET_VALUE_BYTES: usize = 8 * 1024;
+
+/// `provider.secret` request (daemon to secret provider adapter).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderSecretParams {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub app_id: u32,
+    pub app_name: String,
+}
+
+/// `provider.secret` reply (secret provider adapter to daemon).
+///
+/// `Debug` is written by hand so the resolved value is never formatted into logs or traces.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderSecretResult {
+    pub value: String,
+}
+
+impl std::fmt::Debug for ProviderSecretResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderSecretResult")
+            .field("value", &"<redacted>")
+            .finish()
+    }
 }

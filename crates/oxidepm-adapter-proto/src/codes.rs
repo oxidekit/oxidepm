@@ -16,6 +16,8 @@ pub mod rpc {
     pub const DRY_RUN_UNSUPPORTED: i64 = -32027;
     pub const RATE_LIMITED: i64 = -32028;
     pub const BUSY: i64 = -32029;
+    pub const SECRET_DENIED: i64 = -32030;
+    pub const SECRET_UNKNOWN: i64 = -32031;
 }
 
 pub const E_ADAPTER_MISSING: &str = "E_ADAPTER_MISSING";
@@ -33,6 +35,8 @@ pub const E_DRY_RUN_UNSUPPORTED: &str = "E_DRY_RUN_UNSUPPORTED";
 pub const E_CHECKSUM_MISMATCH: &str = "E_CHECKSUM_MISMATCH";
 pub const E_SIGNATURE_INVALID: &str = "E_SIGNATURE_INVALID";
 pub const E_INDEX_STALE: &str = "E_INDEX_STALE";
+pub const E_SECRET_DENIED: &str = "E_SECRET_DENIED";
+pub const E_SECRET_UNKNOWN: &str = "E_SECRET_UNKNOWN";
 
 /// Every stable name above, for tests and for code that must recognise one.
 pub const ALL_NAMES: &[&str] = &[
@@ -51,6 +55,8 @@ pub const ALL_NAMES: &[&str] = &[
     E_CHECKSUM_MISMATCH,
     E_SIGNATURE_INVALID,
     E_INDEX_STALE,
+    E_SECRET_DENIED,
+    E_SECRET_UNKNOWN,
 ];
 
 /// The stable name that goes with a numeric code of OxidePM's own range, where there is one.
@@ -62,6 +68,8 @@ pub fn name_for_rpc_code(code: i64) -> Option<&'static str> {
         rpc::DRY_RUN_UNSUPPORTED => E_DRY_RUN_UNSUPPORTED,
         rpc::RATE_LIMITED => E_RATE_LIMITED,
         rpc::BUSY => E_ADAPTER_BUSY,
+        rpc::SECRET_DENIED => E_SECRET_DENIED,
+        rpc::SECRET_UNKNOWN => E_SECRET_UNKNOWN,
         _ => return None,
     })
 }

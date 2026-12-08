@@ -72,7 +72,12 @@ fn check(name: &str, frame: &Frame, original: &Value) {
         | "host.request.approval_request.response" => typed::<HostRequestResult>(frame, original),
         "host.audit_note.request" => typed::<AuditNoteParams>(frame, original),
         "invoke.output.notification" => typed::<InvokeOutputParams>(frame, original),
-        "error.unsupported_protocol" | "error.permission_denied" => {
+        "provider.secret.request" => typed::<ProviderSecretParams>(frame, original),
+        "provider.secret.response" => typed::<ProviderSecretResult>(frame, original),
+        "error.unsupported_protocol"
+        | "error.permission_denied"
+        | "error.secret_denied"
+        | "error.secret_unknown" => {
             assert!(matches!(frame, Frame::Error { .. }));
         }
         other => panic!("golden file {other} has no entry in the test table"),
@@ -125,7 +130,7 @@ fn golden_frames_roundtrip() {
         seen += 1;
     }
     assert_eq!(
-        seen, 29,
+        seen, 33,
         "a golden file was added or removed; update the table above"
     );
 }
@@ -214,4 +219,26 @@ fn live_log_batch_uses_protocol_one_wire_values() {
     assert_eq!(batch.lines[0].level, LogLevel::Warn);
     assert_eq!(serde_json::to_value(batch).unwrap(), data);
     assert_eq!(oxidepm_adapter_proto::SUPPORTED_PROTOCOLS, &[1]);
+}
+
+#[test]
+fn provider_secret_result_debug_is_redacted() {
+    let result = ProviderSecretResult {
+        value: "sensitive-marker-value".to_string(),
+    };
+    let rendered = format!("{result:?}");
+    assert!(!rendered.contains("sensitive-marker-value"), "{rendered}");
+    assert!(rendered.contains("<redacted>"), "{rendered}");
+    assert_eq!(
+        oxidepm_adapter_proto::codes::name_for_rpc_code(
+            oxidepm_adapter_proto::codes::rpc::SECRET_DENIED
+        ),
+        Some(oxidepm_adapter_proto::codes::E_SECRET_DENIED)
+    );
+    assert_eq!(
+        oxidepm_adapter_proto::codes::name_for_rpc_code(
+            oxidepm_adapter_proto::codes::rpc::SECRET_UNKNOWN
+        ),
+        Some(oxidepm_adapter_proto::codes::E_SECRET_UNKNOWN)
+    );
 }
