@@ -1488,7 +1488,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "oxidepm"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepm-adapter-fixture"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "libc",
  "oxidepm-adapter-proto",
@@ -1533,7 +1533,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepm-adapter-proto"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepm-core"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "chrono",
  "cron",
@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepm-db"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "chrono",
  "oxidepm-core",
@@ -1585,7 +1585,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepm-fetch"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "flate2",
  "reqwest",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepm-health"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "chrono",
  "oxidepm-core",
@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepm-ipc"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "chrono",
  "libc",
@@ -1631,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepm-logs"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "chrono",
  "flate2",
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepm-runtime"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "async-trait",
  "libc",
@@ -1658,7 +1658,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepm-sandbox"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "landlock",
  "libc",
@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "oxidepmd"
-version = "0.5.0"
+version = "0.6.0-rc.1"
 dependencies = [
  "anyhow",
  "async-trait",
