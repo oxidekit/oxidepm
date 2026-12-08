@@ -900,45 +900,46 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::process::{Command as ProcCommand, Stdio};
 
-        let spawn_ready = |script: &str| {
-            let mut child = ProcCommand::new("sh")
-                .args(["-c", script])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("spawn child");
-            let stdout = child.stdout.take().unwrap();
-            let mut line = String::new();
-            BufReader::new(stdout).read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "ready");
-            child
-        };
+        use std::io::Write;
 
-        let mut lean = spawn_ready("echo ready; exec sleep 60");
-        let mut busy = spawn_ready(
-            "exec 3</dev/null 4</dev/null 5</dev/null 6</dev/null 7</dev/null 8</dev/null; echo ready; exec sleep 60",
-        );
+        // One child is counted before and after it opens six more descriptors. Descriptors it
+        // inherited from the test process (other tests run in parallel and may hold some open
+        // while it is spawned) are the same in both counts, so the difference is exact.
+        let mut child = ProcCommand::new("sh")
+            .args([
+                "-c",
+                "echo ready; read go; exec 3</dev/null 4</dev/null 5</dev/null 6</dev/null 7</dev/null 8</dev/null; echo opened; exec sleep 60",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child");
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
 
-        let lean_fds = read_open_fds(lean.id()).expect("lean child /proc/<pid>/fd is readable");
-        let busy_fds = read_open_fds(busy.id()).expect("busy child /proc/<pid>/fd is readable");
-        let _ = lean.kill();
-        let _ = lean.wait();
-        let _ = busy.kill();
-        let _ = busy.wait();
+        let before = read_open_fds(child.id()).expect("child /proc/<pid>/fd is readable");
+        stdin.write_all(b"go\n").unwrap();
+        stdin.flush().unwrap();
+        line.clear();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "opened");
+        let after = read_open_fds(child.id()).expect("child /proc/<pid>/fd is readable");
+        let _ = child.kill();
+        let _ = child.wait();
 
-        assert!(
-            lean_fds >= 3,
-            "expected at least stdio descriptors: {lean_fds}"
-        );
+        assert!(before >= 3, "expected at least stdio descriptors: {before}");
         assert_eq!(
-            busy_fds,
-            lean_fds + 6,
-            "expected busy child to hold 6 extra descriptors: lean={lean_fds}, busy={busy_fds}"
+            after,
+            before + 6,
+            "expected the child to hold 6 more descriptors: before={before}, after={after}"
         );
 
         // Missing or dead PID degrades to None.
-        assert_eq!(read_open_fds(lean.id()), None);
+        assert_eq!(read_open_fds(child.id()), None);
         assert_eq!(read_open_fds(u32::MAX), None);
 
         // Synthetic proc root: readable directory counts entries, unreadable directory degrades to None.
