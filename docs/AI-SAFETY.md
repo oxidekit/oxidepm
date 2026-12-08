@@ -221,6 +221,26 @@ and other agent labels cannot read it. The adapter treats the payload as
 untrusted text and checks its digest. The same-UID limit above is unchanged: a
 process under the daemon's UID that poses as a person can still decide.
 
+## Secrets
+
+An app configuration can map environment variable names to secret reference names under `[apps.secret_env]` instead of storing plaintext values in `env`. At launch time, the daemon asks the single enabled secrets provider adapter for each reference over the daemon-only `provider.secret` channel and passes the resolved values only to the spawned app child process. Secret resolution is off by default and requires an operator to enable a secrets provider adapter.
+
+### What it protects against
+
+- **Non-human configuration and relaunch:** Only a person may start or import an app with `secret_env`, or restart, reload, scale or resurrect an app that uses `secret_env` (`E_POLICY_DENIED` before any running child is touched). Boot resurrect and automatic retries (crash, cron, health, limit) stop before contacting the provider, and `--dry-run` never calls the provider.
+- **Persistent state and read APIs:** Resolved values never enter `AppSpec`, `state.db`, `saved.json`, backups, audit logs, lifecycle or approval events, daemon logs, or any IPC response. `status`, `show` (including `--reveal`) and `describe` display reference names only; `status_snapshot` remains configuration-free.
+- **Helper processes:** Build steps (`runtime.prepare`), lifecycle hooks and health-check scripts never receive resolved secrets.
+- **Managed stdout/stderr logs and live logs:** For apps with secret references, OxidePM scrubs exact literal values (and nonempty lines of multiline values) before writing log lines to disk, before rotation or gzip compression, and before publishing live log events. Lines that fail UTF-8 decoding or still match a registered secret after substitution are dropped. In-memory values are overwritten with zeros when released: immediately on stop, delete, failed launch or daemon shutdown, and after a 60-second grace window following normal child exit.
+
+### What it does not protect against
+
+- **Same-UID inspection of `/proc/<pid>/environ`:** Any process running under the same Linux user account can normally read a dumpable child's `/proc/<pid>/environ`, access the user's local secret stores, or pose as a person on `daemon.sock`. Run untrusted agents under a separate Linux UID or restrict them to `agent.sock`.
+- **Apps that echo, transform or exfiltrate their environment:** The child process receives the plaintext secret in its initial environment. Literal log scrubbing cannot catch values the app writes to other files, sends over the network, or transforms (such as base64, hex, URL encoding or splitting across lines).
+- **Crash dumps and core collectors:** A crash dump or host-level core collector can capture process memory of the daemon, provider adapter or child while a secret is in memory.
+- **Swap and hibernation:** Owned buffers are cleared when released, but OxidePM does not lock memory pages against swap or hibernation and cannot erase allocator, kernel or child copies.
+
+---
+
 ## The Audit Log
 
 Everything an AI or an adapter asks for is recorded, and so is every caution or dangerous request by anyone. The log is two JSON-lines files in `~/.oxidepm/audit/` (directory `0700`, files `0600`, created when the first line is written):

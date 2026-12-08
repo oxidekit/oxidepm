@@ -214,6 +214,30 @@ For output activity and resource use, call `host.request` with `{"request":{"typ
 
 The existing `logs` host request remains available under its ordinary read policy. The `log` grant controls live push delivery.
 
+## Secret provider
+
+An adapter can provide spawn-time secret values to the daemon by listing `"provider.secret"` in `provides.serves` of its manifest. Only one enabled adapter may serve `provider.secret`; enabling a second one is refused with `E_ADAPTER_INVALID`.
+
+The request direction is strictly daemon-to-adapter. No public IPC request, adapter verb or `host.request` routes to `provider.secret`; an inbound `provider.secret` frame from an adapter is answered with `-32601` (`method not found`).
+
+When a human operator launches an app that configures `secret_env`, after runtime preparation and hold admission, the daemon sends one `provider.secret` request per configured environment key (in sorted key order) to the enabled provider:
+
+```json
+{"jsonrpc":"2.0","id":11,"method":"provider.secret","params":{"ref":"db.password","app_id":7,"app_name":"api"}}
+{"jsonrpc":"2.0","id":11,"result":{"value":"example-secret-value"}}
+```
+
+Coded refusals use OxidePM error codes:
+
+```json
+{"jsonrpc":"2.0","id":11,"error":{"code":-32030,"message":"secret denied","data":{"code":"E_SECRET_DENIED"}}}
+{"jsonrpc":"2.0","id":11,"error":{"code":-32031,"message":"secret unknown","data":{"code":"E_SECRET_UNKNOWN"}}}
+```
+
+- **Timeout:** 5 seconds total per reference, including waiting for the provider adapter to become ready. A timeout or crash counts against the provider's circuit breaker and fails the launch closed without spawning a child.
+- **Value bounds:** `value` must be valid UTF-8, 6 to 8192 bytes long, and contain no NUL byte. An invalid reply earns a protocol strike and fails the launch closed with `E_ADAPTER_PROTOCOL`.
+- **Error hygiene:** The daemon maps provider errors to safe messages naming only the app, reference and provider; remote error text is never forwarded verbatim to callers or logs.
+
 ## Limits
 
 All are enforced by the daemon and none depends on the adapter's cooperation.
@@ -241,7 +265,7 @@ A violation (a strike) is: a line that is not a valid frame, an oversize line, a
 
 ## Errors
 
-An error response is `{code, message, data?}`; `data.code` is the stable name. The numeric codes are the JSON-RPC ones (`-32700` parse, `-32600` invalid request, `-32601` method not found, `-32602` invalid params, `-32603` internal) and these of OxidePM: `-32022` unsupported protocol (`E_ADAPTER_PROTOCOL`), `-32023` permission denied (`E_POLICY_DENIED`), `-32024` cancelled, `-32025` timeout (`E_ADAPTER_TIMEOUT`), `-32026` shutting down, `-32027` dry run unsupported (`E_DRY_RUN_UNSUPPORTED`), `-32028` rate limited (`E_RATE_LIMITED`), `-32029` busy (`E_ADAPTER_BUSY`). The rest of the stable names are in `oxidepm_adapter_proto::codes`.
+An error response is `{code, message, data?}`; `data.code` is the stable name. The numeric codes are the JSON-RPC ones (`-32700` parse, `-32600` invalid request, `-32601` method not found, `-32602` invalid params, `-32603` internal) and these of OxidePM: `-32022` unsupported protocol (`E_ADAPTER_PROTOCOL`), `-32023` permission denied (`E_POLICY_DENIED`), `-32024` cancelled, `-32025` timeout (`E_ADAPTER_TIMEOUT`), `-32026` shutting down, `-32027` dry run unsupported (`E_DRY_RUN_UNSUPPORTED`), `-32028` rate limited (`E_RATE_LIMITED`), `-32029` busy (`E_ADAPTER_BUSY`), `-32030` secret denied (`E_SECRET_DENIED`), `-32031` secret unknown (`E_SECRET_UNKNOWN`). The rest of the stable names are in `oxidepm_adapter_proto::codes`.
 
 ## What fails closed and what fails open
 

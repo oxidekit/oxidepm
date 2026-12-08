@@ -949,6 +949,21 @@ oxidepm env unset my-app DEBUG
 
 `status`, `show`, `describe` and `env list` do not show environment values: the daemon replaces every value with `<redacted>` (keys stay visible), and hook and health-check scripts show as `<set>`. `oxidepm show <name> --reveal` is the one way to see them; the daemon writes a line to its log each time it is asked to.
 
+### Secrets
+
+Spawn-time secret references are off by default and require enabling a secrets provider adapter (an adapter that serves `provider.secret`). Instead of placing plaintext credentials in `[apps.env]`, map environment variable names to reference names under `[apps.secret_env]`:
+
+```toml
+[[apps]]
+name = "api"
+binary = "./api"
+
+[apps.secret_env]
+DB_PASSWORD = "prod.db.password"
+```
+
+When a human operator starts or restarts the app, the daemon resolves each reference through the enabled provider adapter and passes the value only to the child process environment — never to `state.db`, `saved.json`, build steps, hooks, probes, audit logs, or `show --reveal`. Managed stdout/stderr logs and live log streams scrub resolved secret literals before writing to disk. See [AI safety — Secrets](docs/AI-SAFETY.md#secrets) and [Adapter protocol — Secret provider](docs/ADAPTER-PROTOCOL.md#secret-provider) for the rules and threat-model limits.
+
 </details>
 
 ## Preflight checks
