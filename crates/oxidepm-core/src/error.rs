@@ -154,6 +154,14 @@ pub enum Error {
     #[error("{0}")]
     IndexStale(String),
 
+    /// The secret provider denied access to a secret reference.
+    #[error("{0}")]
+    SecretDenied(String),
+
+    /// The secret provider does not know a secret reference.
+    #[error("{0}")]
+    SecretUnknown(String),
+
     #[error("{0}")]
     BadRequest(String),
 
@@ -230,6 +238,8 @@ impl Error {
             Error::ChecksumMismatch(_) => ErrorCode::ChecksumMismatch,
             Error::SignatureInvalid(_) => ErrorCode::SignatureInvalid,
             Error::IndexStale(_) => ErrorCode::IndexStale,
+            Error::SecretDenied(_) => ErrorCode::SecretDenied,
+            Error::SecretUnknown(_) => ErrorCode::SecretUnknown,
             Error::Unsupported(_) => ErrorCode::Unsupported,
             Error::Timeout(_) => ErrorCode::Timeout,
             Error::ShuttingDown => ErrorCode::ShuttingDown,

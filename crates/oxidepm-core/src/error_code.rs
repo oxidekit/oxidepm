@@ -86,6 +86,10 @@ pub enum ErrorCode {
     SignatureInvalid,
     /// The index is expired or older than the last one seen.
     IndexStale,
+    /// The secret provider denied access to the requested reference.
+    SecretDenied,
+    /// The secret provider does not recognize the requested reference.
+    SecretUnknown,
     /// A code this build does not know.
     Other(String),
 }
@@ -136,6 +140,8 @@ impl ErrorCode {
             ErrorCode::ChecksumMismatch => "E_CHECKSUM_MISMATCH",
             ErrorCode::SignatureInvalid => "E_SIGNATURE_INVALID",
             ErrorCode::IndexStale => "E_INDEX_STALE",
+            ErrorCode::SecretDenied => "E_SECRET_DENIED",
+            ErrorCode::SecretUnknown => "E_SECRET_UNKNOWN",
             ErrorCode::Other(code) => code,
         }
     }
@@ -186,6 +192,8 @@ impl ErrorCode {
             "E_CHECKSUM_MISMATCH" => ErrorCode::ChecksumMismatch,
             "E_SIGNATURE_INVALID" => ErrorCode::SignatureInvalid,
             "E_INDEX_STALE" => ErrorCode::IndexStale,
+            "E_SECRET_DENIED" => ErrorCode::SecretDenied,
+            "E_SECRET_UNKNOWN" => ErrorCode::SecretUnknown,
             other => ErrorCode::Other(other.to_string()),
         }
     }
@@ -266,6 +274,8 @@ mod tests {
         ErrorCode::ChecksumMismatch,
         ErrorCode::SignatureInvalid,
         ErrorCode::IndexStale,
+        ErrorCode::SecretDenied,
+        ErrorCode::SecretUnknown,
     ];
 
     #[test]
@@ -343,6 +353,16 @@ mod tests {
                 ErrorCode::IndexStale,
                 "E_INDEX_STALE",
                 Error::IndexStale("x".into()),
+            ),
+            (
+                ErrorCode::SecretDenied,
+                "E_SECRET_DENIED",
+                Error::SecretDenied("x".into()),
+            ),
+            (
+                ErrorCode::SecretUnknown,
+                "E_SECRET_UNKNOWN",
+                Error::SecretUnknown("x".into()),
             ),
         ];
         for (code, wire, error) in &cases {

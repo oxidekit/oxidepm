@@ -96,6 +96,47 @@ pub fn scrub_message(text: &str, values: &[&str]) -> String {
 
 /// Byte ranges of occurrences in the original text, merging overlapping matches.
 pub fn scrub_ranges(text: &str, values: &[&str]) -> Vec<Range<usize>> {
+    scrub_ranges_inner(text, values, false)
+}
+
+/// Byte ranges of secret occurrences in `text`, merging overlapping matches.
+///
+/// Values of at least [`MIN_SCRUBBED_VALUE_LEN`] bytes match anywhere in `text`;
+/// shorter non-empty values match only as whole tokens (bounded by string edges or
+/// non-token characters).
+pub fn scrub_secret_ranges(text: &str, values: &[&str]) -> Vec<Range<usize>> {
+    scrub_ranges_inner(text, values, true)
+}
+
+/// Replace secret occurrences in `text` with [`REDACTED`], using substring matching for values
+/// of at least [`MIN_SCRUBBED_VALUE_LEN`] bytes and whole-token matching for shorter values.
+pub fn scrub_secret_message(text: &str, values: &[&str]) -> String {
+    let mut out = String::new();
+    let mut end = 0;
+    for range in scrub_secret_ranges(text, values) {
+        out.push_str(&text[end..range.start]);
+        out.push_str(REDACTED);
+        end = range.end;
+    }
+    out.push_str(&text[end..]);
+    out
+}
+
+/// True when `ch` continues an identifier-like token for short-secret boundary checks.
+fn is_token_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '-'
+}
+
+fn at_token_boundary(text: &str, start: usize, end: usize) -> bool {
+    let before_ok = text[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|ch| !is_token_char(ch));
+    let after_ok = text[end..].chars().next().is_none_or(|ch| !is_token_char(ch));
+    before_ok && after_ok
+}
+
+fn scrub_ranges_inner(text: &str, values: &[&str], short_as_token: bool) -> Vec<Range<usize>> {
     let mut values: Vec<&str> = values
         .iter()
         .copied()
@@ -108,10 +149,19 @@ pub fn scrub_ranges(text: &str, values: &[&str]) -> Vec<Range<usize>> {
 
     let mut ranges: Vec<Range<usize>> = Vec::new();
     for (start, _) in text.char_indices() {
-        if let Some(value) = values
-            .iter()
-            .find(|value| text[start..].starts_with(**value))
-        {
+        if let Some(value) = values.iter().find(|value| {
+            let Some(rest) = text.get(start..) else {
+                return false;
+            };
+            if !rest.starts_with(**value) {
+                return false;
+            }
+            if short_as_token && value.len() < MIN_SCRUBBED_VALUE_LEN {
+                at_token_boundary(text, start, start + value.len())
+            } else {
+                true
+            }
+        }) {
             let end = start + value.len();
             if let Some(last) = ranges.last_mut().filter(|last| start < last.end) {
                 last.end = last.end.max(end);
@@ -123,17 +173,54 @@ pub fn scrub_ranges(text: &str, values: &[&str]) -> Vec<Range<usize>> {
     ranges
 }
 
+/// True if any value in `values` still matches `text` under [`scrub_secret_ranges`].
+pub fn contains_secret_match(text: &str, values: &[&str]) -> bool {
+    !scrub_secret_ranges(text, values).is_empty()
+}
+
+/// Expand a list of secret strings into both whole values (for multiline secrets) and
+/// non-empty individual lines so multiline values are scrubbed line-by-line too.
+pub fn expand_secret_values<'a>(values: &'a [impl AsRef<str>]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    for value in values {
+        let raw = value.as_ref();
+        if raw.is_empty() {
+            continue;
+        }
+        out.push(raw);
+        if raw.contains('\n') {
+            for line in raw.lines() {
+                if !line.is_empty() {
+                    out.push(line);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Scrub whole environment values and their individual lines from free text about this app.
 /// Matches must be at least [`MIN_SCRUBBED_VALUE_LEN`] bytes long.
 pub fn scrub_text(text: &str, spec: &AppSpec) -> String {
-    let values: Vec<&str> = spec
+    scrub_text_with_extras(text, spec, &[])
+}
+
+/// Like [`scrub_text`], also scrubbing extra launch-scoped secret values (with values shorter
+/// than [`MIN_SCRUBBED_VALUE_LEN`] matched as whole tokens).
+pub fn scrub_text_with_extras(text: &str, spec: &AppSpec, extra_secrets: &[&str]) -> String {
+    let mut values: Vec<&str> = spec
         .env
         .values()
         .map(String::as_str)
         .filter(|v| v.len() >= MIN_SCRUBBED_VALUE_LEN && v.contains('\n'))
         .chain(env_value_lines(spec, MIN_SCRUBBED_VALUE_LEN))
         .collect();
-    scrub_message(text, &values)
+    values.extend(expand_secret_values(extra_secrets));
+    if extra_secrets.is_empty() {
+        scrub_message(text, &values)
+    } else {
+        scrub_secret_message(text, &values)
+    }
 }
 
 #[cfg(test)]
@@ -311,5 +398,31 @@ mod tests {
             scrub_text("labels: second-label then first-label and on", &spec),
             "labels: <redacted> then <redacted> and on"
         );
+    }
+
+    #[test]
+    fn values_shorter_than_the_free_text_minimum_are_scrubbed_as_whole_tokens() {
+        let out = scrub_secret_message("cab ab token=ab \"ab\" (ab) abc", &["ab"]);
+        assert_eq!(out, "cab <redacted> token=<redacted> \"<redacted>\" (<redacted>) abc");
+        assert!(contains_secret_match("token=ab", &["ab"]));
+        assert!(!contains_secret_match("cab driver", &["ab"]));
+    }
+
+    #[test]
+    fn redact_spec_preserves_secret_env_reference_names() {
+        let mut spec = spec_with_secrets();
+        spec.secret_env
+            .insert("DB_PASS".to_string(), "prod.db.pass".to_string());
+        let redacted = redact_spec(&spec, false);
+        assert_eq!(
+            redacted.secret_env.get("DB_PASS").map(String::as_str),
+            Some("prod.db.pass")
+        );
+        assert_eq!(
+            redacted.env.get("SECRET_X").map(String::as_str),
+            Some(REDACTED)
+        );
+        let dbg = format!("{spec:?}");
+        assert!(dbg.contains("prod.db.pass"), "{dbg}");
     }
 }

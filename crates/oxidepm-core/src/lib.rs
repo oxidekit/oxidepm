@@ -29,5 +29,8 @@ pub use daemon_config::DaemonConfig;
 pub use error::{Error, Result};
 pub use error_code::ErrorCode;
 pub use paths::Paths;
-pub use redact::{redact_spec, scrub_message, scrub_text};
+pub use redact::{
+    contains_secret_match, expand_secret_values, redact_spec, scrub_message, scrub_secret_message,
+    scrub_secret_ranges, scrub_text, scrub_text_with_extras,
+};
 pub use types::*;

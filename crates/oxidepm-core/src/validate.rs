@@ -32,6 +32,10 @@ pub const MAX_LOG_MAX_SIZE: u64 = 1 << 40;
 pub const MAX_LOG_MAX_FILES: usize = 1000;
 /// Longest `adapters.<name>` table of an app, as JSON text.
 pub const MAX_ADAPTER_OPTIONS_BYTES: usize = 4096;
+/// Longest accepted secret reference name.
+pub const MAX_SECRET_REF_LEN: usize = 64;
+/// Environment variable keys reserved for daemon-assigned process identity.
+pub const DAEMON_IDENTITY_ENV_KEYS: &[&str] = &["OPM_APP_ID", "OPM_APP_NAME", "OPM_INSTANCE_ID"];
 
 /// Upper bound for app timers and restart windows, including uptime deadlines.
 pub const MAX_APP_TIMER_SECS: u64 = 100 * 366 * 24 * 60 * 60;
@@ -90,6 +94,32 @@ pub fn check_app_name(name: &str) -> std::result::Result<(), String> {
     }
     if name.eq_ignore_ascii_case("all") {
         return Err("invalid app name 'all': reserved (it selects every app)".to_string());
+    }
+    Ok(())
+}
+
+/// Check a secret reference name: 1 to 64 ASCII bytes drawn from letters, digits, dot,
+/// underscore and hyphen (`[A-Za-z0-9._-]`).
+pub fn check_secret_ref(reference: &str) -> std::result::Result<(), String> {
+    if reference.is_empty() {
+        return Err("secret reference name must not be empty".to_string());
+    }
+    if reference.len() > MAX_SECRET_REF_LEN {
+        return Err(format!(
+            "secret reference name '{}' is too long ({} bytes, at most {})",
+            reference,
+            reference.len(),
+            MAX_SECRET_REF_LEN
+        ));
+    }
+    if !reference
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    {
+        return Err(format!(
+            "invalid secret reference name '{}': only ASCII letters, digits, dots, underscores and hyphens are allowed",
+            reference
+        ));
     }
     Ok(())
 }
@@ -451,6 +481,30 @@ impl AppSpec {
             }
             if value.contains('\0') {
                 return Err(invalid("environment values must not contain NUL"));
+            }
+        }
+
+        for (key, reference) in &self.secret_env {
+            if key.is_empty() || key.contains(['=', '\0']) {
+                return Err(invalid(
+                    "secret_env keys must be non-empty and contain no '=' or NUL",
+                ));
+            }
+            check_secret_ref(reference).map_err(invalid)?;
+            if self.env.contains_key(key) {
+                return Err(invalid(format!(
+                    "secret_env key '{key}' is also set in env; remove one"
+                )));
+            }
+            if DAEMON_IDENTITY_ENV_KEYS.contains(&key.as_str()) {
+                return Err(invalid(format!(
+                    "secret_env key '{key}' is reserved for daemon identity"
+                )));
+            }
+            if key == "PORT" && (self.port.is_some() || self.port_range.is_some()) {
+                return Err(invalid(
+                    "secret_env key 'PORT' conflicts with configured port or port_range",
+                ));
             }
         }
 
@@ -1233,5 +1287,67 @@ mod tests {
         assert!(parse_size("10xyz").is_err());
         assert!(parse_size("10tb").is_err());
         assert!(parse_size("abc").is_err());
+    }
+
+    #[test]
+    fn secret_env_accepts_valid_refs_and_omits_empty_in_json() {
+        let empty = base();
+        let json = serde_json::to_value(&empty).unwrap();
+        assert!(json.get("secret_env").is_none());
+        let back: AppSpec = serde_json::from_value(json).unwrap();
+        assert!(back.secret_env.is_empty());
+
+        let mut app = base();
+        app.secret_env
+            .insert("DB_PASS".into(), "prod.db_pass-01".into());
+        app.secret_env
+            .insert("API_KEY".into(), "API_KEY.V2".into());
+        app.secret_env
+            .insert("MAX_REF".into(), "a".repeat(MAX_SECRET_REF_LEN));
+        app.validate().unwrap();
+    }
+
+    #[test]
+    fn secret_env_rejects_bad_keys_bad_refs_and_conflicts() {
+        for bad_ref in [
+            "",
+            &"a".repeat(MAX_SECRET_REF_LEN + 1),
+            "bad ref",
+            "bad/ref",
+            "bad:ref",
+            "bad\nref",
+            "bad\0ref",
+        ] {
+            let mut app = base();
+            app.secret_env.insert("TOKEN".into(), bad_ref.into());
+            assert!(app.validate().is_err(), "ref {bad_ref:?} should fail");
+        }
+
+        for bad_key in ["", "A=B", "A\0B"] {
+            let mut app = base();
+            app.secret_env.insert(bad_key.into(), "valid_ref".into());
+            assert!(app.validate().is_err(), "key {bad_key:?} should fail");
+        }
+
+        let mut clash = base();
+        clash.env.insert("API_KEY".into(), "plain".into());
+        clash.secret_env.insert("API_KEY".into(), "api.key".into());
+        let err = clash.validate().unwrap_err().to_string();
+        assert!(err.contains("also set in env"), "{err}");
+
+        for reserved in DAEMON_IDENTITY_ENV_KEYS {
+            let mut app = base();
+            app.secret_env
+                .insert((*reserved).to_string(), "valid_ref".into());
+            let err = app.validate().unwrap_err().to_string();
+            assert!(err.contains("reserved for daemon identity"), "{reserved}: {err}");
+        }
+
+        let mut port_clash = base();
+        port_clash.port = Some(8080);
+        port_clash
+            .secret_env
+            .insert("PORT".into(), "port_secret".into());
+        assert!(port_clash.validate().is_err());
     }
 }

@@ -271,6 +271,9 @@ pub struct AppSpec {
     pub cwd: PathBuf,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    /// Environment variable names mapped to secret reference names resolved at launch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_env: BTreeMap<String, String>,
     #[serde(default)]
     pub restart_policy: RestartPolicy,
     #[serde(default = "default_kill_timeout")]
@@ -364,6 +367,7 @@ impl std::fmt::Debug for AppSpec {
             args,
             cwd,
             env,
+            secret_env,
             restart_policy,
             kill_timeout_ms,
             reap_on_exit,
@@ -403,6 +407,7 @@ impl std::fmt::Debug for AppSpec {
             .field("args", args)
             .field("cwd", cwd)
             .field("env_keys", &env_keys)
+            .field("secret_env", secret_env)
             .field("restart_policy", restart_policy)
             .field("kill_timeout_ms", kill_timeout_ms)
             .field("reap_on_exit", reap_on_exit)
@@ -463,6 +468,7 @@ impl AppSpec {
             args: Vec::new(),
             cwd,
             env: HashMap::new(),
+            secret_env: BTreeMap::new(),
             restart_policy: RestartPolicy::default(),
             kill_timeout_ms: DEFAULT_KILL_TIMEOUT_MS,
             reap_on_exit: false,

@@ -160,6 +160,9 @@ pub struct AppConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    /// Environment variable names mapped to secret reference names (`[apps.secret_env]`).
+    #[serde(default)]
+    pub secret_env: BTreeMap<String, String>,
     pub env_file: Option<String>,
     pub restart_delay: Option<u64>,
     pub max_restarts: Option<u32>,
@@ -254,6 +257,7 @@ impl std::fmt::Debug for AppConfig {
             .field("instances", &self.instances)
             .field("reload", &self.reload)
             .field("env_keys", &env_keys)
+            .field("secret_env", &self.secret_env)
             .field("hooks", &self.hooks)
             .field("health_check", &self.health_check)
             .field("adapters", &self.adapters.keys().collect::<Vec<_>>())
@@ -602,6 +606,7 @@ impl AppConfig {
             args: self.args,
             cwd,
             env,
+            secret_env: self.secret_env,
             restart_policy,
             kill_timeout_ms: self.kill_timeout.unwrap_or(DEFAULT_KILL_TIMEOUT_MS),
             reap_on_exit: self.reap_on_exit,
@@ -1620,5 +1625,41 @@ mod strict_tests {
             }
         }
         assert!(blocks >= 1, "README should show a config sample");
+    }
+
+    #[test]
+    fn toml_parses_secret_env_and_rejects_clash_with_env() {
+        let spec = one(r#"
+[[apps]]
+name = "api"
+binary = "server"
+
+[apps.env]
+MODE = "prod"
+
+[apps.secret_env]
+DB_PASSWORD = "db.password"
+API_TOKEN = "API_TOKEN-1"
+"#);
+        assert_eq!(spec.secret_env.get("DB_PASSWORD").map(String::as_str), Some("db.password"));
+        assert_eq!(spec.secret_env.get("API_TOKEN").map(String::as_str), Some("API_TOKEN-1"));
+
+        let clash = r#"
+[[apps]]
+name = "api"
+binary = "server"
+
+[apps.env]
+TOKEN = "plain"
+
+[apps.secret_env]
+TOKEN = "api.token"
+"#;
+        let err = ConfigFile::from_toml(clash)
+            .unwrap()
+            .into_specs(Path::new("/srv"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("also set in env"), "{err}");
     }
 }

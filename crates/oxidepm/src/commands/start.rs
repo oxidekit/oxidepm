@@ -380,6 +380,7 @@ fn build_app_spec(args: &StartArgs) -> Result<AppSpec> {
         args: args.args.clone(),
         cwd,
         env,
+        secret_env: std::collections::BTreeMap::new(),
         restart_policy,
         kill_timeout_ms: args
             .kill_timeout

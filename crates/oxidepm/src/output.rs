@@ -345,6 +345,9 @@ pub struct AppDetailJson {
     /// Environment and hook scripts: present only when the user asked to reveal them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<std::collections::BTreeMap<String, String>>,
+    /// Secret reference names configured for launch injection (never resolved values).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secret_env: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hooks: Option<std::collections::BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -389,6 +392,7 @@ impl From<&AppInfo> for AppDetailJson {
             protected: info.spec.protected,
             ai_control: info.spec.ai_control,
             env: None,
+            secret_env: info.spec.secret_env.clone(),
             hooks: None,
             reload: None,
         }
@@ -529,6 +533,9 @@ pub fn app_detail(theme: &Theme, info: &AppInfo, reveal: bool) -> Vec<String> {
     }
     if !info.spec.tags.is_empty() {
         command.push(Field::new("Tags", format!("{:?}", info.spec.tags)));
+    }
+    for (key, reference) in &info.spec.secret_env {
+        command.push(Field::new("Secret Env", format!("{key} -> {reference}")));
     }
 
     let mut limits = Vec::new();
