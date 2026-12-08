@@ -433,6 +433,7 @@ pub(crate) fn spawn_runtime(
     plan: &LaunchPlan,
     invocation: Option<&Path>,
     spec: &AppSpec,
+    extra_secrets: &[(&str, &str)],
 ) -> Result<GroupChild> {
     let app_dir = canonical_app_dir(&spec.cwd)?;
     let cwd = open_runtime_cwd(&app_dir, &plan.cwd)?;
@@ -448,6 +449,7 @@ pub(crate) fn spawn_runtime(
         cmd.env_clear();
     }
     cmd.envs(env.vars.iter().map(|(k, v)| (k, v)));
+    cmd.envs(extra_secrets.iter().copied());
     let failed = |e: io::Error| {
         let program = invocation.unwrap_or(&plan.program);
         Error::ProcessStartFailed(format!("Failed to start '{}': {e}", program.display()))
@@ -967,7 +969,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _enter = runtime.enter();
         assert!(matches!(
-            spawn_runtime(&plan, Some(&program), &spec),
+            spawn_runtime(&plan, Some(&program), &spec, &[]),
             Err(Error::ProcessStartFailed(message)) if message.contains("changed")
         ));
     }

@@ -116,12 +116,23 @@ impl ChildEnv {
 /// process is created. stdin is closed, stdout and stderr are piped (the caller hands them to
 /// the log capture).
 pub fn spawn_group(plan: &LaunchPlan, env: &ChildEnv) -> Result<GroupChild> {
+    spawn_group_with_extra(plan, env, &[])
+}
+
+/// Like [`spawn_group`], appending transient launch-only environment bindings (such as resolved
+/// secrets) directly to the child command without storing them in `ChildEnv` or `LaunchPlan`.
+pub fn spawn_group_with_extra(
+    plan: &LaunchPlan,
+    env: &ChildEnv,
+    extra: &[(&str, &str)],
+) -> Result<GroupChild> {
     let mut cmd = job_command(&plan.program);
     cmd.args(&plan.args).current_dir(&plan.cwd);
     if env.clear {
         cmd.env_clear();
     }
     cmd.envs(env.vars.iter().map(|(k, v)| (k, v)));
+    cmd.envs(extra.iter().copied());
     GroupChild::spawn_job(&mut cmd).map_err(|e| {
         Error::ProcessStartFailed(format!(
             "Failed to start '{}': {}",

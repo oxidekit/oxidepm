@@ -427,6 +427,7 @@ impl Rig {
             },
             slot: 1,
             verbs: Vec::new(),
+            serves: Vec::new(),
             runtime: None,
             ai_driven: false,
             recipe: None,

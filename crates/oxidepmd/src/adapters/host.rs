@@ -244,6 +244,14 @@ pub struct AdapterHost {
     pub(super) session_slots: Arc<tokio::sync::Semaphore>,
 }
 
+/// What [`AdapterHost::secret_provider`] found.
+pub enum SecretProviderState {
+    Enabled(Arc<AdapterEntry>),
+    Disabled(String),
+    Missing,
+    Ambiguous(Vec<String>),
+}
+
 /// What the administrative operations need from the daemon.
 pub(super) struct HostCtx {
     pub paths: Arc<Paths>,
@@ -550,6 +558,10 @@ impl AdapterHost {
                 .as_ref()
                 .map(|m| m.provides.verbs.clone())
                 .unwrap_or_default(),
+            serves: manifest
+                .as_ref()
+                .map(|m| m.provides.serves.clone())
+                .unwrap_or_default(),
             runtime: manifest
                 .as_ref()
                 .filter(|m| !m.provides.runtimes.is_empty())
@@ -799,6 +811,34 @@ impl AdapterHost {
 
     pub fn entry(&self, name: &str) -> Option<Arc<AdapterEntry>> {
         self.entries.read().get(name).cloned()
+    }
+
+    /// Look up the installed adapter advertising `provider.secret` in `provides.serves`.
+    pub fn secret_provider(&self) -> SecretProviderState {
+        let method = oxidepm_adapter_proto::messages::method::PROVIDER_SECRET;
+        let entries = self.entries.read();
+        let mut enabled = Vec::new();
+        let mut disabled = None;
+        for entry in entries.values() {
+            if !entry.serves(method) {
+                continue;
+            }
+            if entry.is_enabled() {
+                enabled.push(Arc::clone(entry));
+            } else if disabled.is_none() {
+                disabled = Some(entry.name().to_string());
+            }
+        }
+        match enabled.len() {
+            1 => SecretProviderState::Enabled(enabled.pop().unwrap()),
+            0 => match disabled {
+                Some(name) => SecretProviderState::Disabled(name),
+                None => SecretProviderState::Missing,
+            },
+            _ => SecretProviderState::Ambiguous(
+                enabled.into_iter().map(|e| e.name().to_string()).collect(),
+            ),
+        }
     }
 
     pub fn len(&self) -> usize {

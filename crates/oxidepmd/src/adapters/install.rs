@@ -653,7 +653,12 @@ fn check_enabled_set(rows: &[AdapterRow], manifest: &Manifest, grant: &Permissio
                 ))
             })?;
         memory += u64::from(permissions.memory_mb);
-        if manifest.provides.runtimes.is_empty() {
+        let serves_secret = manifest
+            .provides
+            .serves
+            .iter()
+            .any(|m| m == oxidepm_adapter_proto::messages::method::PROVIDER_SECRET);
+        if manifest.provides.runtimes.is_empty() && !serves_secret {
             continue;
         }
         let other = Manifest::parse(row.manifest_json.as_bytes()).map_err(manifest_error)?;
@@ -666,6 +671,20 @@ fn check_enabled_set(rows: &[AdapterRow], manifest: &Manifest, grant: &Permissio
             return Err(Error::AdapterInvalid(format!(
                 "adapter '{}' already provides the runtime '{runtime}'; disable it first: oxidepm adapter disable {}",
                 row.name, row.name
+            )));
+        }
+        if serves_secret
+            && other
+                .provides
+                .serves
+                .iter()
+                .any(|m| m == oxidepm_adapter_proto::messages::method::PROVIDER_SECRET)
+        {
+            return Err(Error::AdapterInvalid(format!(
+                "adapter '{}' already provides '{}'; disable it first: oxidepm adapter disable {}",
+                row.name,
+                oxidepm_adapter_proto::messages::method::PROVIDER_SECRET,
+                row.name
             )));
         }
     }

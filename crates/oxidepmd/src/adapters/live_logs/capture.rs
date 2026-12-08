@@ -3,13 +3,16 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use oxidepm_adapter_proto::messages::{LogLevel, LogLine, LogStream};
-use oxidepm_core::redact::scrub_message;
+use oxidepm_core::redact::{
+    contains_secret_match, expand_secret_values, scrub_message, scrub_secret_message,
+};
 use oxidepm_core::AppSpec;
 use oxidepm_logs::CaptureTap;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use super::{Routes, Source};
+use crate::supervisor::secrets::SecretValues;
 
 const INPUT_BYTES: usize = 64 * 1024;
 const LINE_BYTES: usize = 1024;
@@ -19,6 +22,7 @@ pub(super) struct Launch {
     source: Arc<Source>,
     current: Arc<AtomicBool>,
     spec: Arc<AppSpec>,
+    secrets: Option<Arc<SecretValues>>,
     tx: mpsc::Sender<RawLine>,
     budget: Arc<Semaphore>,
 }
@@ -28,6 +32,7 @@ impl Launch {
         source: Arc<Source>,
         current: Arc<AtomicBool>,
         spec: Arc<AppSpec>,
+        secrets: Option<Arc<SecretValues>>,
         tx: mpsc::Sender<RawLine>,
         budget: Arc<Semaphore>,
     ) -> [Option<Box<dyn CaptureTap>>; 2] {
@@ -35,6 +40,7 @@ impl Launch {
             source,
             current,
             spec,
+            secrets,
             tx,
             budget,
         });
@@ -114,7 +120,7 @@ impl RawLine {
     fn scrub(&self) -> Option<LogLine> {
         let input = std::str::from_utf8(&self.input.data).ok()?;
         let spec = &self.launch.spec;
-        let values: Vec<_> = spec
+        let mut values: Vec<&str> = spec
             .env
             .values()
             .flat_map(|value| {
@@ -126,10 +132,31 @@ impl RawLine {
                     })
             })
             .collect();
-        let text = scrub_message(input, &values);
-        if values.iter().any(|value| text.contains(value)) {
-            return None;
-        }
+        let secret_strs: Vec<&str> = self
+            .launch
+            .secrets
+            .as_ref()
+            .map(|bundle| bundle.iter().map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let expanded_secrets = expand_secret_values(&secret_strs);
+        let text = if expanded_secrets.is_empty() {
+            let scrubbed = scrub_message(input, &values);
+            if values.iter().any(|value| scrubbed.contains(value)) {
+                return None;
+            }
+            scrubbed
+        } else {
+            values.extend(expanded_secrets.iter().copied());
+            let scrubbed = scrub_secret_message(input, &values);
+            if values.iter().any(|value| {
+                value.len() >= oxidepm_core::redact::MIN_SCRUBBED_VALUE_LEN
+                    && scrubbed.contains(value)
+            }) || contains_secret_match(&scrubbed, &expanded_secrets)
+            {
+                return None;
+            }
+            scrubbed
+        };
         let level = classify(&text);
         let end = text.floor_char_boundary(LINE_BYTES.min(text.len()));
         Some(LogLine {
@@ -323,6 +350,7 @@ mod tests {
             source: Arc::new(source),
             current: Arc::new(AtomicBool::new(true)),
             spec: Arc::new(spec),
+            secrets: None,
             tx,
             budget: Arc::new(Semaphore::new(bytes)),
         });
@@ -476,6 +504,7 @@ mod tests {
             Arc::clone(&old.launch.source),
             Arc::new(AtomicBool::new(true)),
             Arc::clone(&old.launch.spec),
+            None,
             old.launch.tx.clone(),
             Arc::clone(&old.launch.budget),
         );

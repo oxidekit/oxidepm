@@ -173,6 +173,7 @@ impl LiveLogs {
         spec: Arc<AppSpec>,
         owner: u32,
         approved: Arc<AppLogSubscriptions>,
+        secrets: Option<Arc<crate::supervisor::secrets::SecretValues>>,
     ) -> [Option<Box<dyn CaptureTap>>; 2] {
         let (source, generation) = {
             let mut state = self.state.lock();
@@ -202,6 +203,7 @@ impl LiveLogs {
             source,
             generation,
             spec,
+            secrets,
             raw_tx.clone(),
             Arc::clone(&self.raw_bytes),
         )

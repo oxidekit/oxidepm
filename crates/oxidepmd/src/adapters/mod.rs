@@ -13,6 +13,7 @@ pub mod peer;
 pub mod proc;
 pub mod runtime;
 pub mod sandbox;
+pub mod secrets;
 pub mod session;
 pub mod store;
 

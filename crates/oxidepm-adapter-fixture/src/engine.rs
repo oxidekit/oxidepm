@@ -305,6 +305,15 @@ impl Engine {
                         continue;
                     }
                 }
+                if let Some(when) = &rule.when {
+                    let Some(call) = call else { continue };
+                    if !when
+                        .iter()
+                        .all(|(k, expected)| call.params.get(k) == Some(expected))
+                    {
+                        continue;
+                    }
+                }
                 counters.matched += 1;
                 if counters.matched <= rule.after || rule.times.is_some_and(|t| counters.fired >= t)
                 {
@@ -386,6 +395,11 @@ impl Engine {
             method::RUNTIME_PLAN => Err(ErrorObject::new(
                 rpc::INTERNAL_ERROR,
                 "the fixture has no plan scripted",
+            )),
+            method::PROVIDER_SECRET => Err(ErrorObject::with_name(
+                rpc::SECRET_UNKNOWN,
+                codes::E_SECRET_UNKNOWN,
+                "unknown secret reference",
             )),
             other => Err(ErrorObject::new(
                 rpc::METHOD_NOT_FOUND,

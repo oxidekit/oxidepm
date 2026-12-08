@@ -48,7 +48,10 @@ const STDERR_DRAIN: Duration = Duration::from_millis(500);
 
 /// The calls on the launch path: the ones the circuit breaker watches.
 pub fn is_launch_path(method: &str) -> bool {
-    matches!(method, method::RUNTIME_PREPARE | method::RUNTIME_PLAN)
+    matches!(
+        method,
+        method::RUNTIME_PREPARE | method::RUNTIME_PLAN | method::PROVIDER_SECRET
+    )
 }
 
 /// Why an adapter is `Failed`.
@@ -297,6 +300,8 @@ pub struct EntrySpec {
     pub slot: u32,
     /// The verbs the manifest declares.
     pub verbs: Vec<Verb>,
+    /// The daemon-initiated methods the manifest advertises (`provides.serves`).
+    pub serves: Vec<String>,
     /// How to make the profile of a call; `None` when nothing is sandboxed.
     pub recipe: Option<ProfileRecipe>,
     /// The runtimes the adapter provides, with the rules for what the core runs on its word.
@@ -1300,6 +1305,10 @@ impl AdapterEntry {
         &self.spec.verbs
     }
 
+    pub fn serves(&self, method_name: &str) -> bool {
+        self.spec.serves.iter().any(|m| m == method_name)
+    }
+
     pub fn is_enabled(&self) -> bool {
         let inner = self.inner.lock();
         !self.is_detached() && !inner.disable_requested && inner.state != EntryState::Disabled
@@ -1860,10 +1869,80 @@ impl AdapterEntry {
         result.map_err(|e| e.into_error(&self.spec.name))
     }
 
+    /// Call the adapter within a single total deadline covering both readiness wait and RPC reply.
+    ///
+    /// Returns the connection and the raw [`CallError`] so callers (such as `provider.secret`) can
+    /// inspect coded remote errors and issue strikes without leaking remote error text.
+    pub async fn call_raw_within<P: serde::Serialize>(
+        self: &Arc<Self>,
+        method: &str,
+        params: &P,
+        total_deadline: Duration,
+    ) -> Result<(Arc<super::conn::AdapterConn>, Result<Params, CallError>), Error> {
+        let give_up = Instant::now() + total_deadline;
+        let tracked = is_launch_path(method);
+        let probe = if tracked {
+            let mut inner = self.inner.lock();
+            match inner.breaker.admit(Instant::now()) {
+                Admit::Reject => {
+                    return Err(Error::AdapterUnavailable(format!(
+                        "adapter '{}' did not answer in time and is being left alone for a moment; try again shortly",
+                        self.spec.name
+                    )))
+                }
+                Admit::Probe => true,
+                Admit::Go => false,
+            }
+        } else {
+            false
+        };
+        let conn = match self.acquire_until(give_up).await {
+            Ok(conn) => conn,
+            Err(e) => {
+                if tracked {
+                    let mut inner = self.inner.lock();
+                    if matches!(e, Error::AdapterTimeout(_)) {
+                        inner.breaker.failure(Instant::now());
+                    } else if probe {
+                        inner.breaker.probe_abandoned();
+                    }
+                }
+                return Err(e);
+            }
+        };
+        let _release = Release { entry: self };
+        let remaining = give_up.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            if tracked {
+                self.inner.lock().breaker.failure(Instant::now());
+            }
+            return Ok((conn, Err(CallError::Timeout)));
+        }
+        let result = conn.call(method, params, remaining).await;
+        if tracked {
+            let mut inner = self.inner.lock();
+            match &result {
+                Ok(_) | Err(CallError::Remote(_)) => inner.breaker.success(),
+                Err(CallError::Timeout) | Err(CallError::Crashed(_)) => {
+                    inner.breaker.failure(Instant::now())
+                }
+                Err(_) => inner.breaker.probe_abandoned(),
+            }
+        }
+        Ok((conn, result))
+    }
+
     /// Get the ready connection, starting the adapter or waiting for it as the state requires.
     /// Counts the caller as active until the guard is dropped.
     async fn acquire(self: &Arc<Self>) -> Result<Arc<super::conn::AdapterConn>, Error> {
-        let give_up = Instant::now() + self.cfg.ready_wait;
+        self.acquire_until(Instant::now() + self.cfg.ready_wait)
+            .await
+    }
+
+    async fn acquire_until(
+        self: &Arc<Self>,
+        give_up: Instant,
+    ) -> Result<Arc<super::conn::AdapterConn>, Error> {
         let mut state_rx = self.state_tx.subscribe();
         loop {
             {
@@ -2040,6 +2119,7 @@ mod tests {
                 },
                 slot: 1,
                 verbs: Vec::new(),
+                serves: Vec::new(),
                 recipe: None,
                 runtime: None,
                 ai_driven: false,

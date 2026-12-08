@@ -716,6 +716,13 @@ impl RequestHandler {
                 spec.name
             )));
         }
+        if let Some(spec) = specs.iter().find(|spec| !spec.secret_env.is_empty()) {
+            return Err(Error::PolicyDenied(format!(
+                "{} may not set secret_env when starting '{}'. Ask a person to run it",
+                ctx.actor.wire(),
+                spec.name
+            )));
+        }
         if specs
             .iter()
             .any(|spec| !crate::supervisor::log_subscriptions::configured(spec).is_empty())

@@ -522,6 +522,8 @@ pub struct TargetView {
     /// The names of the adapters the app (or, for an instance, its cluster) lists under
     /// `adapters`: what an `opted-in` scope is measured against.
     pub adapters: Vec<String>,
+    /// True when the app (or its cluster) configures spawn-time `secret_env` references.
+    pub has_secrets: bool,
 }
 
 /// The proof that a request passed the gate, carrying the apps it may act on. It can only be
@@ -633,6 +635,17 @@ pub fn authorize(
             classified.op,
             names(protected)
         )));
+    }
+    if matches!(classified.op, "restart" | "reload" | "scale" | "resurrect") {
+        let secret_apps: Vec<&TargetView> = targets.iter().filter(|t| t.has_secrets).collect();
+        if !secret_apps.is_empty() {
+            return Err(Error::PolicyDenied(format!(
+                "{} may not {} app(s) that use secret_env: {}. Ask a person to run it",
+                actor.wire(),
+                classified.op,
+                names(secret_apps)
+            )));
+        }
     }
     match actor.class {
         ActorClass::Ai => {
@@ -1106,6 +1119,7 @@ mod tests {
             protected,
             ai_control,
             adapters: Vec::new(),
+            has_secrets: false,
         }
     }
 
@@ -1297,6 +1311,7 @@ mod tests {
             protected,
             ai_control: false,
             adapters: adapters.iter().map(|a| a.to_string()).collect(),
+            has_secrets: false,
         }
     }
 

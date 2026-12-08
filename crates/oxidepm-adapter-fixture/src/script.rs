@@ -368,6 +368,8 @@ pub struct Rule {
     /// The rule applies only to a process whose executable path contains this text (the install
     /// directory names the version, so a script can make one version misbehave).
     pub only_in: Option<String>,
+    /// Optional exact match on top-level request params (e.g. `{"ref": "db.password"}`).
+    pub when: Option<BTreeMap<String, Value>>,
     pub actions: Vec<Action>,
 }
 
@@ -380,6 +382,8 @@ struct RuleRepr {
     after: u32,
     #[serde(default)]
     only_in: Option<String>,
+    #[serde(default)]
+    when: Option<BTreeMap<String, Value>>,
     #[serde(rename = "do")]
     actions: Value,
 }
@@ -413,6 +417,7 @@ impl Rule {
             times: repr.times,
             after: repr.after,
             only_in: repr.only_in,
+            when: repr.when,
             actions,
         })
     }

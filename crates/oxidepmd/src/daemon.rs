@@ -22,10 +22,13 @@ use crate::adapters::events::AdapterEventSink;
 use crate::adapters::host::{AdapterHost, HostConfig};
 use crate::adapters::hostapi::Dispatch;
 use crate::adapters::runtime::DaemonRuntimes;
+use crate::adapters::secrets::DaemonSecrets;
 use crate::handlers::{self, RequestHandler};
 use crate::lock::DaemonLock;
 use crate::policy::{self, log_field, PeerCred, PeerLabel, ReqCtx};
-use crate::supervisor::{EventSink, RuntimeSourceRef, Supervisor, SupervisorConfig, CURRENT_ACTOR};
+use crate::supervisor::{
+    EventSink, RuntimeSourceRef, SecretSourceRef, Supervisor, SupervisorConfig, CURRENT_ACTOR,
+};
 
 /// What `oxidepmd --check` verifies: the home directory can be prepared, the database opens
 /// (or is refused as incompatible) and `saved.json`, if present, parses. Takes no lock and
@@ -473,8 +476,9 @@ impl Daemon {
         // event hub later.
         let adapter_sink = AdapterEventSink::new();
         let runtimes = DaemonRuntimes::new(config.reuse_plan);
+        let secrets = DaemonSecrets::new();
         let supervisor = Arc::new(
-            Supervisor::with_extra_sink(
+            Supervisor::with_sources(
                 db,
                 Arc::clone(&paths),
                 SupervisorConfig {
@@ -483,6 +487,7 @@ impl Daemon {
                 },
                 Arc::clone(&adapter_sink) as Arc<dyn EventSink>,
                 Arc::clone(&runtimes) as RuntimeSourceRef,
+                Arc::clone(&secrets) as SecretSourceRef,
             )
             .await?,
         );
@@ -542,6 +547,7 @@ impl Daemon {
         adapter_sink.bind(Arc::clone(adapters.events()));
         supervisor.bind_live_logs(Arc::clone(adapters.events().live_logs()));
         runtimes.bind(Arc::clone(&adapters));
+        secrets.bind(Arc::clone(&adapters));
         let core = Arc::new(Core {
             pid: std::process::id(),
             started_at: Utc::now(),

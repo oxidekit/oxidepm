@@ -27,12 +27,14 @@ mod registry;
 mod roll;
 mod sampler;
 pub use self::sampler::{group_usage, GroupUsage};
+pub mod secrets;
 mod stats;
 mod store;
 #[cfg(test)]
 mod tests;
 
 pub use self::actor::RuntimeSourceRef;
+pub use self::secrets::{SecretRegistry, SecretSource, SecretSourceRef};
 pub use self::events::{
     EventDetail, EventDraft, EventSink, Lifecycle, LifecycleEvent, LifecycleKind,
 };
@@ -397,7 +399,27 @@ impl Supervisor {
         sink: Arc<dyn EventSink>,
         runtimes: RuntimeSourceRef,
     ) -> Result<Self> {
-        Self::build(db, paths, runtimes, config, Some(sink)).await
+        Self::build(
+            db,
+            paths,
+            runtimes,
+            ActorCtx::default_secrets(),
+            config,
+            Some(sink),
+        )
+        .await
+    }
+
+    /// Daemon constructor with both runtime and secret sources.
+    pub async fn with_sources(
+        db: Database,
+        paths: Arc<Paths>,
+        config: SupervisorConfig,
+        sink: Arc<dyn EventSink>,
+        runtimes: RuntimeSourceRef,
+        secrets: SecretSourceRef,
+    ) -> Result<Self> {
+        Self::build(db, paths, runtimes, secrets, config, Some(sink)).await
     }
 
     /// `new` with the runtimes chosen by the caller (tests inject a fake runner).
@@ -409,6 +431,23 @@ impl Supervisor {
         Self::with_config(db, paths, runtimes, SupervisorConfig::default()).await
     }
 
+    /// `new` with a custom secret source (tests inject a stub provider).
+    pub async fn with_secrets(
+        db: Database,
+        paths: Arc<Paths>,
+        secrets: SecretSourceRef,
+    ) -> Result<Self> {
+        Self::build(
+            db,
+            paths,
+            ActorCtx::default_runtimes(),
+            secrets,
+            SupervisorConfig::default(),
+            None,
+        )
+        .await
+    }
+
     /// `with_runtimes` with the supervisor's own settings.
     pub async fn with_config(
         db: Database,
@@ -416,7 +455,15 @@ impl Supervisor {
         runtimes: RuntimeSourceRef,
         config: SupervisorConfig,
     ) -> Result<Self> {
-        Self::build(db, paths, runtimes, config, None).await
+        Self::build(
+            db,
+            paths,
+            runtimes,
+            ActorCtx::default_secrets(),
+            config,
+            None,
+        )
+        .await
     }
 
     /// `with_config` with one more event sink (the tests' recorder).
@@ -427,13 +474,22 @@ impl Supervisor {
         runtimes: RuntimeSourceRef,
         sink: Arc<dyn EventSink>,
     ) -> Result<Self> {
-        Self::build(db, paths, runtimes, SupervisorConfig::default(), Some(sink)).await
+        Self::build(
+            db,
+            paths,
+            runtimes,
+            ActorCtx::default_secrets(),
+            SupervisorConfig::default(),
+            Some(sink),
+        )
+        .await
     }
 
     async fn build(
         db: Database,
         paths: Arc<Paths>,
         runtimes: RuntimeSourceRef,
+        secrets: SecretSourceRef,
         config: SupervisorConfig,
         extra_sink: Option<Arc<dyn EventSink>>,
     ) -> Result<Self> {
@@ -455,6 +511,8 @@ impl Supervisor {
             pids: Arc::clone(&pids),
             reaper: reaper::Reaper::new(config.reaper_cgroup, pids),
             runtimes,
+            secrets,
+            secret_registry: Arc::new(SecretRegistry::new()),
             launch_slots: Arc::new(tokio::sync::Semaphore::new(
                 config.launch_concurrency.max(1),
             )),
@@ -480,6 +538,11 @@ impl Supervisor {
 
     pub(crate) fn bind_live_logs(&self, logs: Arc<crate::adapters::live_logs::LiveLogs>) {
         let _ = self.ctx.live_logs.set(logs);
+    }
+
+    /// The in-memory secret registry (retained for live launches plus grace).
+    pub fn secret_registry(&self) -> &Arc<SecretRegistry> {
+        &self.ctx.secret_registry
     }
 
     /// The instance ids of a cluster parent (empty for any other app).
@@ -1509,10 +1572,18 @@ impl Supervisor {
         if lines == 0 {
             return Ok(Vec::new());
         }
-        let values: Vec<_> = scrub_from
+        let active_secrets = self.ctx.secret_registry.values_for(handle.id);
+        let secret_strs: Vec<&str> = active_secrets
+            .iter()
+            .flat_map(|bundle| bundle.iter().map(|v| v.as_str()))
+            .collect();
+        let expanded_secrets = oxidepm_core::expand_secret_values(&secret_strs);
+        let mut values: Vec<&str> = scrub_from
             .into_iter()
             .flat_map(|min| env_value_lines(&snapshot.spec, min))
             .collect();
+        let has_secrets = !expanded_secrets.is_empty();
+        values.extend(expanded_secrets.iter().copied());
         let max_value = values.iter().map(|value| value.len()).max().unwrap_or(0);
 
         let mut all_lines = Vec::new();
@@ -1552,7 +1623,7 @@ impl Supervisor {
                     bytes <= MAX_STREAM_BYTES
                 })
                 .count();
-            scrub_log_stream(&mut tail, &values);
+            scrub_log_stream(&mut tail, &values, has_secrets);
             let skip = tail.len() - keep;
             all_lines.extend(tail.into_iter().skip(skip));
         }
@@ -1688,6 +1759,8 @@ impl Supervisor {
                 ai_control: handle.markers().ai_control()
                     && parent.is_none_or(|p| p.markers().ai_control()),
                 adapters,
+                has_secrets: !handle.snapshot().spec.secret_env.is_empty()
+                    || parent.is_some_and(|p| !p.snapshot().spec.secret_env.is_empty()),
             }
         };
         let mut views = Vec::new();
@@ -1804,7 +1877,7 @@ impl Supervisor {
     /// An explicit resurrect: like [`resurrect_with`](Self::resurrect_with), but a saved file
     /// that cannot be used is the call's error (nothing is started then).
     pub async fn resurrect_report(&self) -> Result<ResurrectReport> {
-        self.resurrect_inner(&|_, _| {}, true, None).await
+        self.resurrect_inner(&|_, _| {}, true, false, None).await
     }
 
     pub(crate) fn read_saved_for_resurrect(&self) -> Result<(SavedResurrect, Vec<TargetView>)> {
@@ -1818,6 +1891,7 @@ impl Supervisor {
                     protected: spec.protected,
                     ai_control: spec.ai_control,
                     adapters: spec.adapters.keys().cloned().collect(),
+                    has_secrets: !spec.secret_env.is_empty(),
                 }),
                 SavedEntry::Bad { name, .. } => Err(Error::PolicyDenied(format!(
                     "Cannot check policy for saved app '{}'. Ask a person to run resurrect",
@@ -1833,7 +1907,7 @@ impl Supervisor {
         saved: SavedResurrect,
         ids: &[AppId],
     ) -> Result<ResurrectReport> {
-        self.resurrect_inner(&|_, _| {}, true, Some((saved, ids)))
+        self.resurrect_inner(&|_, _| {}, true, false, Some((saved, ids)))
             .await
     }
 
@@ -1843,7 +1917,7 @@ impl Supervisor {
         &self,
         progress: impl Fn(usize, usize) + Sync,
     ) -> Result<ResurrectReport> {
-        self.resurrect_inner(&progress, false, None).await
+        self.resurrect_inner(&progress, false, true, None).await
     }
 
     /// Import what the saved file has and the registry does not, then start every app that is
@@ -1860,6 +1934,7 @@ impl Supervisor {
         &self,
         progress: &(dyn Fn(usize, usize) + Sync),
         strict: bool,
+        boot: bool,
         checked: Option<(SavedResurrect, &[AppId])>,
     ) -> Result<ResurrectReport> {
         self.refuse_if_closed()?;
@@ -1970,20 +2045,28 @@ impl Supervisor {
         // one Start per app, all at once. The actor re-reads the desired state when it
         // accepts it, so a stop that lands after the targets were chosen is never overridden;
         // the dependency wait inside the actors orders the launches.
+        let resurrect_ctx = if boot {
+            CmdCtx::resurrect()
+        } else {
+            CmdCtx::with_cause(Cause::Resurrect)
+        };
         let mut sends: futures::stream::FuturesUnordered<_> = jobs
             .into_iter()
-            .map(|(handle, spec)| async move {
-                let name = spec.name.clone();
-                let result = handle
-                    .request(|reply| Command::Start {
-                        spec,
-                        origin: StartOrigin::Resurrect,
-                        created: false,
-                        ctx: CmdCtx::resurrect(),
-                        reply,
-                    })
-                    .await;
-                (handle.id, name, result)
+            .map(|(handle, spec)| {
+                let ctx = resurrect_ctx.clone();
+                async move {
+                    let name = spec.name.clone();
+                    let result = handle
+                        .request(|reply| Command::Start {
+                            spec,
+                            origin: StartOrigin::Resurrect,
+                            created: false,
+                            ctx,
+                            reply,
+                        })
+                        .await;
+                    (handle.id, name, result)
+                }
             })
             .collect();
         while let Some((id, name, result)) = futures::StreamExt::next(&mut sends).await {
@@ -2056,6 +2139,7 @@ impl Supervisor {
         // the group actors have nothing to stop; they just close their mailbox
         let groups = handles.iter().filter(|h| h.kind == HandleKind::Group);
         futures::future::join_all(groups.map(|h| Self::stop_for_shutdown(h, MIN_KILL_CAP))).await;
+        self.ctx.secret_registry.clear_all();
 
         info!(
             "Stopped {} apps for shutdown in {:?}",
@@ -2069,6 +2153,7 @@ impl Supervisor {
     /// waits for nothing; the shutdown that is already running notices the actors finishing.
     /// Each actor kills its own group, so a pid is never signalled from here.
     pub fn kill_all_now(&self) {
+        self.ctx.secret_registry.clear_all();
         for handle in self.registry.list() {
             if let Some(reload) = &handle.reload {
                 reload.cancel_now();
@@ -2233,7 +2318,7 @@ fn log_prefix_len(line: &str) -> usize {
 }
 
 /// Match adjacent fragments in file order, before merging streams or clipping the reply.
-fn scrub_log_stream(lines: &mut [(String, Option<String>)], values: &[&str]) {
+fn scrub_log_stream(lines: &mut [(String, Option<String>)], values: &[&str], short_tokens: bool) {
     let mut start = 0;
     let mut prefixes = Vec::new();
     let mut previous_len = 0;
@@ -2247,7 +2332,7 @@ fn scrub_log_stream(lines: &mut [(String, Option<String>)], values: &[&str]) {
         // A full capture record may continue in a new record, with a fresh timestamp.
         let capture_split = prefix != 0 && record_len >= LOG_LINE_BYTES;
         if !reader_split && !capture_split {
-            scrub_log_group(&mut lines[start..index], &prefixes, values);
+            scrub_log_group(&mut lines[start..index], &prefixes, values, short_tokens);
             start = index;
             prefixes.clear();
         }
@@ -2260,12 +2345,21 @@ fn scrub_log_stream(lines: &mut [(String, Option<String>)], values: &[&str]) {
         }
         previous_len = len;
     }
-    scrub_log_group(&mut lines[start..], &prefixes, values);
+    scrub_log_group(&mut lines[start..], &prefixes, values, short_tokens);
 }
 
-fn scrub_log_group(lines: &mut [(String, Option<String>)], prefixes: &[usize], values: &[&str]) {
+fn scrub_log_group(
+    lines: &mut [(String, Option<String>)],
+    prefixes: &[usize],
+    values: &[&str],
+    short_tokens: bool,
+) {
     if let [(line, scrubbed)] = lines {
-        let clean = oxidepm_core::scrub_message(line, values);
+        let clean = if short_tokens {
+            oxidepm_core::scrub_secret_message(line, values)
+        } else {
+            oxidepm_core::scrub_message(line, values)
+        };
         *scrubbed = (clean != *line).then_some(clean);
         return;
     }
@@ -2286,7 +2380,12 @@ fn scrub_log_group(lines: &mut [(String, Option<String>)], prefixes: &[usize], v
         return;
     }
 
-    let mut matches = scrub_ranges(&text, values).into_iter().peekable();
+    let range_list = if short_tokens {
+        oxidepm_core::scrub_secret_ranges(&text, values)
+    } else {
+        scrub_ranges(&text, values)
+    };
+    let mut matches = range_list.into_iter().peekable();
     let mut offset = 0;
     for ((line, scrubbed), &prefix) in lines.iter_mut().zip(prefixes) {
         let end = offset + line.len() - prefix;

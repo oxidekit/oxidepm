@@ -20,6 +20,9 @@ use super::holds::{admission, held_restart, HoldView};
 use super::pids::{self, PidGuard, PidRecord, PidTable};
 use super::reaper::Reaper;
 use super::registry::Registry;
+use super::secrets::{
+    NullSecretSource, ResolvedSecret, SecretRegistry, SecretSourceRef, SecretValues,
+};
 use super::stats::{Counted, Kind, Stats};
 use super::store::AppStore;
 use crate::adapters::runtime::{spawn_runtime, uses_pinned_binary};
@@ -29,10 +32,10 @@ use oxidepm_core::restart::{CrashTracker, Decision, ExitCause};
 use oxidepm_core::validate::{MAX_APP_TIMER_MS, MAX_APP_TIMER_SECS};
 use oxidepm_core::{AppSpec, AppStatus, Desired, Error, HealthAction, Paths, Result, RunState};
 use oxidepm_health::ScriptContext;
-use oxidepm_logs::{LogCapture, LogControl, RotationConfig};
+use oxidepm_logs::{CaptureScrubber, LogCapture, LogControl, RotationConfig};
 use oxidepm_runtime::{
-    build_env, group_exists, kill_group, script_env, spawn_group, terminate_group, BuiltinRuntimes,
-    GroupChild, LaunchPlan, Origin, Runner, RuntimeSource, Terminated,
+    build_env, group_exists, kill_group, script_env, spawn_group_with_extra, terminate_group,
+    BuiltinRuntimes, GroupChild, LaunchPlan, Origin, Runner, RuntimeSource, Terminated,
 };
 use parking_lot::Mutex;
 use std::future::Future;
@@ -71,6 +74,8 @@ pub struct ActorCtx {
     pub pids: Arc<PidTable>,
     pub(super) reaper: Arc<Reaper>,
     pub runtimes: RuntimeSourceRef,
+    pub secrets: SecretSourceRef,
+    pub secret_registry: Arc<SecretRegistry>,
     /// Bounds the apps that are in their build-and-spawn phase at once. A permit is taken only
     /// after the dependency gate has passed and given back when the launch is over, so an app
     /// that waits for its dependencies never holds one (otherwise dependents could starve the
@@ -100,6 +105,10 @@ impl ActorCtx {
 
     pub fn default_runtimes() -> RuntimeSourceRef {
         Arc::new(BuiltinRuntimes)
+    }
+
+    pub fn default_secrets() -> SecretSourceRef {
+        Arc::new(NullSecretSource)
     }
 }
 
@@ -322,6 +331,10 @@ pub struct ProcessActor {
     last_pid: Option<u32>,
     /// Who sent the command being handled (copied into the events it causes).
     cmd_actor: Option<Arc<str>>,
+    /// Monotonic launch sequence number for secret registry registration.
+    secret_launch_seq: u64,
+    /// Launch id currently active in `ctx.secret_registry`, if this child received secrets.
+    active_secret_launch: Option<u64>,
     last_exit_code: Option<i32>,
     last_exit_signal: Option<i32>,
     last_error: Option<String>,
@@ -398,6 +411,8 @@ pub fn spawn_process_actor(ctx: &Arc<ActorCtx>, init: ActorInit) -> ProcessHandl
         started_at: None,
         last_pid: None,
         cmd_actor: None,
+        secret_launch_seq: 0,
+        active_secret_launch: None,
         last_exit_code: None,
         last_exit_signal: None,
         last_error: None,
@@ -664,6 +679,19 @@ impl ProcessActor {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// True when the launch in flight was requested by a human operator (or a direct unit test
+    /// without an actor scope). Automatic retries, boot resurrect, AI actors and adapters are
+    /// never human-origin.
+    fn is_human_launch(&self) -> bool {
+        if matches!(self.launch_kind, Launch::Auto(_)) {
+            return false;
+        }
+        match self.cmd_actor.as_deref() {
+            None => true,
+            Some(actor) => actor.starts_with("human:"),
+        }
     }
 
     // ---- commands ----------------------------------------------------------------------
@@ -939,6 +967,8 @@ impl ProcessActor {
         };
         // the snapshot is published before the answer, so a caller that reads right after
         // the reply sees the new state
+        self.active_secret_launch = None;
+        self.ctx.secret_registry.clear_app(self.id);
         self.publish();
         let _ = reply.send(Ok(StopOutcome { changed, warning }));
     }
@@ -1058,6 +1088,8 @@ impl ProcessActor {
             self.emit(LifecycleKind::Stopped, Cause::User, detail);
         }
         self.state = State::Stopped;
+        self.active_secret_launch = None;
+        self.ctx.secret_registry.clear_app(self.id);
         if let Some(registry) = self.ctx.registry() {
             registry.remove(self.id);
         }
@@ -1081,6 +1113,8 @@ impl ProcessActor {
         if let Some(logs) = self.ctx.live_logs.get() {
             logs.remove_app(self.id);
         }
+        self.active_secret_launch = None;
+        self.ctx.secret_registry.clear_app(self.id);
         if let Err(e) = self.ctx.store.delete(self.id).await {
             warn!(
                 "Could not remove the row of an app that did not start (id {}): {}",
@@ -1113,6 +1147,8 @@ impl ProcessActor {
             self.emit(LifecycleKind::Stopped, Cause::User, detail);
         }
         self.state = State::Stopped;
+        self.active_secret_launch = None;
+        self.ctx.secret_registry.clear_app(self.id);
         self.publish();
         let _ = reply.send(Ok(was_active));
         Flow::Exit
@@ -1557,6 +1593,46 @@ impl ProcessActor {
         if self.is_closed() {
             return Err(Error::ShuttingDown);
         }
+
+        let mut resolved_secrets: Vec<ResolvedSecret> = Vec::new();
+        if !self.spec.secret_env.is_empty() {
+            if !self.is_human_launch() {
+                return Err(Error::PolicyDenied(format!(
+                    "app '{}' uses secret_env and can only be launched by a human operator",
+                    self.spec.name
+                )));
+            }
+            for (key, _) in &plan.extra_env {
+                if self.spec.secret_env.contains_key(key) {
+                    return Err(Error::InvalidSpec(format!(
+                        "secret_env key '{key}' conflicts with runtime environment addition for '{}'",
+                        self.spec.name
+                    )));
+                }
+            }
+            for (key, reference) in &self.spec.secret_env {
+                let value = self
+                    .ctx
+                    .secrets
+                    .resolve(self.id, &self.spec.name, reference)
+                    .await?;
+                resolved_secrets.push(ResolvedSecret {
+                    key: key.clone(),
+                    value,
+                });
+            }
+            // Recheck shutdown and hold admission after awaiting the provider; drop fetched values
+            // immediately if the launch cannot proceed.
+            if self.is_closed() {
+                drop(resolved_secrets);
+                return Err(Error::ShuttingDown);
+            }
+            if self.held(self.launch_kind.cause()) {
+                drop(resolved_secrets);
+                return Ok(LaunchCommit::Deferred);
+            }
+        }
+
         std::fs::create_dir_all(self.ctx.paths.logs_dir())?;
         let capture = LogCapture::with_paths(
             self.ctx.paths.log_path(&self.spec.name, "out"),
@@ -1577,22 +1653,67 @@ impl ProcessActor {
                 pause.release.notified().await;
             }
         }
+        let next_secret_launch = self.secret_launch_seq.wrapping_add(1);
+        let secret_bundle = if resolved_secrets.is_empty() {
+            None
+        } else {
+            Some(SecretValues::new(
+                resolved_secrets.iter().map(|s| s.value.clone()).collect(),
+            ))
+        };
         let mut child = {
             let hold = self.hold.borrow();
             if admission(hold.as_deref(), self.launch_kind.cause(), Utc::now()).is_some() {
+                drop(resolved_secrets);
+                drop(secret_bundle);
                 return Ok(LaunchCommit::Deferred);
             }
-            self.ctx
+            if let Some(bundle) = &secret_bundle {
+                self.ctx
+                    .secret_registry
+                    .register(self.id, next_secret_launch, Arc::clone(bundle));
+            }
+            let extra_refs: Vec<(&str, &str)> = resolved_secrets
+                .iter()
+                .map(|s| (s.key.as_str(), s.value.as_str()))
+                .collect();
+            let spawned = self
+                .ctx
                 .reaper
                 .observer(self.id, &self.spec, true)
                 .sync_scope(|| {
                     if launch.adapter {
-                        spawn_runtime(plan, launch.invocation.as_deref(), &self.spec)
+                        spawn_runtime(plan, launch.invocation.as_deref(), &self.spec, &extra_refs)
                     } else {
-                        spawn_group(plan, &build_env(&self.spec, &plan.extra_env))
+                        spawn_group_with_extra(
+                            plan,
+                            &build_env(&self.spec, &plan.extra_env),
+                            &extra_refs,
+                        )
                     }
-                })?
+                });
+            match spawned {
+                Ok(child) => child,
+                Err(err) => {
+                    if secret_bundle.is_some() {
+                        self.ctx
+                            .secret_registry
+                            .remove_launch(self.id, next_secret_launch);
+                    }
+                    let scrubbed = scrub_launch_error(err, &resolved_secrets);
+                    drop(resolved_secrets);
+                    drop(secret_bundle);
+                    return Err(scrubbed);
+                }
+            }
         };
+        drop(resolved_secrets);
+        if secret_bundle.is_some() {
+            self.secret_launch_seq = next_secret_launch;
+            self.active_secret_launch = Some(next_secret_launch);
+        } else {
+            self.active_secret_launch = None;
+        }
         let pid = child.pid();
         let pgid = child.pgid();
         // recorded with no await since the spawn: a SIGKILL of the daemon from here on leaves
@@ -1619,9 +1740,21 @@ impl ProcessActor {
                         (id, Arc::clone(&parent.log_subscriptions))
                     }),
             };
-            logs.start_capture(Arc::clone(&self.spec), owner, approved)
+            logs.start_capture(
+                Arc::clone(&self.spec),
+                owner,
+                approved,
+                secret_bundle.clone(),
+            )
         });
-        let tasks = capture.spawn_tapped_capture(stdout, stderr, taps);
+        let capture_scrubber = secret_bundle.as_ref().map(|bundle| {
+            let mut raw = bundle.to_owned_bytes();
+            for line in oxidepm_core::redact::env_value_lines(&self.spec, 6) {
+                raw.push(line.as_bytes().to_vec());
+            }
+            Arc::new(CaptureScrubber::new(raw))
+        });
+        let tasks = capture.spawn_tapped_scrubbed_capture(stdout, stderr, taps, capture_scrubber);
 
         let mut handles = Vec::new();
         let mut counts = Vec::new();
@@ -1665,6 +1798,8 @@ impl ProcessActor {
             self.running_pin = None;
             self.pid_record = None;
             self.join_capture().await;
+            self.active_secret_launch = None;
+            self.ctx.secret_registry.clear_app(self.id);
             return Err(Error::ShuttingDown);
         }
 
@@ -1794,6 +1929,9 @@ impl ProcessActor {
         self.running_pin = None;
         self.pid_record = None;
         self.join_capture().await;
+        if let Some(launch_id) = self.active_secret_launch.take() {
+            self.ctx.secret_registry.mark_exited(self.id, launch_id);
+        }
         self.last_exit_code = code;
         self.last_exit_signal = signal;
 
@@ -1940,6 +2078,9 @@ impl ProcessActor {
         self.running_pin = None;
         self.pid_record = None;
         self.join_capture().await;
+        if let Some(launch_id) = self.active_secret_launch.take() {
+            self.ctx.secret_registry.mark_exited(self.id, launch_id);
+        }
     }
 
     /// Wait for the capture tasks to drain; abort what is still running after the timeout, so a
@@ -2043,8 +2184,27 @@ pub fn clone_error(e: &Error) -> Error {
         Error::AdapterBusy(s) => Error::AdapterBusy(s.clone()),
         Error::AdapterInvalid(s) => Error::AdapterInvalid(s.clone()),
         Error::AdapterTampered(s) => Error::AdapterTampered(s.clone()),
+        Error::PolicyDenied(s) => Error::PolicyDenied(s.clone()),
+        Error::SecretDenied(s) => Error::SecretDenied(s.clone()),
+        Error::SecretUnknown(s) => Error::SecretUnknown(s.clone()),
         Error::IoError(io) => Error::IoError(std::io::Error::new(io.kind(), io.to_string())),
         other => Error::Internal(other.to_string()),
+    }
+}
+
+fn scrub_launch_error(err: Error, secrets: &[ResolvedSecret]) -> Error {
+    if secrets.is_empty() {
+        return err;
+    }
+    let refs: Vec<&str> = secrets.iter().map(|s| s.value.as_str()).collect();
+    let expanded = oxidepm_core::expand_secret_values(&refs);
+    let clean = |s: String| oxidepm_core::scrub_secret_message(&s, &expanded);
+    match err {
+        Error::ProcessStartFailed(msg) => Error::ProcessStartFailed(clean(msg)),
+        Error::IoError(io) => {
+            Error::IoError(std::io::Error::new(io.kind(), clean(io.to_string())))
+        }
+        other => Error::ProcessStartFailed(clean(other.to_string())),
     }
 }
 
