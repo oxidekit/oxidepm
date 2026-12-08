@@ -609,7 +609,9 @@ impl ScrubbingLineSplitter {
                     return;
                 }
             }
-            let take = data.len().min(MAX_LINE_BYTES.saturating_sub(self.buf.len()));
+            let take = data
+                .len()
+                .min(MAX_LINE_BYTES.saturating_sub(self.buf.len()));
             if take == 0 {
                 self.drop_until_newline = true;
                 self.clear_buf();
@@ -877,8 +879,15 @@ impl LogCapture {
         let stdout_handle = stdout.map(|out| {
             let activity = Arc::clone(&activity);
             tokio::spawn(async move {
-                capture_stream(out, &out_writer, "stdout", &activity, out_tap, stdout_scrubber)
-                    .await;
+                capture_stream(
+                    out,
+                    &out_writer,
+                    "stdout",
+                    &activity,
+                    out_tap,
+                    stdout_scrubber,
+                )
+                .await;
             })
         });
         let stderr_handle = stderr.map(|err| {
@@ -1427,6 +1436,9 @@ mod tests {
             !all_text.contains("bad \u{fffd} utf8"),
             "invalid UTF-8 line should be dropped"
         );
-        assert!(all_text.contains("tail"), "oversized line tail should remain");
+        assert!(
+            all_text.contains("tail"),
+            "oversized line tail should remain"
+        );
     }
 }

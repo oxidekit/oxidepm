@@ -326,7 +326,8 @@ mod tests {
         let base = Instant::now();
         let offset_secs = Arc::new(AtomicU64::new(0));
         let clock_offset = Arc::clone(&offset_secs);
-        let clock: Clock = Arc::new(move || base + Duration::from_secs(clock_offset.load(Ordering::SeqCst)));
+        let clock: Clock =
+            Arc::new(move || base + Duration::from_secs(clock_offset.load(Ordering::SeqCst)));
 
         let registry = SecretRegistry::with_clock(clock, Duration::from_secs(60));
         let value = SecretValue::from_provider_reply("secret-marker-clock".into()).unwrap();

@@ -34,7 +34,6 @@ mod store;
 mod tests;
 
 pub use self::actor::RuntimeSourceRef;
-pub use self::secrets::{SecretRegistry, SecretSource, SecretSourceRef};
 pub use self::events::{
     EventDetail, EventDraft, EventSink, Lifecycle, LifecycleEvent, LifecycleKind,
 };
@@ -44,6 +43,7 @@ pub(crate) use self::pids::sweep_adapter_groups;
 pub use self::pids::{
     start_ticks, sweep as sweep_orphans, PidGuard, PidRecord, PidTable, SweepReport,
 };
+pub use self::secrets::{SecretRegistry, SecretSource, SecretSourceRef};
 pub use self::stats::SupervisorStats;
 
 use self::persist::SavedEntry;

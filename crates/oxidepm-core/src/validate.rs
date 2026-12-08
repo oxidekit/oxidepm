@@ -1300,8 +1300,7 @@ mod tests {
         let mut app = base();
         app.secret_env
             .insert("DB_PASS".into(), "prod.db_pass-01".into());
-        app.secret_env
-            .insert("API_KEY".into(), "API_KEY.V2".into());
+        app.secret_env.insert("API_KEY".into(), "API_KEY.V2".into());
         app.secret_env
             .insert("MAX_REF".into(), "a".repeat(MAX_SECRET_REF_LEN));
         app.validate().unwrap();
@@ -1340,7 +1339,10 @@ mod tests {
             app.secret_env
                 .insert((*reserved).to_string(), "valid_ref".into());
             let err = app.validate().unwrap_err().to_string();
-            assert!(err.contains("reserved for daemon identity"), "{reserved}: {err}");
+            assert!(
+                err.contains("reserved for daemon identity"),
+                "{reserved}: {err}"
+            );
         }
 
         let mut port_clash = base();

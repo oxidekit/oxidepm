@@ -2201,9 +2201,7 @@ fn scrub_launch_error(err: Error, secrets: &[ResolvedSecret]) -> Error {
     let clean = |s: String| oxidepm_core::scrub_secret_message(&s, &expanded);
     match err {
         Error::ProcessStartFailed(msg) => Error::ProcessStartFailed(clean(msg)),
-        Error::IoError(io) => {
-            Error::IoError(std::io::Error::new(io.kind(), clean(io.to_string())))
-        }
+        Error::IoError(io) => Error::IoError(std::io::Error::new(io.kind(), clean(io.to_string()))),
         other => Error::ProcessStartFailed(clean(other.to_string())),
     }
 }

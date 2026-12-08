@@ -1641,8 +1641,14 @@ MODE = "prod"
 DB_PASSWORD = "db.password"
 API_TOKEN = "API_TOKEN-1"
 "#);
-        assert_eq!(spec.secret_env.get("DB_PASSWORD").map(String::as_str), Some("db.password"));
-        assert_eq!(spec.secret_env.get("API_TOKEN").map(String::as_str), Some("API_TOKEN-1"));
+        assert_eq!(
+            spec.secret_env.get("DB_PASSWORD").map(String::as_str),
+            Some("db.password")
+        );
+        assert_eq!(
+            spec.secret_env.get("API_TOKEN").map(String::as_str),
+            Some("API_TOKEN-1")
+        );
 
         let clash = r#"
 [[apps]]

@@ -12,7 +12,9 @@ use common::daemon::{DaemonProc, Signal};
 use common::fixture::{install, wait_adapter_state, wait_until, InstallSpec, Installed};
 use oxidepm_adapter_proto::{HostLevel, HostScope};
 use oxidepm_core::actor::Via;
-use oxidepm_core::{AppSpec, AppStatus, Error, HealthCheck, Hooks, Paths, RestartMode, Runtime, Selector};
+use oxidepm_core::{
+    AppSpec, AppStatus, Error, HealthCheck, Hooks, Paths, RestartMode, Runtime, Selector,
+};
 use oxidepm_db::Database;
 use oxidepm_ipc::{Envelope, Request, Response};
 use oxidepmd::handlers::RequestHandler;
@@ -47,7 +49,10 @@ fn boot_with(home: &Path, env: &[(&str, &str)]) -> DaemonProc {
 
 fn boot(home: &Path, fixture: &Installed) -> DaemonProc {
     let pairs = fixture.env();
-    let refs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     boot_with(home, &refs)
 }
 
@@ -132,15 +137,21 @@ async fn an_app_with_a_secret_reference_gets_the_value_in_its_environment_only()
     let reply = daemon.rpc(json!({ "type": "start", "spec": spec }));
     assert_eq!(reply["type"], "started", "{reply}");
 
-    assert!(wait_until(10, || std::fs::read_to_string(&child_out)
-        .is_ok_and(|s| s == marker))
-    .await);
-    assert!(wait_until(10, || std::fs::read_to_string(&hook_out)
-        .is_ok_and(|s| s == "ABSENT"))
-    .await);
-    assert!(wait_until(10, || std::fs::read_to_string(&probe_out)
-        .is_ok_and(|s| s == "ABSENT"))
-    .await);
+    assert!(
+        wait_until(10, || std::fs::read_to_string(&child_out)
+            .is_ok_and(|s| s == marker))
+        .await
+    );
+    assert!(
+        wait_until(10, || std::fs::read_to_string(&hook_out)
+            .is_ok_and(|s| s == "ABSENT"))
+        .await
+    );
+    assert!(
+        wait_until(10, || std::fs::read_to_string(&probe_out)
+            .is_ok_and(|s| s == "ABSENT"))
+        .await
+    );
 
     // Provider saw exact ref, app_id and app_name.
     let calls = secret_calls(&provider);
@@ -234,12 +245,16 @@ async fn runtime_adapter_branch_receives_secret_env_and_prepare_step_does_not() 
     let reply = daemon.rpc(json!({ "type": "start", "spec": spec }));
     assert_eq!(reply["type"], "started", "{reply}");
 
-    assert!(wait_until(10, || std::fs::read_to_string(&prep_out)
-        .is_ok_and(|s| s == "ABSENT"))
-    .await);
-    assert!(wait_until(10, || std::fs::read_to_string(&child_out)
-        .is_ok_and(|s| s == marker))
-    .await);
+    assert!(
+        wait_until(10, || std::fs::read_to_string(&prep_out)
+            .is_ok_and(|s| s == "ABSENT"))
+        .await
+    );
+    assert!(
+        wait_until(10, || std::fs::read_to_string(&child_out)
+            .is_ok_and(|s| s == marker))
+        .await
+    );
 
     // Runtime extra_env key clashing with secret_env is refused closed.
     let mut clash_spec = AppSpec::new(
@@ -537,9 +552,7 @@ async fn an_ai_or_adapter_cannot_set_secret_env_or_restart_secret_apps() {
 
     let mut secret_app = app_spec(&work, "guarded-secret", "exec sleep 60");
     secret_app.ai_control = true;
-    secret_app
-        .adapters
-        .insert("ops".into(), json!({}));
+    secret_app.adapters.insert("ops".into(), json!({}));
     secret_app
         .secret_env
         .insert("API_KEY".into(), "api.key".into());
@@ -718,18 +731,14 @@ async fn a_restart_resolves_again_with_rotated_value() {
         daemon.rpc(json!({ "type": "start", "spec": spec }))["type"],
         "started"
     );
-    assert!(wait_until(10, || std::fs::read_to_string(&out)
-        .is_ok_and(|s| s == v1))
-    .await);
+    assert!(wait_until(10, || std::fs::read_to_string(&out).is_ok_and(|s| s == v1)).await);
 
     let restarted = daemon.rpc(json!({
         "type": "restart",
         "selector": { "by": "name", "value": "rotator" }
     }));
     assert_eq!(restarted["type"], "restarted", "{restarted}");
-    assert!(wait_until(10, || std::fs::read_to_string(&out)
-        .is_ok_and(|s| s == v2))
-    .await);
+    assert!(wait_until(10, || std::fs::read_to_string(&out).is_ok_and(|s| s == v2)).await);
     assert_eq!(secret_calls(&provider).len(), 2);
 
     shutdown(daemon);
@@ -778,12 +787,16 @@ async fn explicit_resurrect_resolves_once_per_app_and_boot_or_auto_retry_fails_c
         daemon.rpc(json!({ "type": "start", "spec": cluster }))["type"],
         "started"
     );
-    assert!(wait_until(10, || std::fs::read_to_string(&out0)
-        .is_ok_and(|s| s == marker))
-    .await);
-    assert!(wait_until(10, || std::fs::read_to_string(&out1)
-        .is_ok_and(|s| s == marker))
-    .await);
+    assert!(
+        wait_until(10, || std::fs::read_to_string(&out0)
+            .is_ok_and(|s| s == marker))
+        .await
+    );
+    assert!(
+        wait_until(10, || std::fs::read_to_string(&out1)
+            .is_ok_and(|s| s == marker))
+        .await
+    );
     assert_eq!(secret_calls(&provider).len(), 2);
 
     // 2. Crash retry on a secret app must stop BEFORE calling the provider again.
@@ -842,12 +855,16 @@ async fn explicit_resurrect_resolves_once_per_app_and_boot_or_auto_retry_fails_c
     let res = daemon2.rpc(json!({ "type": "resurrect" }));
     assert_eq!(res["type"], "resurrected", "{res}");
     assert_eq!(res["started"], 1, "{res}");
-    assert!(wait_until(10, || std::fs::read_to_string(&out0)
-        .is_ok_and(|s| s == marker))
-    .await);
-    assert!(wait_until(10, || std::fs::read_to_string(&out1)
-        .is_ok_and(|s| s == marker))
-    .await);
+    assert!(
+        wait_until(10, || std::fs::read_to_string(&out0)
+            .is_ok_and(|s| s == marker))
+        .await
+    );
+    assert!(
+        wait_until(10, || std::fs::read_to_string(&out1)
+            .is_ok_and(|s| s == marker))
+        .await
+    );
     assert_eq!(secret_calls(&provider).len(), calls_before_reboot + 2);
 
     shutdown(daemon2);
@@ -893,33 +910,18 @@ async fn show_and_status_json_list_reference_names_only_and_dry_run_skips_provid
         .insert("DB_PASS".into(), "prod.db.password".into());
 
     // Dry-run start must NOT call the provider.
-    let mut dry_env = Envelope::new(
-        "req-dry",
-        Request::Start {
-            spec: spec.clone(),
-        },
-    );
+    let mut dry_env = Envelope::new("req-dry", Request::Start { spec: spec.clone() });
     dry_env.dry_run = true;
     let dry_ctx = ReqCtx::new(PeerCred::default(), Via::Main, &dry_env);
     let dry_resp = handler
-        .guarded(
-            &dry_ctx,
-            Request::Start {
-                spec: spec.clone(),
-            },
-        )
+        .guarded(&dry_ctx, Request::Start { spec: spec.clone() })
         .await
         .unwrap();
     assert!(matches!(dry_resp, Response::DryRun { .. }), "{dry_resp:?}");
     assert_eq!(count.load(Ordering::SeqCst), 0);
 
     // Real start resolves once.
-    let start_env = Envelope::new(
-        "req-start",
-        Request::Start {
-            spec: spec.clone(),
-        },
-    );
+    let start_env = Envelope::new("req-start", Request::Start { spec: spec.clone() });
     let start_ctx = ReqCtx::new(PeerCred::default(), Via::Main, &start_env);
     handler
         .guarded(&start_ctx, Request::Start { spec })

@@ -132,7 +132,10 @@ fn at_token_boundary(text: &str, start: usize, end: usize) -> bool {
         .chars()
         .next_back()
         .is_none_or(|ch| !is_token_char(ch));
-    let after_ok = text[end..].chars().next().is_none_or(|ch| !is_token_char(ch));
+    let after_ok = text[end..]
+        .chars()
+        .next()
+        .is_none_or(|ch| !is_token_char(ch));
     before_ok && after_ok
 }
 
@@ -180,7 +183,7 @@ pub fn contains_secret_match(text: &str, values: &[&str]) -> bool {
 
 /// Expand a list of secret strings into both whole values (for multiline secrets) and
 /// non-empty individual lines so multiline values are scrubbed line-by-line too.
-pub fn expand_secret_values<'a>(values: &'a [impl AsRef<str>]) -> Vec<&'a str> {
+pub fn expand_secret_values(values: &[impl AsRef<str>]) -> Vec<&str> {
     let mut out = Vec::new();
     for value in values {
         let raw = value.as_ref();
@@ -403,7 +406,10 @@ mod tests {
     #[test]
     fn values_shorter_than_the_free_text_minimum_are_scrubbed_as_whole_tokens() {
         let out = scrub_secret_message("cab ab token=ab \"ab\" (ab) abc", &["ab"]);
-        assert_eq!(out, "cab <redacted> token=<redacted> \"<redacted>\" (<redacted>) abc");
+        assert_eq!(
+            out,
+            "cab <redacted> token=<redacted> \"<redacted>\" (<redacted>) abc"
+        );
         assert!(contains_secret_match("token=ab", &["ab"]));
         assert!(!contains_secret_match("cab driver", &["ab"]));
     }

@@ -78,7 +78,10 @@ fn enable_agent_socket(home: &Path) {
 
 fn boot(home: &Path, fixture: &Installed) -> DaemonProc {
     let pairs = fixture.env();
-    let refs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let daemon = DaemonProc::spawn_with_env(home, &refs);
     daemon.wait_for_boot();
     daemon
@@ -137,9 +140,11 @@ async fn the_value_is_not_in_any_response_an_ai_actor_can_get() {
     );
 
     let log_path = Paths::new(&home).log_path("ai-scan-app", "out");
-    assert!(wait_until(10, || fs::read_to_string(&log_path)
-        .is_ok_and(|s| s.contains("done")))
-    .await);
+    assert!(
+        wait_until(10, || fs::read_to_string(&log_path)
+            .is_ok_and(|s| s.contains("done")))
+        .await
+    );
 
     let agent_sock = daemon.agent_socket();
     let read_requests = [
@@ -164,10 +169,7 @@ async fn the_value_is_not_in_any_response_an_ai_actor_can_get() {
                 "stderr": true
             }),
         ),
-        (
-            "adapter.list",
-            json!({ "type": "adapter", "op": "list" }),
-        ),
+        ("adapter.list", json!({ "type": "adapter", "op": "list" })),
         (
             "adapter.info",
             json!({ "type": "adapter", "op": "info", "name": "vault" }),
@@ -396,7 +398,8 @@ exec sleep 60
     spec.log_max_size = Some(1024);
     spec.log_max_files = Some(5);
     spec.log_compress = true;
-    spec.secret_env.insert("LIT_SECRET".into(), "lit.tok".into());
+    spec.secret_env
+        .insert("LIT_SECRET".into(), "lit.tok".into());
     spec.secret_env
         .insert("MULTI_SECRET".into(), "multi.tok".into());
     spec.adapters
@@ -409,9 +412,11 @@ exec sleep 60
 
     let logs_dir = Paths::new(&home).logs_dir();
     let out_log = Paths::new(&home).log_path("echo-secret", "out");
-    assert!(wait_until(10, || fs::read_to_string(&out_log)
-        .is_ok_and(|s| s.contains("ALL_WRITTEN_DONE")))
-    .await);
+    assert!(
+        wait_until(10, || fs::read_to_string(&out_log)
+            .is_ok_and(|s| s.contains("ALL_WRITTEN_DONE")))
+        .await
+    );
 
     // Wait for live log events to reach the fixture.
     assert!(
@@ -463,9 +468,7 @@ exec sleep 60
     // Check live log events delivered to the adapter.
     let mut live_saw_redacted = false;
     for row in provider.report() {
-        if row["what"] == "frame"
-            && row["dir"] == "in"
-            && row["frame"]["params"]["family"] == "log"
+        if row["what"] == "frame" && row["dir"] == "in" && row["frame"]["params"]["family"] == "log"
         {
             let txt = row.to_string();
             if txt.contains("<redacted>") {
@@ -509,8 +512,14 @@ exec sleep 60
     assert!(saw_rotated_gz, "expected at least one rotated .gz log file");
     assert!(combined_disk.contains("<redacted>"));
     assert!(!combined_disk.contains(marker), "marker leaked to disk log");
-    assert!(!combined_disk.contains(multi_a), "multi_a leaked to disk log");
-    assert!(!combined_disk.contains(multi_b), "multi_b leaked to disk log");
+    assert!(
+        !combined_disk.contains(multi_a),
+        "multi_a leaked to disk log"
+    );
+    assert!(
+        !combined_disk.contains(multi_b),
+        "multi_b leaked to disk log"
+    );
     assert!(
         !combined_disk.contains("bad \u{fffd} utf8"),
         "invalid UTF-8 line should have been dropped"
@@ -538,17 +547,22 @@ async fn values_shorter_than_the_free_text_minimum_are_scrubbed_as_whole_tokens(
         .register(id, 99, SecretValues::new(vec![short]));
 
     let log_path = paths.log_path("short-scrub", "out");
-    fs::write(
-        &log_path,
-        "[2026-01-01 00:00:00.000] cab ab token=ab abc\n",
-    )
-    .unwrap();
+    fs::write(&log_path, "[2026-01-01 00:00:00.000] cab ab token=ab abc\n").unwrap();
 
     let lines = sup
-        .read_logs(&Selector::ByName("short-scrub".into()), 10, true, false, Some(6))
+        .read_logs(
+            &Selector::ByName("short-scrub".into()),
+            10,
+            true,
+            false,
+            Some(6),
+        )
         .unwrap();
     assert_eq!(lines.len(), 1);
-    assert!(lines[0].contains("cab <redacted> token=<redacted> abc"), "{lines:?}");
+    assert!(
+        lines[0].contains("cab <redacted> token=<redacted> abc"),
+        "{lines:?}"
+    );
 
     sup.shutdown(Duration::from_secs(5)).await;
 }
