@@ -15,8 +15,11 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{ChildStderr, ChildStdout};
 use tracing::{debug, warn};
 
-use crate::lines::LineSplitter;
+use crate::lines::{LineSplitter, MAX_LINE_BYTES};
 use crate::rotation::RotationConfig;
+use oxidepm_core::{contains_secret_match, scrub_secret_message, scrub_secret_ranges};
+use std::ops::Range;
+use std::sync::atomic::{compiler_fence, Ordering};
 
 type Rotation = Mutex<Option<JoinHandle<()>>>;
 
@@ -432,21 +435,303 @@ async fn write_batch(
     }
 }
 
+/// UTF-8 string bytes that are overwritten with zeros when dropped.
+struct ZeroizedText(Vec<u8>);
+
+impl ZeroizedText {
+    fn from_utf8_bytes(bytes: Vec<u8>) -> Option<Self> {
+        if bytes.is_empty() || std::str::from_utf8(&bytes).is_err() {
+            return None;
+        }
+        Some(Self(bytes))
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("ZeroizedText holds valid UTF-8")
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl Drop for ZeroizedText {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+/// Launch-scoped line scrubber applied before log bytes are written to disk or rotated.
+///
+/// Only apps configured with secret references construct one; apps without references keep the
+/// existing unscrubbed capture path.
+pub struct CaptureScrubber {
+    values: Vec<ZeroizedText>,
+    max_len: usize,
+}
+
+impl std::fmt::Debug for CaptureScrubber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaptureScrubber")
+            .field("count", &self.values.len())
+            .finish()
+    }
+}
+
+impl CaptureScrubber {
+    /// Build a scrubber from owned UTF-8 secret values (multiline values are expanded into both
+    /// the whole value and every non-empty line).
+    pub fn new(raw_values: Vec<Vec<u8>>) -> Self {
+        let mut values = Vec::new();
+        for mut raw in raw_values {
+            if let Ok(text) = std::str::from_utf8(&raw) {
+                if !text.is_empty() {
+                    if text.contains('\n') {
+                        for line in text.lines() {
+                            if !line.is_empty() {
+                                if let Some(entry) =
+                                    ZeroizedText::from_utf8_bytes(line.as_bytes().to_vec())
+                                {
+                                    values.push(entry);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(entry) = ZeroizedText::from_utf8_bytes(raw.clone()) {
+                        values.push(entry);
+                    }
+                }
+            }
+            raw.fill(0);
+            compiler_fence(Ordering::SeqCst);
+        }
+        let max_len = values.iter().map(ZeroizedText::len).max().unwrap_or(0);
+        Self { values, max_len }
+    }
+
+    fn value_refs(&self) -> Vec<&str> {
+        self.values.iter().map(ZeroizedText::as_str).collect()
+    }
+
+    fn ranges(&self, text: &str) -> Vec<Range<usize>> {
+        let refs = self.value_refs();
+        scrub_secret_ranges(text, &refs)
+    }
+
+    fn scrub_str(&self, text: &str) -> Option<String> {
+        let refs = self.value_refs();
+        let scrubbed = scrub_secret_message(text, &refs);
+        if contains_secret_match(&scrubbed, &refs) {
+            return None;
+        }
+        Some(scrubbed)
+    }
+
+    fn scrub_bytes(&self, bytes: &[u8]) -> Option<String> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        self.scrub_str(text)
+    }
+}
+
+/// Line splitter used when launch-scoped secret scrubbing is active.
+///
+/// Reassembles logical lines across chunk boundaries, keeps an overlap across 64 KiB line splits
+/// so a secret straddling the cap is never cut in half, and drops invalid UTF-8 or any line that
+/// still contains a registered secret literal after substitution.
+struct ScrubbingLineSplitter {
+    scrubber: Arc<CaptureScrubber>,
+    buf: Vec<u8>,
+    drop_until_newline: bool,
+}
+
+impl ScrubbingLineSplitter {
+    fn new(scrubber: Arc<CaptureScrubber>) -> Self {
+        Self {
+            scrubber,
+            buf: Vec::new(),
+            drop_until_newline: false,
+        }
+    }
+
+    fn clear_buf(&mut self) {
+        self.buf.fill(0);
+        compiler_fence(Ordering::SeqCst);
+        self.buf.clear();
+    }
+
+    fn push(&mut self, chunk: &[u8], emit: &mut impl FnMut(String)) {
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            match rest.iter().position(|&b| b == b'\n') {
+                Some(i) => {
+                    if self.drop_until_newline {
+                        self.drop_until_newline = false;
+                        self.clear_buf();
+                    } else {
+                        self.append(&rest[..i], emit);
+                        if !self.drop_until_newline {
+                            self.emit_complete(true, emit);
+                        } else {
+                            self.drop_until_newline = false;
+                            self.clear_buf();
+                        }
+                    }
+                    rest = &rest[i + 1..];
+                }
+                None => {
+                    if !self.drop_until_newline {
+                        self.append(rest, emit);
+                    }
+                    rest = &[];
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, emit: &mut impl FnMut(String)) {
+        if !self.drop_until_newline && !self.buf.is_empty() {
+            self.emit_complete(false, emit);
+        } else {
+            self.clear_buf();
+        }
+        self.drop_until_newline = false;
+    }
+
+    fn append(&mut self, mut data: &[u8], emit: &mut impl FnMut(String)) {
+        while !data.is_empty() {
+            if self.drop_until_newline {
+                return;
+            }
+            if self.buf.len() >= MAX_LINE_BYTES {
+                self.flush_oversized(emit);
+                if self.drop_until_newline {
+                    return;
+                }
+            }
+            let take = data.len().min(MAX_LINE_BYTES.saturating_sub(self.buf.len()));
+            if take == 0 {
+                self.drop_until_newline = true;
+                self.clear_buf();
+                return;
+            }
+            self.buf.extend_from_slice(&data[..take]);
+            data = &data[take..];
+        }
+    }
+
+    fn flush_oversized(&mut self, emit: &mut impl FnMut(String)) {
+        let valid_len = match std::str::from_utf8(&self.buf) {
+            Ok(_) => self.buf.len(),
+            Err(err) if err.error_len().is_none() => err.valid_up_to(),
+            Err(_) => {
+                self.drop_until_newline = true;
+                self.clear_buf();
+                return;
+            }
+        };
+        let text = match std::str::from_utf8(&self.buf[..valid_len]) {
+            Ok(text) => text,
+            Err(_) => {
+                self.drop_until_newline = true;
+                self.clear_buf();
+                return;
+            }
+        };
+        let overlap = self
+            .scrubber
+            .max_len
+            .saturating_sub(1)
+            .min(MAX_LINE_BYTES / 2);
+        let mut split = text.floor_char_boundary(valid_len.saturating_sub(overlap));
+        for range in self.scrubber.ranges(text) {
+            if range.start < split && range.end > split {
+                split = range.end;
+            }
+        }
+        if split == 0 {
+            self.drop_until_newline = true;
+            self.clear_buf();
+            return;
+        }
+        if let Some(line) = self.scrubber.scrub_str(&text[..split]) {
+            emit(line);
+        }
+        let remainder = self.buf[split..].to_vec();
+        self.clear_buf();
+        self.buf = remainder;
+    }
+
+    fn emit_complete(&mut self, strip_cr: bool, emit: &mut impl FnMut(String)) {
+        if strip_cr && self.buf.last() == Some(&b'\r') {
+            self.buf.pop();
+        }
+        if let Some(line) = self.scrubber.scrub_bytes(&self.buf) {
+            emit(line);
+        }
+        self.clear_buf();
+    }
+}
+
+impl Drop for ScrubbingLineSplitter {
+    fn drop(&mut self) {
+        self.clear_buf();
+    }
+}
+
+enum CaptureSplitter {
+    Plain(LineSplitter),
+    Scrubbed(ScrubbingLineSplitter),
+}
+
+impl CaptureSplitter {
+    fn new(scrubber: Option<Arc<CaptureScrubber>>) -> Self {
+        match scrubber {
+            Some(scrubber) => Self::Scrubbed(ScrubbingLineSplitter::new(scrubber)),
+            None => Self::Plain(LineSplitter::new()),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8], emit: &mut impl FnMut(String)) {
+        match self {
+            Self::Plain(splitter) => splitter.push(chunk, emit),
+            Self::Scrubbed(splitter) => splitter.push(chunk, emit),
+        }
+    }
+
+    fn finish(&mut self, emit: &mut impl FnMut(String)) {
+        match self {
+            Self::Plain(splitter) => splitter.finish(emit),
+            Self::Scrubbed(splitter) => splitter.finish(emit),
+        }
+    }
+}
+
 /// Drain a child pipe into a log writer
 ///
 /// Never stops on bad data: bytes are split on newline, long lines are cut
-/// at 64 KiB, invalid UTF-8 is decoded lossily, and a failing log file never
-/// stops the pipe from being drained (a full pipe would block the child, a
-/// closed one would kill it). Read errors are retried until EOF with a
-/// growing delay; the pipe is never dropped early.
+/// at 64 KiB, invalid UTF-8 is decoded lossily (or dropped when secret scrubbing is active),
+/// and a failing log file never stops the pipe from being drained (a full pipe would block the
+/// child, a closed one would kill it). Read errors are retried until EOF with a growing delay;
+/// the pipe is never dropped early.
 async fn capture_stream<R: AsyncRead + Unpin>(
     reader: R,
     writer: &Arc<Mutex<LogWriter>>,
     label: &'static str,
     activity: &OutputActivity,
     tap: Option<Box<dyn CaptureTap>>,
+    scrubber: Option<Arc<CaptureScrubber>>,
 ) {
-    capture_stream_with(reader, writer, label, activity, read_error_backoff, tap).await;
+    capture_stream_with(
+        reader,
+        writer,
+        label,
+        activity,
+        read_error_backoff,
+        tap,
+        scrubber,
+    )
+    .await;
 }
 
 /// The writer is locked for one batch of lines at a time and never across an await, so
@@ -458,9 +743,10 @@ async fn capture_stream_with<R: AsyncRead + Unpin>(
     activity: &OutputActivity,
     backoff: impl Fn(u32) -> Duration,
     mut tap: Option<Box<dyn CaptureTap>>,
+    scrubber: Option<Arc<CaptureScrubber>>,
 ) {
     let mut chunk = vec![0u8; 8192];
-    let mut splitter = LineSplitter::new();
+    let mut splitter = CaptureSplitter::new(scrubber);
     let mut failed = false;
 
     let mut read_errors = 0u32;
@@ -497,6 +783,8 @@ async fn capture_stream_with<R: AsyncRead + Unpin>(
     if !lines.is_empty() {
         write_batch(writer, label, lines, failed).await;
     }
+    chunk.fill(0);
+    compiler_fence(Ordering::SeqCst);
 }
 
 /// Optional observer for one captured pipe. Callbacks must return without waiting for delivery.
@@ -555,7 +843,17 @@ impl LogCapture {
         self,
         stdout: Option<ChildStdout>,
         stderr: Option<ChildStderr>,
+        taps: [Option<Box<dyn CaptureTap>>; 2],
+    ) -> CaptureTasks {
+        self.spawn_tapped_scrubbed_capture(stdout, stderr, taps, None)
+    }
+
+    pub fn spawn_tapped_scrubbed_capture(
+        self,
+        stdout: Option<ChildStdout>,
+        stderr: Option<ChildStderr>,
         [out_tap, err_tap]: [Option<Box<dyn CaptureTap>>; 2],
+        scrubber: Option<Arc<CaptureScrubber>>,
     ) -> CaptureTasks {
         let activity = Arc::new(OutputActivity::new());
         {
@@ -575,15 +873,17 @@ impl LogCapture {
             _activity: Arc::clone(&activity),
         };
 
+        let stdout_scrubber = scrubber.clone();
         let stdout_handle = stdout.map(|out| {
             let activity = Arc::clone(&activity);
             tokio::spawn(async move {
-                capture_stream(out, &out_writer, "stdout", &activity, out_tap).await;
+                capture_stream(out, &out_writer, "stdout", &activity, out_tap, stdout_scrubber)
+                    .await;
             })
         });
         let stderr_handle = stderr.map(|err| {
             tokio::spawn(async move {
-                capture_stream(err, &err_writer, "stderr", &activity, err_tap).await;
+                capture_stream(err, &err_writer, "stderr", &activity, err_tap, scrubber).await;
             })
         });
 
@@ -992,6 +1292,7 @@ mod tests {
             &OutputActivity::new(),
             |_| Duration::ZERO,
             None,
+            None,
         )
         .await;
 
@@ -1018,7 +1319,7 @@ mod tests {
         let activity = OutputActivity::new();
         tokio::join!(
             biased;
-            capture_stream(&b"line\n"[..], &writer, "stdout", &activity, None),
+            capture_stream(&b"line\n"[..], &writer, "stdout", &activity, None, None),
             async { let _ = progress_tx.send(()); },
         );
         assert!(worker.join().unwrap());
@@ -1049,5 +1350,83 @@ mod tests {
             rotated_path(&base, 1, ".gz"),
             PathBuf::from("/var/log/app.log.1.gz")
         );
+    }
+
+    #[tokio::test]
+    async fn capture_scrubber_redacts_before_disk_write_rotation_and_split_boundaries() {
+        use flate2::read::GzDecoder;
+        use std::io::Read as _;
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("scrub.log");
+        let cfg = RotationConfig {
+            max_size_bytes: 1024,
+            max_files: 5,
+            compress: true,
+        };
+        let writer = Arc::new(Mutex::new(LogWriter::new(path.clone(), cfg).unwrap()));
+        let marker = "S3CR3T-MARKER-VALUE-9988";
+        let multiline = "MULTI-LINE-ALPHA-111\nMULTI-LINE-BETA-222";
+        let scrubber = Arc::new(CaptureScrubber::new(vec![
+            marker.as_bytes().to_vec(),
+            multiline.as_bytes().to_vec(),
+        ]));
+
+        // Build a stream with:
+        // 1. Literal secret across an 8 KiB chunk boundary
+        // 2. Multiline secret lines
+        // 3. Invalid UTF-8 line carrying secret bytes (must be dropped)
+        // 4. Oversized (> 64 KiB) line with secret straddling the 64 KiB cap
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&vec![b'a'; 8185]);
+        payload.extend_from_slice(marker.as_bytes());
+        payload.extend_from_slice(b"\n");
+        payload.extend_from_slice(b"line one MULTI-LINE-ALPHA-111 ok\n");
+        payload.extend_from_slice(b"line two MULTI-LINE-BETA-222 ok\n");
+        payload.extend_from_slice(b"bad \xff utf8 ");
+        payload.extend_from_slice(marker.as_bytes());
+        payload.extend_from_slice(b"\n");
+        payload.extend_from_slice(&vec![b'z'; MAX_LINE_BYTES - 10]);
+        payload.extend_from_slice(marker.as_bytes());
+        payload.extend_from_slice(b" tail\n");
+
+        capture_stream(
+            payload.as_slice(),
+            &writer,
+            "stdout",
+            &OutputActivity::new(),
+            None,
+            Some(scrubber),
+        )
+        .await;
+        locked(&writer).wait_for_compression();
+
+        let mut all_text = String::new();
+        for entry in fs::read_dir(dir.path()).unwrap() {
+            let file_path = entry.unwrap().path();
+            if file_path.extension().and_then(|e| e.to_str()) == Some("gz") {
+                let mut dec = GzDecoder::new(File::open(&file_path).unwrap());
+                let mut s = String::new();
+                dec.read_to_string(&mut s).unwrap();
+                all_text.push_str(&s);
+            } else {
+                all_text.push_str(&fs::read_to_string(&file_path).unwrap());
+            }
+        }
+        assert!(all_text.contains("<redacted>"), "redaction marker missing");
+        assert!(!all_text.contains(marker), "literal marker leaked to disk");
+        assert!(
+            !all_text.contains("MULTI-LINE-ALPHA-111"),
+            "multiline secret part 1 leaked"
+        );
+        assert!(
+            !all_text.contains("MULTI-LINE-BETA-222"),
+            "multiline secret part 2 leaked"
+        );
+        assert!(
+            !all_text.contains("bad \u{fffd} utf8"),
+            "invalid UTF-8 line should be dropped"
+        );
+        assert!(all_text.contains("tail"), "oversized line tail should remain");
     }
 }

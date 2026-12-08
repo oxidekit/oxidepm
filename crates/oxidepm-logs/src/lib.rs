@@ -9,7 +9,7 @@ mod writer;
 
 pub use reader::{tail_streams, LogFollower, LogLine, LogReader, LogStream};
 pub use rotation::RotationConfig;
-pub use writer::{CaptureTap, CaptureTasks, LogCapture, LogControl, LogWriter};
+pub use writer::{CaptureScrubber, CaptureTap, CaptureTasks, LogCapture, LogControl, LogWriter};
 
 use oxidepm_core::constants;
 use std::path::PathBuf;
