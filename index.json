@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "sequence": 4,
-  "generated": "2026-12-05T18:31:54Z",
-  "expires": "2027-03-05T18:31:54Z",
+  "sequence": 5,
+  "generated": "2026-12-09T23:12:19Z",
+  "expires": "2027-03-09T23:12:19Z",
   "revoked": [],
   "adapters": [
     {
@@ -15,8 +15,8 @@
       "description": "Checks a project directory for dependencies, lockfiles, environment files and port conflicts. With --fix it installs Node dependencies and creates .env from a template; with --set-env it updates .env.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -25,18 +25,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-check-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 482404,
-              "sha256": "d2ea2fd616f70b5d4e19d031f047a94468ce21548d43856c2c06daa0eff032f9",
-              "exe_sha256": "d2f2fc44891ce07168c74ea3f8fc3f8d452a1f0807bf46cd76498c849262773a",
-              "manifest_sha256": "f8866586d6dfcd1e92c6ecadb88b0a683c6f0908cdec04ad9c576f760db44706"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-check-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 487100,
+              "sha256": "4f5b192e661fc972b66cd6458a3ef77655f6f0f360a223f0ed2630cd9b605ce3",
+              "exe_sha256": "3fdc5735000ea84aa4bcad68a22b816bb33ca7643c20a4992cce0cb7e96b8c8a",
+              "manifest_sha256": "21cec85e1b6815198c11ab8a4f1b3119e18a1dd6f72698aecd70dadcbf015099"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-check-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 512308,
-              "sha256": "48a294e1fa55fd36e9c9c3deb9169a9eec05546287686d58a507cf69d219ee7b",
-              "exe_sha256": "06d3c4b44d2389a591a24f07d601f33b4d637d24a86991cc69c011853494ae37",
-              "manifest_sha256": "f8866586d6dfcd1e92c6ecadb88b0a683c6f0908cdec04ad9c576f760db44706"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-check-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 518886,
+              "sha256": "17f13eaf44c014a9a1457b22bc55acbfc426c125fae685fe1c6bb1e70b03872a",
+              "exe_sha256": "4cba3395dbc16abefa4cc3f75a53d12159b2b5f2d8aac6c4a463000eb09fac54",
+              "manifest_sha256": "21cec85e1b6815198c11ab8a4f1b3119e18a1dd6f72698aecd70dadcbf015099"
             }
           }
         }
@@ -52,8 +52,8 @@
       "description": "Provides the deploy (git pull, optional post-deploy command, remote oxidepm restart) and diff (remote git log, status and diff stat) commands over SSH. It has no daemon write access and writes nothing locally.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -62,18 +62,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-deploy-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 491577,
-              "sha256": "832f3c9d68dfe4fa5aa43c207799df4fe41b10a47a05043b0b2c6d8a9a204985",
-              "exe_sha256": "85efb626be6e2a8537fc642e965210d681c1c191a739c005ef90401163b91644",
-              "manifest_sha256": "88af2cb5ce0f7576046ff3ccbe1d7df1fdb9f80cb3abea914e7d4f542305c9d3"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-deploy-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 494832,
+              "sha256": "09a4d4a905edbe8204883f3dca13e3828e511da351d5e48a38c5a4a159d424a8",
+              "exe_sha256": "5531e9256ff3fa109f374ca0bc06c3bec94d16837cac7261424212ac8c2c7643",
+              "manifest_sha256": "e68961eeedbc67551d5bc64ea4756d75259b0d8c43ae64ceb0a4acb89bf660b6"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-deploy-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 525197,
-              "sha256": "0f4bc71c5d551577d480342521c28a54a96b1aba5b23884d1d93fbc0e3071d22",
-              "exe_sha256": "0e5304228a5e2f46d2d7066fe65bca806ddb7d5a6dcb5ba13cf3df780d3d471d",
-              "manifest_sha256": "88af2cb5ce0f7576046ff3ccbe1d7df1fdb9f80cb3abea914e7d4f542305c9d3"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-deploy-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 529824,
+              "sha256": "9b6af95fa027cbca6a10096ae738529780843dc45d10f7f6b99388b04b7c69fa",
+              "exe_sha256": "af447673521110d7e6e93a0b1e2f86a0f923798217e6b186e348366c51cc4b38",
+              "manifest_sha256": "e68961eeedbc67551d5bc64ea4756d75259b0d8c43ae64ceb0a4acb89bf660b6"
             }
           }
         }
@@ -89,8 +89,8 @@
       "description": "Serves /metrics in the Prometheus text format on 127.0.0.1:9616. On each scrape it asks the daemon for the status of the apps (read access only) and never touches them. It listens on loopback unless its config.toml says otherwise, and any other address needs an access key in that file. If the daemon cannot be reached the answer is HTTP 503 and oxidepm_up 0.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -99,18 +99,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-exporter-prometheus-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 666466,
-              "sha256": "6a95fe46ddf5c159719e193d7fdd687b7ad1b83f6e9165b00351429b7e7192a7",
-              "exe_sha256": "adc96e47c53470f76c4ce27812d50a8e0b0e5c8ce6c5894a4a5bf8710a84d366",
-              "manifest_sha256": "873cac1953fbf305f1adc554b0e23d19ff41a7bc72f81416167de4a2e2676233"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-exporter-prometheus-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 671510,
+              "sha256": "eecc58128182507e9686ccd6ef54dd4764dca58b2ca1de869023567ad13eafac",
+              "exe_sha256": "da19a113f070a7843bc951ffde6e08e6b32f457d82edc2636a1b3bed7a5f4ef6",
+              "manifest_sha256": "ab0496ab7b32d90c9cdc022c4b07afba0375be05226430e4d2a8f66d2d46b999"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-exporter-prometheus-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 706515,
-              "sha256": "c7926992847ca6af3d09b5c75a19ad29234c9a101854a1cf5715f560016b6bc9",
-              "exe_sha256": "e5bd0367fc7f0eface0766e603eb2a3b6ed8d612773125a31209ccf6e465ee69",
-              "manifest_sha256": "873cac1953fbf305f1adc554b0e23d19ff41a7bc72f81416167de4a2e2676233"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-exporter-prometheus-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 711359,
+              "sha256": "6770f09cabb8f8cadf4747f4c8158fa877c85b8608458be161e1ad4b1dad2fe2",
+              "exe_sha256": "a9a66eae3d315887fd4208cc3831eade4dadc3ae5945524ec5467daf1ed6f4bc",
+              "manifest_sha256": "ab0496ab7b32d90c9cdc022c4b07afba0375be05226430e4d2a8f66d2d46b999"
             }
           }
         }
@@ -126,8 +126,8 @@
       "description": "Clones an HTTPS or SSH repository into its own state directory, prints the exact commit, and returns a launch spec for the CLI to start. It has read-only access to the daemon and writes only to its state directory. Subprocess execution is unrestricted so Git can use its transport helpers and optional npm installs can run. Dependency lifecycle scripts are disabled unless requested.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -136,18 +136,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-git-start-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 605978,
-              "sha256": "224347521aa663db08604ca871e20cc08a5dad457a05933334b6a4afb2cfa302",
-              "exe_sha256": "0e6721ef07a0c8baefca0d1e05c8899b14b1a52aa7df7673d1f90aa3828346b6",
-              "manifest_sha256": "c8cdb4d12a5c813f800b348b9f44598ae785f2f7831a5cc6334efa829fa0aa45"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-git-start-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 611444,
+              "sha256": "3e146ef31176d9b3585068ce83495bd9b97e9596a6a9080b70ba0988b74a3e0f",
+              "exe_sha256": "0e9513071fc1e98d646add3ef4db97dee10feb89b7e0e009856a8052132285a4",
+              "manifest_sha256": "ad17122bdcf987ed7f677ca70e8594ddb710b316bd225cbaf243bc924e5b3914"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-git-start-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 646171,
-              "sha256": "4ca08f1e73eb9c036a28e468d2246c372675b6a2fee7bb347867c5bd04dae5a2",
-              "exe_sha256": "53e62a34d1469dab3aee3425fd362805fe47f698c06f03a39a843b6f0b684f38",
-              "manifest_sha256": "c8cdb4d12a5c813f800b348b9f44598ae785f2f7831a5cc6334efa829fa0aa45"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-git-start-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 653902,
+              "sha256": "733eada2d581a33f03a674ceb60a94c97421981032546a2fb4dd48d28e5e6bdb",
+              "exe_sha256": "c46ea4f422bf33425849042e6e3c01eeaa05fcaecb93fde31ab886db39877c03",
+              "manifest_sha256": "ad17122bdcf987ed7f677ca70e8594ddb710b316bd225cbaf243bc924e5b3914"
             }
           }
         }
@@ -163,8 +163,8 @@
       "description": "Detects Cargo, Node.js, Python and Go projects in the current directory and writes a validated oxidepm.config.toml. It has no network access and spawns no programs.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -173,18 +173,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-init-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 750491,
-              "sha256": "df713544f589207339104c54db505624adfca1e29f84b6ebf31546e1c7bc711b",
-              "exe_sha256": "10ce02886e6d4f62ce2c3fea430d73c177e5e2c4cca70b6b2fd99840afcea620",
-              "manifest_sha256": "7d041b236ec9dd4e9ab521a8f831c196b67736a3b66f819270c0c29baf37531b"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-init-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 761903,
+              "sha256": "9e7339d767e0c278b0e5476e400ce7fca1d449aeec17d1bb975ef6c6425f6caf",
+              "exe_sha256": "7a7b3602d0f100c1583bc23d866bb209a142320c4056bd18f0add9614e07b038",
+              "manifest_sha256": "e8c9e0597810ada49a85104d2a1a2396b6e1affe72a0588fda34125efabf6845"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-init-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 813402,
-              "sha256": "b5f7eee59cb9daf10429114b6afd9033985abdf8d2921c0c361c0575f4f06b90",
-              "exe_sha256": "a9ea6d9febba144fb2ef1a78aef09fbb6f664706a538684035e8fd50e76308f1",
-              "manifest_sha256": "7d041b236ec9dd4e9ab521a8f831c196b67736a3b66f819270c0c29baf37531b"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-init-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 825107,
+              "sha256": "7bef74e29ae571fcc5966bd2594cc231315a1a62bc4b7398ec89e0632380ef65",
+              "exe_sha256": "8d321d6a0ec72cf8438e7a8fd95d1d24603e2f409f2f844c14f2fcbc6375b2ed",
+              "manifest_sha256": "e8c9e0597810ada49a85104d2a1a2396b6e1affe72a0588fda34125efabf6845"
             }
           }
         }
@@ -200,8 +200,8 @@
       "description": "Sends a message to the channels you configure when an app starts, stops, restarts, crashes, loops, goes over its memory limit or fails its health check. It reads only those events and its own config.toml, and it never touches your apps.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -210,18 +210,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-notifier-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 1938225,
-              "sha256": "a91f47665cd4fedbd8e519cf2159328b7fd2c16440c7c87fb52ceb5b82b7e867",
-              "exe_sha256": "14b8f6809725d4eca2f228dd12ffac84a3819a59b4874b2fd4e16dd203db5401",
-              "manifest_sha256": "7bc3adf84c02d59c079ca50314c450326109826b533b238a18f6e0d12956b753"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-notifier-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 1944409,
+              "sha256": "50ddfca371508887f2b621cfbd254e478911323eda24eec3c3b2b347b552a9dc",
+              "exe_sha256": "4e6dffff698c684e8baf59dcab058ca98460c730ab94301a1a6b177aa97a6523",
+              "manifest_sha256": "deb5becbcecb22edce1ee3aed775c56d6b88213eed1c05856f58609b2a89b6e2"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-notifier-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 2061164,
-              "sha256": "8e88939a9ef04954d458e120e8ae78fc27a1371b3cbe82237cd5b3c81f626925",
-              "exe_sha256": "8cc1b2f334ad5636a4a1b3ebbd2657361bff2322d55111b6b2ff8cd3845198da",
-              "manifest_sha256": "7bc3adf84c02d59c079ca50314c450326109826b533b238a18f6e0d12956b753"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-notifier-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 2058793,
+              "sha256": "be3f4c03cc2f90a45119fe981d1b18752141080aaf32603b8e58f5bfda9ba226",
+              "exe_sha256": "349d9961f621d6c736cecc9daae85e30a7099fd1be38aa2828a8239d8b95539c",
+              "manifest_sha256": "deb5becbcecb22edce1ee3aed775c56d6b88213eed1c05856f58609b2a89b6e2"
             }
           }
         }
@@ -237,8 +237,8 @@
       "description": "Provides the go runtime: the app is started with go run. It tells OxidePM what to run and OxidePM runs it; this adapter starts nothing, reads none of your files and has no network.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -247,18 +247,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-go-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 431174,
-              "sha256": "521b2c5ded9226453d7e285c99484e2441fc87cebd1c22d8bec862c6f8d2440a",
-              "exe_sha256": "47d3c096073b7a693fdca5135f865445f03dcae1455968d8e2d9808d1f6b9433",
-              "manifest_sha256": "8c01060ae50549e47034e6b16ead37b766b272061fa7b38ab242f0211c6f48bc"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-runtime-go-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 436006,
+              "sha256": "2e88ccbec63935dca31ce930b8d67dcf5cd326b5eb58c86b1a76dd2b613cf07b",
+              "exe_sha256": "2f8d4ad4d8a0bdcd2ba42bf50c11c1f5f67effaec59bfeaf004607104830d33b",
+              "manifest_sha256": "ef7a5f76a714929317a28234ca71551a546dc281d2530c4a88e2a211ab9c76d5"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-go-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 458422,
-              "sha256": "4bea1f01117100e438c367b12e65cfb9a1313ddf1a91a956e2142918a00d7009",
-              "exe_sha256": "f714e9a4457c386a152b1e7b3f8c86ea51ac7bc5e06896fe97416938a1c588cf",
-              "manifest_sha256": "8c01060ae50549e47034e6b16ead37b766b272061fa7b38ab242f0211c6f48bc"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-runtime-go-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 463175,
+              "sha256": "6f677b93837d82a032dbe9244ad1832346cfc3230d41917ce6b425ada6c15909",
+              "exe_sha256": "c9e2c670b339d75bf8ce668d5d9dbea6a18d790db35ef5d1784a20b662476c63",
+              "manifest_sha256": "ef7a5f76a714929317a28234ca71551a546dc281d2530c4a88e2a211ab9c76d5"
             }
           }
         }
@@ -274,8 +274,8 @@
       "description": "Provides the node, npm, pnpm and yarn runtimes. It tells OxidePM what to run for an app, and OxidePM runs it; this adapter starts nothing, reads none of your files and has no network.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -284,18 +284,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-node-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 432178,
-              "sha256": "94c87dbb5a2d8c42c5644654d25ba398a1dfc26bf8c2c6dfa2b89e444ea49f42",
-              "exe_sha256": "25275d428dcffc98567d5591a52d404f6ac76e07d6baa3081a734097e0f657d0",
-              "manifest_sha256": "e74fd2b7adc35b8882daf523cdc5631cbe689eb8e9c8e9833c96605a4da6a49a"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-runtime-node-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 437098,
+              "sha256": "49365553c545b1baa7d8f6622177fb16a977966b974d22b958b5c22e3bf75d84",
+              "exe_sha256": "19df59fc759658b2afa453d945d8cb329eb655ceb340dff3f3912c70aaf5ed4c",
+              "manifest_sha256": "b7ac97fb10d436973f06562d8a078aa98ce31ed8ba87a0c3b5218319664a209e"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-node-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 459244,
-              "sha256": "e78882ff37d8cbdc2316660ed1f62789b8ed23ff647013dfb6219c6730ae8bea",
-              "exe_sha256": "84b4d8a3e81dac2112f23dbadfd65cce2d95d22f6b3e1615976315c4491adcd7",
-              "manifest_sha256": "e74fd2b7adc35b8882daf523cdc5631cbe689eb8e9c8e9833c96605a4da6a49a"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-runtime-node-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 463895,
+              "sha256": "18f78d9f5bc56180f0c5abecdbe4ffbc41f57218ffb671e141301c4383200178",
+              "exe_sha256": "2ec9d27db1fc8f2e11f3a9e08a82c29e4a42dc15a1ddb2468e864d0fdfab1491",
+              "manifest_sha256": "b7ac97fb10d436973f06562d8a078aa98ce31ed8ba87a0c3b5218319664a209e"
             }
           }
         }
@@ -311,8 +311,8 @@
       "description": "Provides the python runtime. It tells OxidePM which interpreter to run (the project's venv or .venv when there is one, else python3, else python) and with what, and OxidePM runs it; to find the virtualenv it has OxidePM run the system's python for a moment. This adapter starts nothing itself, reads none of your files and has no network.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -321,18 +321,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-python-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 435353,
-              "sha256": "164b866d330f476c92478b3c13716684627d589ea9d60b1ccb8ec57d331be9b0",
-              "exe_sha256": "9a2acf0febc2e873f2f5cc5985289c443e35a7626dca29c412ef032f4043b5d4",
-              "manifest_sha256": "3d19871dc24513ffaa04d91ae4bb0c4f8e430d29941edbe5fc85719bfea9b667"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-runtime-python-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 439673,
+              "sha256": "7fcab05b264abdc25d469b21abfb5f027cf72f311b2e899f4a0d572ecb91dc6d",
+              "exe_sha256": "ac02dc68a2cb4af302bfe153c6337ab8e7652735a44b2a786bf8fd42bfe2dfd8",
+              "manifest_sha256": "ca9f74e0515d69ac258a5c84cd668be4abb21f10c7fb4c5637e9cd0261134707"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-python-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 462503,
-              "sha256": "674355fe709b3f8d0934c8eb112a8858acb37c787f4e39856f4813cf1ce8f9a3",
-              "exe_sha256": "34bb3ec323ff44dafe139a04d2c3ecbbb60148955926358f2d8d5aa92ff2b47f",
-              "manifest_sha256": "3d19871dc24513ffaa04d91ae4bb0c4f8e430d29941edbe5fc85719bfea9b667"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-runtime-python-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 467202,
+              "sha256": "1bf47abbd3a7533cff013b518add2ed28b600b954b471c6ff708556e27b9d33c",
+              "exe_sha256": "2a6e962b812c4a4341464e4b7662b658dfafdb833ad9632049d2ae8be17ad5ec",
+              "manifest_sha256": "ca9f74e0515d69ac258a5c84cd668be4abb21f10c7fb4c5637e9cd0261134707"
             }
           }
         }
@@ -348,8 +348,8 @@
       "description": "Provides the rust runtime (one .rs file, compiled with rustc) and the cargo runtime (a Cargo project, built in release mode; cargo metadata tells which binary and where). It tells OxidePM which programs to run and OxidePM runs them, with your app's environment and a time limit; this adapter starts nothing itself, reads none of your files and has no network. The programs it asks for are cargo and rustc, and the binary they build.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -358,18 +358,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-rust-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 442969,
-              "sha256": "515fde606a85286a41dc3bcb1883b40d4830143e863e8d3dd4c978edcabd1a12",
-              "exe_sha256": "e4f9c5ed6c0c22516ee220c304a269bcfd917cd8f0d409ceb3b4d1cd4cbd5651",
-              "manifest_sha256": "1590bced8977684c10a40a0552bb8e691790f09fc9b1f3e6aa9de313b4594163"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-runtime-rust-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 447937,
+              "sha256": "2a89bade9a38e688043f6c75a73b9db17957fa8ae0cccde3849cee3d2a5ccd03",
+              "exe_sha256": "cf7e09fdafd1a3c1a8f87edd0aa8bb9b9f80a66791ff98704bdf8e129927803a",
+              "manifest_sha256": "b4b878cfde643357082914649fd0bcc3130b7a51977ca65520156130d65411d5"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-runtime-rust-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 471673,
-              "sha256": "dbc102710ff6993900a095f32a5571c44457978d5694dd9622a73359bf8570df",
-              "exe_sha256": "93b03921ca7cedb1f8920ad7eeb8bac42ef23141e29b34cf59607b410a1cff26",
-              "manifest_sha256": "1590bced8977684c10a40a0552bb8e691790f09fc9b1f3e6aa9de313b4594163"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-runtime-rust-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 476163,
+              "sha256": "069565dbf1c3df30a8209ae169ab33e18a0a32ebdc5e4d70fc37b763f8eebb02",
+              "exe_sha256": "1be4e5a5d5b4dadfbf8e96a05276f0524ddaed3be6751bf08ef52e8e1dd45f8d",
+              "manifest_sha256": "b4b878cfde643357082914649fd0bcc3130b7a51977ca65520156130d65411d5"
             }
           }
         }
@@ -385,8 +385,8 @@
       "description": "oxidepm monit opens a full-screen dashboard on your terminal: the apps with their state, CPU and memory, the details of the selected app, and its recent log lines. Stopping and restarting an app asks for y or n first. It can stop and restart apps (the lifecycle level), nothing else, and it runs only while the dashboard is open.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -395,18 +395,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-ui-tui-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 703049,
-              "sha256": "4e3b99a6f11517c143e4df9ec264efba652bb1e67daef3ea0c89b9a90d3aa7e6",
-              "exe_sha256": "9e48432098d25cac33f8a864b8714f02cca003343d8f396d896d7ec888f65e3d",
-              "manifest_sha256": "8c8a8e0abd67e3eea3a4f985b4b22c202bbec68ee605e8963a1ea717190fac6e"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-ui-tui-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 710262,
+              "sha256": "8d907104273cc23f075352bd06d9ac6fab1a552c8093c9ca3f668c880c101cd5",
+              "exe_sha256": "58b40df6d9ad2ff92e88513bb9536b1df2e28bbdb59a763cf83c2a13732bcd71",
+              "manifest_sha256": "9a34414cac4062e74218c530a20240e24bedc340fd0552b2464f7c67c3247e43"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-ui-tui-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 751121,
-              "sha256": "b4181db7bdc985514802105bf516d4e07ca7f814880c357d64388cda38c0bd6a",
-              "exe_sha256": "2e4d72515bb499f09f1cf245765d5277af42612b341c3e0eefdee19340071af3",
-              "manifest_sha256": "8c8a8e0abd67e3eea3a4f985b4b22c202bbec68ee605e8963a1ea717190fac6e"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-ui-tui-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 755709,
+              "sha256": "293f87cd2224f512f393d7ccc1439c1bb471bbcacd565d51049c0022bc9df44e",
+              "exe_sha256": "4027a5dff5508450cc5b0407e7e914ce83192c1a3648e7c6d90cd938043c6339",
+              "manifest_sha256": "9a34414cac4062e74218c530a20240e24bedc340fd0552b2464f7c67c3247e43"
             }
           }
         }
@@ -422,8 +422,8 @@
       "description": "Serves a REST API and a WebSocket on 127.0.0.1:9615 for showing, restarting, stopping and reloading the apps that list ui-web under adapters. Every request, loopback included, needs an access key that is generated into its config.toml the first time it starts; the Host and Origin headers are checked; the WebSocket carries the daemon's lifecycle events. By default it cannot create or delete apps or flush logs. There is no TLS: put a proxy in front for anything but a trusted network.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -432,18 +432,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-ui-web-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 1253122,
-              "sha256": "5bb207295ab6d83fd1f73c50c40a557db3bb0612b445351bb33395fd1a722da0",
-              "exe_sha256": "1ed1c4b9801d57a3696ef77205763cb36449593efd58417261c2d04f13b47843",
-              "manifest_sha256": "e05fb4ee238156ba9449373ff4ae6034ecf364aa23fd0b6fb5cd18a0a96e0631"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-ui-web-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 1329063,
+              "sha256": "7df5c1ff433a679927499af3a13fb2f7b00c212411b8fe1dd3779495ae3ccfce",
+              "exe_sha256": "431ed710ee84a02e3c85d9028aa980d20848eefc7e68ed863610e566a5ec43e9",
+              "manifest_sha256": "f3cc65bd32ee3a4c64cb2789afcd6f222203d5eec7af4c4fd2613669051dba4a"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-ui-web-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 1340688,
-              "sha256": "f20465da9c429014cfcfbac7547411f1e580f5bd72b320f000e1b8c0b41a5d91",
-              "exe_sha256": "beff89f63a8ab68b9a50552137491b81d8b631427f84175c46972e116c8c2e9d",
-              "manifest_sha256": "e05fb4ee238156ba9449373ff4ae6034ecf364aa23fd0b6fb5cd18a0a96e0631"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-ui-web-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 1412330,
+              "sha256": "9f8cad8d9dd73d9976b3a584899ae5de00326fe9c2339e55b3163715a14b3cbc",
+              "exe_sha256": "02130448b5f5c8a404b9ae95e4d8e8e0a57fbc611c8afae14db7bbbe075ad238",
+              "manifest_sha256": "f3cc65bd32ee3a4c64cb2789afcd6f222203d5eec7af4c4fd2613669051dba4a"
             }
           }
         }
@@ -459,8 +459,8 @@
       "description": "Watches the directories an app lists under adapters.watch (paths, ignore, debounce_ms) and restarts that app, and only that app, after a trailing debounce window. It has no network, spawns no programs and writes nothing.",
       "releases": [
         {
-          "version": "0.5.0",
-          "released": "2026-12-05",
+          "version": "0.6.0",
+          "released": "2026-12-09",
           "min_daemon": "0.1.0",
           "protocol": [
             1
@@ -469,18 +469,18 @@
           "yank_reason": null,
           "artifacts": {
             "aarch64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-watch-aarch64-unknown-linux-gnu.tar.gz",
-              "size": 553025,
-              "sha256": "360a163479f18753249a3b1eda8703a97dd0207b91e451276d1658ed7d007401",
-              "exe_sha256": "b00f7c5ebb3387df9166cd290415107b4dafd9fcde94a3ec6387ab99beb83ab7",
-              "manifest_sha256": "3ac13735b6319e7d4a4692c6a199c9fae1b08ae51c5008c4e115273b00407a82"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-watch-aarch64-unknown-linux-gnu.tar.gz",
+              "size": 559368,
+              "sha256": "a4ad074165c015594604fa578cb0e3d010349e43ceeac2a4b3414c16dc5103b3",
+              "exe_sha256": "0d12ec38e5259170af4e26cc021822ddb16e907590d9de8c719d795c885718d0",
+              "manifest_sha256": "a081d56845d86166f6dd517ad1be3ebfb6c78cfd38de018108d9428e794b0ef2"
             },
             "x86_64-unknown-linux-gnu": {
-              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.5.0/oxidepm-adapter-watch-x86_64-unknown-linux-gnu.tar.gz",
-              "size": 590796,
-              "sha256": "4c8477f8995814e573e4ec916263caa08f2b24ff8cd4ab8874f5480b7cf3396b",
-              "exe_sha256": "084d2e13636910fbefc9635e785ba1da4b34297ea546bb020a8eac584f573f54",
-              "manifest_sha256": "3ac13735b6319e7d4a4692c6a199c9fae1b08ae51c5008c4e115273b00407a82"
+              "url": "https://github.com/oxidekit/oxidepm/releases/download/v0.6.0/oxidepm-adapter-watch-x86_64-unknown-linux-gnu.tar.gz",
+              "size": 594431,
+              "sha256": "1aadf1614e1b7534b2df2b317e41c3524aa6c17abe22f41b01f3873417843c3e",
+              "exe_sha256": "0a7de5cf6fc2faed3cc32380e675f86f78110bc6ad6aa79f025eb9ec8933adc7",
+              "manifest_sha256": "a081d56845d86166f6dd517ad1be3ebfb6c78cfd38de018108d9428e794b0ef2"
             }
           }
         }
