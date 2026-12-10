@@ -1,0 +1,21 @@
+[package]
+name = "oxidepm-time"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "UTC timestamps and dates for OxidePM, written and read in the exact forms OxidePM stores, signs and sends"
+
+[features]
+# Conversions to and from chrono's `DateTime<Utc>` and `NaiveDate`, for code that still holds
+# chrono values. Temporary: it goes away once nothing uses chrono.
+chrono-compat = ["dep:chrono"]
+
+[dependencies]
+jiff = { workspace = true }
+serde = { workspace = true }
+chrono = { workspace = true, optional = true }
+
+[dev-dependencies]
+chrono = { workspace = true }
+serde_json = { workspace = true }

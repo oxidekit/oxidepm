@@ -13,6 +13,7 @@ members = [
     "crates/oxidepm-adapter-proto",
     "crates/oxidepm-adapter-fixture",
     "crates/oxidepm-sandbox",
+    "crates/oxidepm-time",
 ]
 
 [workspace.package]
@@ -74,6 +75,8 @@ clap_mangen = "0.2"
 
 # Utils
 chrono = { version = "0.4", features = ["serde"] }
+# UTC calendar arithmetic behind oxidepm-time; no time zone database
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 dirs = "5.0"
 which = "6.0"
 nix = { version = "0.28", features = ["signal", "process", "fs", "user"] }
@@ -95,6 +98,7 @@ oxidepm-health = { path = "crates/oxidepm-health" }
 oxidepm-fetch = { path = "crates/oxidepm-fetch" }
 oxidepm-adapter-proto = { path = "crates/oxidepm-adapter-proto" }
 oxidepm-sandbox = { path = "crates/oxidepm-sandbox", default-features = false }
+oxidepm-time = { path = "crates/oxidepm-time" }
 
 [profile.release]
 lto = true
