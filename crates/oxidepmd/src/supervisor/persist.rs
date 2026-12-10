@@ -239,3 +239,41 @@ mod tests {
         assert_eq!(saved_app_count(&path), Some(usize::MAX));
     }
 }
+
+#[cfg(test)]
+mod saved_at_tests {
+    use super::*;
+
+    /// `YYYY-MM-DDTHH:MM:SSZ`: whole seconds, no fraction.
+    fn is_whole_second_z(text: &str) -> bool {
+        let b = text.as_bytes();
+        let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+        b.len() == 20
+            && digits(0..4)
+            && b[4] == b'-'
+            && digits(5..7)
+            && b[7] == b'-'
+            && digits(8..10)
+            && b[10] == b'T'
+            && digits(11..13)
+            && b[13] == b':'
+            && digits(14..16)
+            && b[16] == b':'
+            && digits(17..19)
+            && b[19] == b'Z'
+    }
+
+    #[test]
+    fn the_saved_file_names_the_second_it_was_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("home"));
+        paths.ensure_dirs().unwrap();
+        write_saved(&paths, &[]).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(paths.saved()).unwrap()).unwrap();
+        let text = saved["saved_at"].as_str().unwrap();
+        assert!(is_whole_second_z(text), "{text}");
+        assert!(is_whole_second_z("2026-12-10T12:34:56Z"));
+        assert!(!is_whole_second_z("2026-12-10T12:34:56.000Z"));
+    }
+}

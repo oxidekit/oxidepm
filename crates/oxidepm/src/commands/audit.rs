@@ -427,3 +427,84 @@ mod tests {
         assert_eq!(select(lines, &filter, 10).len(), 2);
     }
 }
+
+#[cfg(test)]
+mod since_tests {
+    use super::*;
+
+    #[allow(dead_code)]
+    mod cases {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oxidepm-core/tests/fixtures/timestamp_cases.rs"
+        ));
+    }
+
+    fn at(secs: i64, nanos: u32) -> DateTime<Utc> {
+        DateTime::from_timestamp(secs, nanos).unwrap()
+    }
+
+    fn parts(time: DateTime<Utc>) -> (i64, u32) {
+        (time.timestamp(), time.timestamp_subsec_nanos())
+    }
+
+    /// 2026-12-10T12:34:56.5Z
+    fn now() -> DateTime<Utc> {
+        at(1_796_906_096, 500_000_000)
+    }
+
+    #[test]
+    fn since_reads_a_time_with_the_strict_rfc3339_profile() {
+        cases::check_timestamp_reader(cases::Profile::Strict, |text| {
+            // a text that is not a time falls through to the length reader, which refuses all
+            // of these (none is only digits and unit letters)
+            let read = parse_since(text, now()).ok().map(parts);
+            if text.trim() != text {
+                // `--since` trims the text first; the profile itself refuses surrounding space
+                assert_eq!(
+                    read,
+                    parse_since(text.trim(), now()).ok().map(parts),
+                    "{text:?}"
+                );
+                return None;
+            }
+            read
+        });
+    }
+
+    #[test]
+    fn since_trims_the_text_before_reading_a_time() {
+        for text in [
+            " 2026-12-10T12:34:56Z",
+            "2026-12-10T12:34:56Z\n",
+            "\t2026-12-10T12:34:56Z ",
+        ] {
+            assert_eq!(
+                parse_since(text, now()).map(parts).ok(),
+                Some((1_796_906_096, 0)),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn since_reads_a_length_of_time_back_from_now() {
+        for (text, want) in [
+            ("90", (1_796_906_006, 500_000_000)),
+            ("1s", (1_796_906_095, 500_000_000)),
+            ("30m", (1_796_904_296, 500_000_000)),
+            ("2h", (1_796_898_896, 500_000_000)),
+            ("1d", (1_796_819_696, 500_000_000)),
+            ("1d2h", (1_796_812_496, 500_000_000)),
+        ] {
+            assert_eq!(
+                parse_since(text, now()).map(parts).ok(),
+                Some(want),
+                "{text}"
+            );
+        }
+        assert!(parse_since("0s", now()).is_err());
+        assert!(parse_since("1w", now()).is_err());
+        assert!(parse_since("", now()).is_err());
+    }
+}

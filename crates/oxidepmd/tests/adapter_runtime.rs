@@ -345,6 +345,25 @@ impl Rt {
         })
     }
 
+    /// `created_at` of every stored launch plan, read from `adapters.db` (the daemon may be up).
+    fn plan_times(&self) -> Vec<String> {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(self.home.join("adapters.db"))
+                .read_only(true);
+            let pool = sqlx::SqlitePool::connect_with(options)
+                .await
+                .expect("open adapters.db");
+            let rows = sqlx::query("SELECT created_at FROM plans ORDER BY app_name")
+                .fetch_all(&pool)
+                .await
+                .expect("read the plans");
+            pool.close().await;
+            rows.iter().map(|r| r.get(0)).collect()
+        })
+    }
+
     /// All the text of the audit log files.
     fn audit_text(&self) -> String {
         let mut text = String::new();
@@ -2175,4 +2194,49 @@ fn an_app_whose_first_start_failed_leaves_no_stored_plan() {
     assert_eq!(reply["type"], "error", "{reply}");
     assert!(rig.app("ff-app").is_none(), "no row is left");
     assert_eq!(rig.plan_rows(), [], "and no plan");
+}
+
+/// `YYYY-MM-DDTHH:MM:SS`, then no fraction or 3, 6 or 9 digits, then `+00:00`.
+fn is_plus_zero_text(text: &str) -> bool {
+    let b = text.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    if b.len() < 25 || !text.is_ascii() || !text.ends_with("+00:00") {
+        return false;
+    }
+    let fraction = &b[19..b.len() - 6];
+    digits(0..4)
+        && b[4] == b'-'
+        && digits(5..7)
+        && b[7] == b'-'
+        && digits(8..10)
+        && b[10] == b'T'
+        && digits(11..13)
+        && b[13] == b':'
+        && digits(14..16)
+        && b[16] == b':'
+        && digits(17..19)
+        && (fraction.is_empty()
+            || (matches!(fraction.len(), 4 | 7 | 10)
+                && fraction[0] == b'.'
+                && fraction[1..].iter().all(u8::is_ascii_digit)))
+}
+
+#[test]
+fn a_stored_plan_names_when_it_was_made_with_a_plus_zero_offset() {
+    let m = marker();
+    let rig = runtime_rig(
+        |work| script(json!([]), sleep_plan(work, &m)),
+        &["sleep"],
+        &[],
+        &[],
+    );
+    assert_eq!(rig.start("dated-plan", json!({}))["type"], "started");
+    assert!(wait_for(10, || !rig.plan_times().is_empty()));
+    let times = rig.plan_times();
+    assert_eq!(times.len(), 1);
+    assert!(is_plus_zero_text(&times[0]), "{}", times[0]);
+    assert!(is_plus_zero_text("2026-12-10T12:34:56.123400+00:00"));
+    assert!(!is_plus_zero_text("2026-12-10T12:34:56.1234+00:00"));
+    assert!(!is_plus_zero_text("2026-12-10T12:34:56.123400Z"));
+    assert_eq!(rig.stop("dated-plan")["type"], "stopped");
 }

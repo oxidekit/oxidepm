@@ -1442,3 +1442,52 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod line_prefix_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// `[YYYY-MM-DD HH:MM:SS.fff] ` with exactly three fraction digits, also when they are zero.
+    fn has_time_prefix(line: &str) -> bool {
+        let b = line.as_bytes();
+        let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+        b.len() >= 26
+            && b[0] == b'['
+            && digits(1..5)
+            && b[5] == b'-'
+            && digits(6..8)
+            && b[8] == b'-'
+            && digits(9..11)
+            && b[11] == b' '
+            && digits(12..14)
+            && b[14] == b':'
+            && digits(15..17)
+            && b[17] == b':'
+            && digits(18..20)
+            && b[20] == b'.'
+            && digits(21..24)
+            && b[24] == b']'
+            && b[25] == b' '
+    }
+
+    #[test]
+    fn each_line_starts_with_the_utc_time_to_the_millisecond() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.log");
+        let mut writer = LogWriter::new(path.clone(), RotationConfig::default()).unwrap();
+        for text in ["first", "", "third [x]"] {
+            writer.write_line(text).unwrap();
+        }
+        let content = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = content.split_inclusive('\n').collect();
+        assert_eq!(lines.len(), 3, "{content:?}");
+        for (line, text) in lines.iter().zip(["first", "", "third [x]"]) {
+            assert!(has_time_prefix(line), "{line:?}");
+            assert_eq!(&line[26..], format!("{text}\n"));
+        }
+        assert!(has_time_prefix("[2026-12-10 12:34:56.000] "));
+        assert!(!has_time_prefix("[2026-12-10 12:34:56] "));
+        assert!(!has_time_prefix("[2026-12-10T12:34:56.000] "));
+    }
+}

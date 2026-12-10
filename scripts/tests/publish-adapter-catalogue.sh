@@ -232,6 +232,10 @@ printf 'ok - rejects colliding basenames and inconsistent metadata or bytes\n'
 prepare v1.0.0 "$work/releases/v1.0.0"
 sign_release v1.0.0
 release=$work/releases/v1.0.0
+# The release input is dated from the tag: midnight UTC, valid for 90 days.
+test "$(jq -r '.generated, .expires, ([.adapters[].releases[].released] | unique | join(" "))' \
+    "$release/$input" | tr '\n' ' ')" = '2025-01-01T00:00:00Z 2025-04-01T00:00:00Z 2025-01-01 '
+printf 'ok - dates the release input from the tag date\n'
 test "$(wc -l < "$release/checksums.txt")" -eq 33
 for target in $targets; do
     cmp "$work/bundles/oxidepm-$target/adapters/check-1.0.0.tar.gz" \
@@ -293,6 +297,15 @@ test -z "$(git ls-remote --refs "$remote" "$branch")"
 
 publish advance "$repo" "$remote" v1.0.0 --bootstrap
 assert_sequence 1
+# A revision is generated at the current whole second and expires 90 days later.
+generated=$(jq -r .generated "$work/live.json")
+printf '%s\n' "$generated" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' ||
+    fail "unexpected generated time: $generated"
+test "$(jq -r .expires "$work/live.json")" = "$(date -u -d "$generated + 90 days" +%Y-%m-%dT%H:%M:%SZ)" ||
+    fail "the catalogue does not expire 90 days after $generated"
+git --git-dir="$remote" show "$branch:index.json.minisig" | grep -Fqx "trusted comment: index sequence=1 generated=$generated" ||
+    fail "the signature does not name the generated time"
+printf 'ok - generates revisions at whole seconds that expire after 90 days\n'
 seed=$(head_commit)
 publish advance "$repo" "$remote" v1.0.0
 test "$(head_commit)" = "$seed"

@@ -967,3 +967,41 @@ mod tests {
         assert_eq!(format_bytes(128 * 1024 * 1024), "128.0M");
     }
 }
+
+#[cfg(test)]
+mod hold_note_tests {
+    use super::*;
+    use chrono::{DateTime, Utc};
+
+    fn at(secs: i64, nanos: u32) -> DateTime<Utc> {
+        DateTime::from_timestamp(secs, nanos).unwrap()
+    }
+
+    fn held(until: DateTime<Utc>) -> AppStatusSnapshot {
+        let mut row: AppStatusSnapshot = serde_json::from_value(serde_json::json!({
+            "id": 1, "name": "worker", "state": "stopped", "desired": "stopped", "pid": null,
+            "tree": {"process_count": 0, "cpu_percent": 0.0, "memory_bytes": 0},
+            "seconds_since_output": null, "restarts": 0, "hold_reason": "maintenance",
+            "health": {"healthy": true, "last_check_at": null, "failures": 0}, "last_exit": null,
+        }))
+        .unwrap();
+        row.hold_until = Some(until);
+        row
+    }
+
+    #[test]
+    fn the_hold_note_names_the_utc_minute_of_the_expiry() {
+        let base = 1_796_906_096; // 2026-12-10T12:34:56Z
+        for ((secs, nanos), want) in [
+            ((base, 0), "(until 2026-12-10 12:34 UTC)"),
+            ((base, 999_999_999), "(until 2026-12-10 12:34 UTC)"),
+            ((base + 3, 0), "(until 2026-12-10 12:34 UTC)"),
+            ((base + 4, 0), "(until 2026-12-10 12:35 UTC)"),
+            ((0, 0), "(until 1970-01-01 00:00 UTC)"),
+            ((4_102_444_799, 500_000_000), "(until 2099-12-31 23:59 UTC)"),
+        ] {
+            let notes = status_notes(&Theme::PLAIN, &[held(at(secs, nanos))]);
+            assert_eq!(notes, vec![format!("held     worker: maintenance {want}")]);
+        }
+    }
+}

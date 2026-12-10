@@ -2303,3 +2303,33 @@ impl AdapterHost {
         Ok((items, warnings))
     }
 }
+
+#[cfg(test)]
+mod now_text_tests {
+    use super::now_text;
+
+    #[test]
+    fn install_times_are_whole_utc_seconds() {
+        for _ in 0..20 {
+            let text = now_text();
+            let b = text.as_bytes();
+            let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+            assert!(
+                b.len() == 20
+                    && digits(0..4)
+                    && b[4] == b'-'
+                    && digits(5..7)
+                    && b[7] == b'-'
+                    && digits(8..10)
+                    && b[10] == b'T'
+                    && digits(11..13)
+                    && b[13] == b':'
+                    && digits(14..16)
+                    && b[16] == b':'
+                    && digits(17..19)
+                    && b[19] == b'Z',
+                "{text}"
+            );
+        }
+    }
+}

@@ -615,3 +615,52 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[allow(dead_code)]
+    mod cases {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/timestamp_cases.rs"
+        ));
+    }
+
+    fn at(secs: i64, nanos: u32) -> DateTime<Utc> {
+        DateTime::from_timestamp(secs, nanos).unwrap()
+    }
+
+    #[test]
+    fn the_since_filter_reads_line_times_with_the_strict_rfc3339_profile() {
+        cases::check_timestamp_filter(cases::Profile::Strict, |text, (secs, nanos)| {
+            let filter = Filter {
+                since: Some(at(secs, nanos)),
+                ..Filter::default()
+            };
+            filter.since_ok(&json!({ "ts": text }))
+        });
+    }
+
+    #[test]
+    fn the_since_filter_keeps_lines_written_at_or_after_the_instant() {
+        let filter = Filter {
+            since: Some(at(1_796_906_096, 123_000_000)),
+            ..Filter::default()
+        };
+        for (ts, kept) in [
+            ("2026-12-10T12:34:56.122Z", false),
+            ("2026-12-10T12:34:56.123Z", true),
+            ("2026-12-10T12:34:56.124Z", true),
+            ("2026-12-10T05:34:56.123-07:00", true),
+            ("2026-12-10T13:34:56.122+01:00", false),
+        ] {
+            assert_eq!(filter.since_ok(&json!({ "ts": ts })), kept, "{ts}");
+        }
+        assert!(!filter.since_ok(&json!({ "ts": 1_796_906_097 })));
+        assert!(!filter.since_ok(&json!({})));
+        assert!(Filter::default().since_ok(&json!({})));
+    }
+}

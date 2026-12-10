@@ -440,3 +440,118 @@ pub(super) fn wait_description(hold: &NewHold) -> String {
         None => format!("{} (indefinite)", hold.reason),
     }
 }
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+
+    #[allow(dead_code)]
+    mod cases {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oxidepm-core/tests/fixtures/timestamp_cases.rs"
+        ));
+    }
+
+    fn at(secs: i64, nanos: u32) -> DateTime<Utc> {
+        DateTime::from_timestamp(secs, nanos).unwrap()
+    }
+
+    fn parts(time: DateTime<Utc>) -> (i64, u32) {
+        (time.timestamp(), time.timestamp_subsec_nanos())
+    }
+
+    /// 2026-12-10T12:34:56Z
+    const BASE: i64 = 1_796_906_096;
+
+    fn set_hold(expires: &str) -> Request {
+        Request::SetHold {
+            app: Selector::parse("worker"),
+            reason: "Maintenance".into(),
+            expires: Some(expires.into()),
+            gate_crash_restarts: true,
+        }
+    }
+
+    fn expiry(request: &Request, actor: &ActorId, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        match HoldChange::from_request(request, actor, now) {
+            Ok(HoldChange::Set(hold)) => hold.expires,
+            Ok(HoldChange::Clear) => panic!("expected a hold"),
+            Err(_) => None,
+        }
+    }
+
+    #[test]
+    fn hold_expiry_is_read_with_the_strict_rfc3339_profile() {
+        let operator = ActorId::new(ActorClass::Human, "cli", Via::Main);
+        let earliest = at(-377_705_023_201, 0);
+        cases::check_timestamp_reader(cases::Profile::Strict, |text| {
+            expiry(&set_hold(text), &operator, earliest).map(parts)
+        });
+    }
+
+    #[test]
+    fn an_expiry_must_be_after_now_and_within_a_day_for_adapters() {
+        let operator = ActorId::new(ActorClass::Human, "cli", Via::Main);
+        let adapter = ActorId::adapter("guard", Via::Agent);
+        let now = at(BASE, 500_000_000);
+        let text = set_hold;
+        assert_eq!(
+            expiry(&text("2026-12-10T12:34:56.5Z"), &operator, now),
+            None
+        );
+        assert_eq!(
+            expiry(&text("2026-12-10T12:34:56.500000001Z"), &operator, now),
+            Some(at(BASE, 500_000_001))
+        );
+        let day = 86_400;
+        assert_eq!(
+            expiry(&text("2026-12-11T05:34:56.5-07:00"), &adapter, now),
+            Some(at(BASE + day, 500_000_000))
+        );
+        assert_eq!(
+            expiry(&text("2026-12-11T12:34:56.500000001Z"), &adapter, now),
+            None
+        );
+        assert!(HoldChange::from_request(
+            &Request::SetHold {
+                app: Selector::parse("worker"),
+                reason: "Maintenance".into(),
+                expires: None,
+                gate_crash_restarts: true,
+            },
+            &adapter,
+            now
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_wait_text_names_the_expiry_with_a_plus_zero_offset() {
+        let hold = |expires: Option<DateTime<Utc>>| NewHold {
+            reason: "Maintenance".into(),
+            expires,
+            setter: "human:cli".into(),
+            set_at: at(BASE, 0),
+            gate_crash_restarts: true,
+        };
+        for ((secs, nanos), want) in [
+            ((BASE, 0), "Maintenance (until 2026-12-10T12:34:56+00:00)"),
+            (
+                (BASE, 120_000_000),
+                "Maintenance (until 2026-12-10T12:34:56.120+00:00)",
+            ),
+            (
+                (BASE, 123_400_000),
+                "Maintenance (until 2026-12-10T12:34:56.123400+00:00)",
+            ),
+            (
+                (BASE, 123_456_789),
+                "Maintenance (until 2026-12-10T12:34:56.123456789+00:00)",
+            ),
+        ] {
+            assert_eq!(wait_description(&hold(Some(at(secs, nanos)))), want);
+        }
+        assert_eq!(wait_description(&hold(None)), "Maintenance (indefinite)");
+    }
+}

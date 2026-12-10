@@ -732,4 +732,53 @@ mod tests {
         drop(pump);
         conn.close();
     }
+
+    #[test]
+    fn a_batch_is_stamped_with_nine_fraction_digits_and_lines_keep_their_own_times() {
+        let at = |secs: i64, nanos: u32| DateTime::from_timestamp(secs, nanos).unwrap();
+        let base = 1_796_906_096;
+        let queue = queue();
+        let (source, sub) = source(1, &queue);
+        for ((secs, nanos), stamp, line_ts) in [
+            (
+                (base, 0),
+                "2026-12-10T12:34:56.000000000Z",
+                "2026-12-10T12:34:56Z",
+            ),
+            (
+                (base, 1_000),
+                "2026-12-10T12:34:56.000001000Z",
+                "2026-12-10T12:34:56.000001Z",
+            ),
+            (
+                (base, 120_000_000),
+                "2026-12-10T12:34:56.120000000Z",
+                "2026-12-10T12:34:56.120Z",
+            ),
+            (
+                (base, 123_400_000),
+                "2026-12-10T12:34:56.123400000Z",
+                "2026-12-10T12:34:56.123400Z",
+            ),
+            (
+                (base, 123_456_789),
+                "2026-12-10T12:34:56.123456789Z",
+                "2026-12-10T12:34:56.123456789Z",
+            ),
+            (
+                (4_102_444_799, 500_000_000),
+                "2099-12-31T23:59:59.500000000Z",
+                "2099-12-31T23:59:59.500Z",
+            ),
+        ] {
+            let mut batch = Batch::new(&source, &sub, Instant::now());
+            let mut logged = line(1, "ready");
+            logged.ts = at(secs, nanos);
+            assert!(batch.push(&logged, FRAME));
+            batch.sealed_at = Some(at(secs, nanos));
+            let frame: Value = serde_json::from_slice(&batch.encode(0, FRAME).unwrap()).unwrap();
+            assert_eq!(frame["params"]["at"], stamp);
+            assert_eq!(frame["params"]["data"]["lines"][0]["ts"], line_ts);
+        }
+    }
 }

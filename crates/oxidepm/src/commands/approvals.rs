@@ -220,3 +220,68 @@ fn write_payload(out: &mut impl Write, payload: &str) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(secs: i64, nanos: u32) -> DateTime<Utc> {
+        DateTime::from_timestamp(secs, nanos).unwrap()
+    }
+
+    fn shown(row: &Approval) -> String {
+        let mut out = Vec::new();
+        write_approval(&mut out, row).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn approval_times_are_shown_with_z_and_the_shortest_si_fraction() {
+        let base = 1_796_906_096; // 2026-12-10T12:34:56Z
+        let row = Approval {
+            id: format!("apr_{:032x}", 1),
+            requester: "ai:publisher".into(),
+            requester_via: "agent".into(),
+            kind: "repo.publish".into(),
+            subject: "release-notes".into(),
+            subject_sha256: None,
+            purpose: "Publish".into(),
+            state: ApprovalState::Consumed,
+            created_at: at(base, 0),
+            expires_at: at(base, 120_000_000),
+            decider: Some("human:operator".into()),
+            decided_at: Some(at(base, 123_400_000)),
+            decision_note: None,
+            consumed_at: Some(at(base, 123_456_789)),
+            handler: None,
+            payload: None,
+        };
+        let text = shown(&row);
+        for line in [
+            "Created:     2026-12-10T12:34:56Z\n",
+            "Expires:     2026-12-10T12:34:56.120Z\n",
+            "Decided:     2026-12-10T12:34:56.123400Z\n",
+            "Consumed:    2026-12-10T12:34:56.123456789Z\n",
+        ] {
+            assert!(text.contains(line), "{line:?} in {text}");
+        }
+        let mut pending = row;
+        pending.decided_at = None;
+        pending.consumed_at = None;
+        pending.created_at = at(base, 1_000);
+        pending.expires_at = at(base, 100_000);
+        let text = shown(&pending);
+        assert!(
+            text.contains("Created:     2026-12-10T12:34:56.000001Z\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Expires:     2026-12-10T12:34:56.000100Z\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Decided:") && !text.contains("Consumed:"),
+            "{text}"
+        );
+    }
+}
