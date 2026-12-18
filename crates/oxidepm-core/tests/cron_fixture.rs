@@ -15,6 +15,10 @@ fn fixture_path() -> PathBuf {
 }
 
 fn unescape_field(s: &str) -> String {
+    let s = s
+        .strip_prefix('|')
+        .and_then(|s| s.strip_suffix('|'))
+        .expect("pipe-delimited expression in cron fixture");
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(ch) = chars.next() {
@@ -81,7 +85,7 @@ fn cron_schedule_matches_golden_fixture() {
                 let expr = unescape_field(raw_expr);
                 expressions.insert(expr.clone());
                 accepted_rows += 1;
-                let expected: Vec<String> = if raw_fires.is_empty() {
+                let expected: Vec<String> = if *raw_fires == "none" {
                     Vec::new()
                 } else {
                     raw_fires.split(',').map(str::to_string).collect()
