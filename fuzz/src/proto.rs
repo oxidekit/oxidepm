@@ -5,7 +5,6 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use blake2::{Blake2b512, Digest};
-use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signer, SigningKey};
 use oxidepm_adapter_proto::frame::{from_params, parse_frame, Frame};
 use oxidepm_adapter_proto::limits::{INDEX_MAX_BYTES, MANIFEST_MAX_BYTES};
@@ -13,6 +12,7 @@ use oxidepm_adapter_proto::messages::*;
 use oxidepm_adapter_proto::reader::{FrameReader, LineAssembler, Read};
 use oxidepm_adapter_proto::signing::{verify_index, IndexKey};
 use oxidepm_adapter_proto::{AsyncFrameReader, Index, Manifest, ValidateCtx};
+use oxidepm_time::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
@@ -368,7 +368,7 @@ pub fn manifest_parse(data: &[u8]) {
     }
 }
 
-fn instants() -> [DateTime<Utc>; 3] {
+fn instants() -> [Timestamp; 3] {
     [
         "2026-01-01T00:00:00Z".parse().unwrap(),
         "2027-01-01T00:00:00Z".parse().unwrap(),

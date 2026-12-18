@@ -20,9 +20,9 @@ libfuzzer = ["dep:libfuzzer-sys"]
 oxidepm-core = { path = "../crates/oxidepm-core" }
 oxidepm-ipc = { path = "../crates/oxidepm-ipc" }
 oxidepm-adapter-proto = { path = "../crates/oxidepm-adapter-proto", features = ["tokio"] }
+oxidepm-time = { path = "../crates/oxidepm-time" }
 serde = "1"
 semver = "1"
-chrono = "0.4"
 base64 = "0.22"
 blake2 = "0.10"
 ed25519-dalek = "3"
