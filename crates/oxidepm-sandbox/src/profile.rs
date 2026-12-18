@@ -54,6 +54,9 @@ pub struct Profile {
     /// Pathname sockets the adapter may connect to by virtue of a socket grant.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connect_unix: Vec<PathBuf>,
+    /// Dedicated pathname socket for a session verb's adapter-host channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_socket: Option<PathBuf>,
     pub spawn: SpawnMode,
     /// For `spawn.mode = named`: the absolute paths of the programs that may be executed.
     pub programs: Vec<PathBuf>,
@@ -157,6 +160,7 @@ impl Profile {
             read,
             write,
             connect_unix: Vec::new(),
+            session_socket: None,
             spawn: permissions.spawn.mode,
             programs,
             state_dir: input.state_dir.to_path_buf(),

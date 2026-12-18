@@ -1420,15 +1420,14 @@ impl AdapterEntry {
     /// The profile for one call of a tool: the granted permissions, with writes cut back to the
     /// state directory for a safe verb or a rehearsal and no spawning for a rehearsal.
     fn call_launch(&self, call: &InvokeCall) -> super::proc::Launch {
-        self.call_launch_with(call, &[])
+        self.call_launch_with(call, None)
     }
 
-    /// [`call_launch`](Self::call_launch) with more paths the process may write (and read): the
-    /// socket of a session.
+    /// [`call_launch`](Self::call_launch) with an optional session socket granted `ResolveUnix`.
     fn call_launch_with(
         &self,
         call: &InvokeCall,
-        extra_write: &[std::path::PathBuf],
+        session_socket: Option<&std::path::Path>,
     ) -> super::proc::Launch {
         let mut launch = self.spec.launch.clone();
         if call.params.dry_run {
@@ -1453,11 +1452,7 @@ impl AdapterEntry {
             search_path: &recipe.search_path,
         };
         let mut profile = oxidepm_sandbox::Profile::from_permissions(&permissions, &input);
-        for path in extra_write {
-            if !profile.write.contains(path) {
-                profile.write.push(path.clone());
-            }
-        }
+        profile.session_socket = session_socket.map(std::path::Path::to_path_buf);
         sandbox.profile_json = profile.to_json();
         launch
     }
@@ -1622,7 +1617,7 @@ impl AdapterEntry {
     ) -> Result<InvokeResult, Error> {
         let ended = self.begin_oneshot()?;
         self.check_state_quota().await?;
-        let launch = self.call_launch_with(&session.call, &[session.socket.clone()]);
+        let launch = self.call_launch_with(&session.call, Some(&session.socket));
         let (host_end, bridge_end) = tokio::net::UnixStream::pair().map_err(Error::IoError)?;
         let inbound = self
             .inbound

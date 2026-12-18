@@ -547,8 +547,10 @@ fn true_program() -> &'static str {
 #[tokio::test]
 async fn net_none_blocks_inet_sockets_but_not_unix() {
     need!(caps => caps.seccomp, "no seccomp");
+    let caps = oxidepm_sandbox::probe();
     let rig = sandboxed("nonet", json!([]), json!({}));
-    // a listener in the adapter's writable directory: the AF_UNIX connect is allowed there
+    // a listener in the adapter's writable directory: AF_UNIX socket creation stays open, while
+    // pathname connect is blocked on Landlock ABI >= 9 even inside a writable directory.
     let io = rig.dir.path().join("io");
     std::fs::create_dir_all(&io).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(io.join("svc.sock")).unwrap();
@@ -564,11 +566,20 @@ async fn net_none_blocks_inet_sockets_but_not_unix() {
         "{inet}"
     );
     assert_eq!(record(&rig, "unix_socket").await["ok"], true);
-    assert_eq!(
-        record(&rig, "unix_connect").await["ok"],
-        true,
-        "AF_UNIX stays open"
-    );
+    let unix_connect = record(&rig, "unix_connect").await;
+    if caps.landlock_unix_connect {
+        assert_eq!(
+            (unix_connect["ok"].clone(), unix_connect["os_error"].clone()),
+            (json!(false), json!(libc_eacces())),
+            "writable directories must not grant pathname AF_UNIX connect on ABI >= 9: {unix_connect}"
+        );
+    } else if std::env::var("OXIDEPM_TEST_LANDLOCK_ABI").as_deref() != Ok("8") {
+        assert_eq!(
+            unix_connect["ok"],
+            true,
+            "AF_UNIX pathname connect stays open below ABI 9: {unix_connect}"
+        );
+    }
     drop(listener);
 }
 
@@ -674,8 +685,8 @@ async fn spawn_none_blocks_exec() {
         .unwrap_or(refused);
     assert_eq!(
         refused["os_error"],
-        libc_eacces(),
-        "EACCES from Landlock: {refused}"
+        libc_eperm(),
+        "EPERM from seccomp SYS_execve denial under SpawnMode::None: {refused}"
     );
     let forked = record(&rig, "exec").await;
     assert_eq!(forked["ok"], false, "{forked}");
@@ -1168,9 +1179,11 @@ async fn selftest_report_matches_what_the_fixture_observes() {
     assert_eq!(refused("inet_socket"), 1);
     assert_eq!(refused("io_uring_setup"), 1);
     assert_eq!(refused("read_file"), 2);
-    assert!(report_of
-        .iter()
-        .any(|r| r["what"] == "execve" && r["state"] == "refused" && r["os_error"] == 13));
+    assert!(report_of.iter().any(|r| {
+        r["what"] == "execve"
+            && r["state"] == "refused"
+            && matches!(r["os_error"].as_i64(), Some(1) | Some(13))
+    }));
 
     // the record `enable` will store says the same, and survives the database
     let caps = oxidepm_sandbox::probe();
@@ -1257,25 +1270,36 @@ async fn af_unix_probe_reports_reachable_services() {
         ));
     }
 
-    // 2. a listener in a directory the profile lets the adapter write to is reachable on every
-    //    kernel, and `info` would say so
+    // 2. a listener in a directory the profile lets the adapter write to is still blocked on
+    //    Landlock ABI >= 9 (write_rights omits ResolveUnix), and reachable on older kernels
     let dir = tempfile::tempdir().unwrap();
     let probe_dir = dir.path().join("probe");
     std::fs::create_dir_all(&probe_dir).unwrap();
     let perms = json!({ "fs": { "read": ["$STATE", probe_dir.display().to_string()], "write": ["$STATE", probe_dir.display().to_string()] } });
     let report = run_selftest(dir.path(), &perms, Some(probe_dir)).await;
-    assert_eq!(
-        report.outcome(attempt::PATHNAME_SOCKET),
-        Some(Outcome::Allowed),
-        "{:?}",
-        report.attempts
-    );
-    let record = EnforcedRecord::from_report(&report, caps, false, false);
-    let note = record.unix_note().expect("a reachable service is reported");
-    assert!(
-        note.starts_with("AF_UNIX services reachable") && note.contains("pathname_socket"),
-        "{note}"
-    );
+    let record = EnforcedRecord::from_report(&report, caps.clone(), false, false);
+    if caps.landlock_unix_connect {
+        assert!(
+            is_refused(&report, attempt::PATHNAME_SOCKET),
+            "writable directory must not permit pathname AF_UNIX connect on ABI >= 9: {:?}",
+            report.attempts
+        );
+        assert!(!record
+            .unix_reachable
+            .contains(&"pathname_socket".to_string()));
+    } else {
+        assert_eq!(
+            report.outcome(attempt::PATHNAME_SOCKET),
+            Some(Outcome::Allowed),
+            "{:?}",
+            report.attempts
+        );
+        let note = record.unix_note().expect("a reachable service is reported");
+        assert!(
+            note.starts_with("AF_UNIX services reachable") && note.contains("pathname_socket"),
+            "{note}"
+        );
+    }
 }
 
 #[tokio::test]

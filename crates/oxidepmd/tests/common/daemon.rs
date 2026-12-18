@@ -26,6 +26,20 @@ pub fn daemon_bin() -> &'static Path {
     })
 }
 
+/// A copy of the daemon binary in a private `0700` directory without `oxidepm-sandbox` next to it,
+/// for tests that exercise daemon-side defenses without OS sandboxing.
+#[allow(dead_code)]
+pub fn lone_daemon_binary(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("lone").join("oxidepmd");
+    let parent = bin.parent().unwrap();
+    std::fs::create_dir_all(parent).unwrap();
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_oxidepmd"), &bin).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    bin
+}
+
 pub struct DaemonProc {
     child: Child,
     home: PathBuf,

@@ -81,6 +81,18 @@ fn cond(
     SeccompCondition::new(index, len, op, value).map_err(|e| format!("seccomp: {e}"))
 }
 
+/// Namespace flags blocked on `clone(2)` across all spawn modes (matching `unshare` and `setns`).
+const CLONE_NAMESPACE_FLAGS: &[u64] = &[
+    libc::CLONE_NEWNS as u32 as u64,
+    libc::CLONE_NEWUTS as u32 as u64,
+    libc::CLONE_NEWIPC as u32 as u64,
+    libc::CLONE_NEWUSER as u32 as u64,
+    libc::CLONE_NEWPID as u32 as u64,
+    libc::CLONE_NEWNET as u32 as u64,
+    libc::CLONE_NEWCGROUP as u32 as u64,
+    libc::CLONE_NEWTIME as u32 as u64,
+];
+
 /// The filter of a profile, as rules by system call number. An empty rule list means "always".
 fn rules(profile: &Profile) -> Result<BTreeMap<i64, Vec<SeccompRule>>, String> {
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
@@ -97,20 +109,35 @@ fn rules(profile: &Profile) -> Result<BTreeMap<i64, Vec<SeccompRule>>, String> {
         .map_err(|e| format!("seccomp: {e}"))?;
         rules.insert(libc::SYS_socket, vec![non_unix_socket]);
     }
+    let mut clone_rules = Vec::with_capacity(CLONE_NAMESPACE_FLAGS.len() + 1);
+    for &flag in CLONE_NAMESPACE_FLAGS {
+        clone_rules.push(
+            SeccompRule::new(vec![cond(
+                0,
+                SeccompCmpArgLen::Qword,
+                SeccompCmpOp::MaskedEq(flag),
+                flag,
+            )?])
+            .map_err(|e| format!("seccomp: {e}"))?,
+        );
+    }
     if profile.spawn == SpawnMode::None {
         for nr in fork_calls() {
             rules.insert(nr, Vec::new());
         }
+        // The launcher starts the adapter via execveat on descriptor 3; execve is never needed.
+        rules.insert(libc::SYS_execve, Vec::new());
         // Only clone calls that create a thread are allowed.
         let process = SeccompRule::new(vec![cond(
             0,
             SeccompCmpArgLen::Qword,
-            SeccompCmpOp::MaskedEq(libc::CLONE_THREAD as u64),
+            SeccompCmpOp::MaskedEq(libc::CLONE_THREAD as u32 as u64),
             0,
         )?])
         .map_err(|e| format!("seccomp: {e}"))?;
-        rules.insert(libc::SYS_clone, vec![process]);
+        clone_rules.push(process);
     }
+    rules.insert(libc::SYS_clone, clone_rules);
     Ok(rules)
 }
 
@@ -152,14 +179,12 @@ fn compile(profile: &Profile, arch: TargetArch) -> Result<BpfProgram, String> {
             libc::EPERM,
         ));
     }
-    if profile.spawn == SpawnMode::None {
-        // Seccomp cannot inspect clone3's flags. ENOSYS lets glibc use clone for threads.
-        checks.extend(deny_syscall_if(
-            libc::BPF_JEQ,
-            libc::SYS_clone3 as u32,
-            libc::ENOSYS,
-        ));
-    }
+    // Seccomp cannot inspect clone3's flags struct. Returning ENOSYS lets glibc fall back to clone.
+    checks.extend(deny_syscall_if(
+        libc::BPF_JEQ,
+        libc::SYS_clone3 as u32,
+        libc::ENOSYS,
+    ));
     if !checks.is_empty() {
         // Insert after the architecture check, where the compiler loads the syscall number.
         let load_word = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
@@ -281,13 +306,129 @@ mod tests {
             action(&program, audit_arch, libc::SYS_clone, 0),
             libc::SECCOMP_RET_ERRNO | libc::EPERM as u32
         );
+        assert_eq!(
+            action(&program, audit_arch, libc::SYS_execve, 0),
+            libc::SECCOMP_RET_ERRNO | libc::EPERM as u32
+        );
         for spawn in [SpawnMode::Named, SpawnMode::Any] {
             profile.spawn = spawn;
             let program = compile(&profile, arch).unwrap();
             assert_eq!(
                 action(&program, audit_arch, libc::SYS_clone3, 0),
+                libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32
+            );
+            assert_eq!(
+                action(&program, audit_arch, libc::SYS_execve, 0),
                 libc::SECCOMP_RET_ALLOW
             );
+            assert_eq!(
+                action(&program, audit_arch, libc::SYS_clone, libc::SIGCHLD as u64),
+                libc::SECCOMP_RET_ALLOW
+            );
+            assert_eq!(
+                action(
+                    &program,
+                    audit_arch,
+                    libc::SYS_clone,
+                    libc::CLONE_THREAD as u32 as u64
+                ),
+                libc::SECCOMP_RET_ALLOW
+            );
+        }
+    }
+
+    #[test]
+    fn clone_namespace_flags_are_denied_in_every_spawn_mode() {
+        let (arch, audit_arch) = native_arch();
+        for spawn in [SpawnMode::None, SpawnMode::Named, SpawnMode::Any] {
+            let mut profile = profile();
+            profile.spawn = spawn;
+            let program = compile(&profile, arch).unwrap();
+            assert_eq!(
+                action(&program, audit_arch, libc::SYS_clone3, 0),
+                libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32
+            );
+            for &flag in CLONE_NAMESPACE_FLAGS {
+                assert_eq!(
+                    action(
+                        &program,
+                        audit_arch,
+                        libc::SYS_clone,
+                        flag | libc::SIGCHLD as u64
+                    ),
+                    libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
+                    "flag {flag:#x} must be denied in spawn={spawn:?}"
+                );
+                assert_eq!(
+                    action(
+                        &program,
+                        audit_arch,
+                        libc::SYS_clone,
+                        flag | libc::CLONE_THREAD as u32 as u64
+                    ),
+                    libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
+                    "flag {flag:#x} with CLONE_THREAD must be denied in spawn={spawn:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kernel_enforces_clone_and_clone3_confinement_while_allowing_threads_and_fork() {
+        for spawn in [SpawnMode::Named, SpawnMode::Any] {
+            let mut profile = profile();
+            profile.spawn = spawn;
+            let (clone3_err, newuser_err, thread_ok, child_ok) = std::thread::spawn(move || {
+                assert_eq!(
+                    unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
+                    0
+                );
+                assert!(apply(&profile).unwrap());
+
+                let mut args = [0u64; 11];
+                let r3 = unsafe {
+                    libc::syscall(
+                        libc::SYS_clone3,
+                        args.as_mut_ptr(),
+                        std::mem::size_of_val(&args),
+                    )
+                };
+                let clone3_err = if r3 < 0 {
+                    std::io::Error::last_os_error().raw_os_error()
+                } else {
+                    None
+                };
+
+                let r_ns = unsafe {
+                    libc::syscall(
+                        libc::SYS_clone,
+                        (libc::CLONE_NEWUSER | libc::SIGCHLD) as libc::c_ulong,
+                        0usize,
+                        0usize,
+                        0usize,
+                        0usize,
+                    )
+                };
+                let newuser_err = if r_ns < 0 {
+                    std::io::Error::last_os_error().raw_os_error()
+                } else {
+                    None
+                };
+
+                let thread_ok = std::thread::spawn(|| 42).join().ok() == Some(42);
+                let child_ok = std::process::Command::new("/bin/true")
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                (clone3_err, newuser_err, thread_ok, child_ok)
+            })
+            .join()
+            .unwrap();
+
+            assert_eq!(clone3_err, Some(libc::ENOSYS), "spawn={spawn:?}");
+            assert_eq!(newuser_err, Some(libc::EPERM), "spawn={spawn:?}");
+            assert!(thread_ok, "thread creation must work in spawn={spawn:?}");
+            assert!(child_ok, "normal child spawn must work in spawn={spawn:?}");
         }
     }
 

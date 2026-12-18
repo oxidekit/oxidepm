@@ -153,11 +153,6 @@ impl Rig {
             p[k.as_str()] = v.clone();
         }
         if setup.reaches_daemon {
-            // a write path is how Landlock lets a process connect to a pathname socket
-            p["fs"]["write"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!(kit.home.display().to_string()));
             p["spawn"] = json!({ "mode": "any" });
         }
         let mut pkg = Pkg::tool(NAME, "0.1.0")
@@ -182,11 +177,23 @@ impl Rig {
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
         all.extend_from_slice(&setup.env);
-        let daemon = kit.daemon_with(&all);
+        let daemon = if setup.reaches_daemon {
+            // Run without the sandbox launcher so the child can reach daemon.sock directly
+            // and exercise daemon-side peer lineage attribution even on Landlock ABI >= 9.
+            let bin = common::daemon::lone_daemon_binary(kit.dir.path());
+            kit.daemon_binary_with(&bin, &all)
+        } else {
+            kit.daemon_with(&all)
+        };
         daemon.wait_for_boot();
         let imported = kit.run(&["adapter", "import", NAME]);
         assert_eq!(imported.code, 0, "{}", imported.all());
-        let enabled = kit.run(&["adapter", "enable", NAME, "--accept", &pkg.fingerprint()]);
+        let fp = pkg.fingerprint();
+        let enabled = if setup.reaches_daemon {
+            kit.run(&["adapter", "enable", NAME, "--accept", &fp, "--allow-unenforced"])
+        } else {
+            kit.run(&["adapter", "enable", NAME, "--accept", &fp])
+        };
         assert_eq!(enabled.code, 0, "{}", enabled.all());
         let project = kit.dir.path().join("project");
         std::fs::create_dir_all(&project).unwrap();

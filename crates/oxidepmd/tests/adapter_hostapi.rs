@@ -1217,10 +1217,22 @@ async fn dialing(
             perms: Some(json!({
                 "events": ["lifecycle"],
                 "host": { "level": grant_level, "scope": "all" },
-                // the service may reach the daemon's sockets (a write path is how Landlock lets a
-                // process connect to a pathname socket where it can restrict that)
-                "fs": { "read": ["$STATE", "$IO"], "write": ["$STATE", "$IO", home.display().to_string()] },
+                "fs": { "read": ["$STATE", "$IO"], "write": ["$STATE", "$IO"] },
                 "spawn": { "mode": "any" }
+            })),
+            // Run without the sandbox launcher so the adapter and its children can reach
+            // daemon.sock directly and exercise daemon-side peer attribution on Landlock ABI >= 9.
+            enforced: Some(json!({
+                "allow_unenforced": true,
+                "enforced": [],
+                "caps": {
+                    "landlock_abi": null,
+                    "landlock_unix_connect": false,
+                    "seccomp": false,
+                    "no_new_privs": true,
+                    "ptrace_scope": null,
+                    "cgroup_delegated": false
+                }
             })),
             ..InstallSpec::service("dialer", json!([{ "on": "event", "times": 1, "do": action(&socket) }]))
         },
@@ -1229,7 +1241,8 @@ async fn dialing(
     let mut vars: Vec<(String, String)> = fx.env();
     vars.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let daemon = DaemonProc::spawn_with_env(&home, &vars);
+    let bin = common::daemon::lone_daemon_binary(tmp.path());
+    let daemon = DaemonProc::spawn_binary(&bin, &home, &vars);
     assert!(
         wait_adapter_state(&daemon, "dialer", "ready", 20).await,
         "{:?}",

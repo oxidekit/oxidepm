@@ -6,10 +6,48 @@ use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Component, Path, PathBuf};
 
-/// `PT_INTERP` of an ELF64 little-endian executable: the dynamic loader it asks for. The kernel
-/// opens that file for execution when it starts the program, so a ruleset that denies `EXECUTE`
-/// everywhere must open it.
-pub fn elf_interpreter(file: &File) -> Option<PathBuf> {
+fn is_trusted_loader_dir(path: &Path) -> bool {
+    let mut components = path.components();
+    if components.next() != Some(Component::RootDir) {
+        return false;
+    }
+    match components.next().and_then(|c| match c {
+        Component::Normal(name) => name.to_str(),
+        _ => None,
+    }) {
+        Some(dir) if dir.starts_with("lib") => true,
+        Some("usr") => matches!(
+            components.next().and_then(|c| match c {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            }),
+            Some(dir) if dir.starts_with("lib")
+        ),
+        _ => false,
+    }
+}
+
+fn is_trusted_loader_path(path: &Path, daemon_home: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || !is_trusted_loader_dir(path) {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if !(name.starts_with("ld-linux") || name.starts_with("ld-musl")) {
+        return false;
+    }
+    let home = std::fs::canonicalize(daemon_home).unwrap_or_else(|_| daemon_home.to_path_buf());
+    !path.starts_with(home)
+}
+
+/// `PT_INTERP` of an ELF64 little-endian executable: the dynamic loader it asks for, canonicalized
+/// and validated as a regular system loader outside `daemon_home`. The kernel opens that file for
+/// execution when it starts the program, so a ruleset that denies `EXECUTE` everywhere must open it.
+pub fn elf_interpreter(file: &File, daemon_home: &Path) -> Option<PathBuf> {
     let mut header = [0u8; 64];
     file.read_exact_at(&mut header, 0).ok()?;
     // magic, 64-bit, little endian
@@ -24,7 +62,8 @@ pub fn elf_interpreter(file: &File) -> Option<PathBuf> {
     }
     for i in 0..phnum {
         let mut ph = [0u8; 56];
-        file.read_exact_at(&mut ph, phoff + i * phentsize).ok()?;
+        let ph_pos = i.checked_mul(phentsize).and_then(|o| phoff.checked_add(o))?;
+        file.read_exact_at(&mut ph, ph_pos).ok()?;
         let kind = u32::from_le_bytes(ph[0..4].try_into().ok()?);
         if kind == 3 {
             let offset = u64::from_le_bytes(ph[8..16].try_into().ok()?);
@@ -37,7 +76,12 @@ pub fn elf_interpreter(file: &File) -> Option<PathBuf> {
             let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
             name.truncate(end);
             use std::os::unix::ffi::OsStringExt;
-            return Some(PathBuf::from(std::ffi::OsString::from_vec(name)));
+            let raw = PathBuf::from(std::ffi::OsString::from_vec(name));
+            if !raw.is_absolute() {
+                return None;
+            }
+            let real = std::fs::canonicalize(&raw).ok()?;
+            return is_trusted_loader_path(&real, daemon_home).then_some(real);
         }
     }
     None
@@ -185,25 +229,93 @@ mod tests {
         );
     }
 
+    fn synthetic_elf(phoff: u64, phentsize: u16, phnum: u16, interp: Option<&[u8]>) -> Vec<u8> {
+        let mut buf = vec![0u8; 64];
+        buf[..4].copy_from_slice(b"\x7fELF");
+        buf[4] = 2; // 64-bit
+        buf[5] = 1; // little endian
+        buf[32..40].copy_from_slice(&phoff.to_le_bytes());
+        buf[54..56].copy_from_slice(&phentsize.to_le_bytes());
+        buf[56..58].copy_from_slice(&phnum.to_le_bytes());
+        if let Some(interp) = interp {
+            let ph_pos = phoff as usize;
+            let interp_offset = (ph_pos + 56) as u64;
+            buf.resize(interp_offset as usize + interp.len(), 0);
+            buf[ph_pos..ph_pos + 4].copy_from_slice(&3u32.to_le_bytes());
+            buf[ph_pos + 8..ph_pos + 16].copy_from_slice(&interp_offset.to_le_bytes());
+            buf[ph_pos + 32..ph_pos + 40].copy_from_slice(&(interp.len() as u64).to_le_bytes());
+            buf[interp_offset as usize..].copy_from_slice(interp);
+        }
+        buf
+    }
+
     #[test]
     fn the_interpreter_of_a_dynamic_executable_is_found_and_a_static_file_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
         let me = File::open("/proc/self/exe").unwrap();
         // the test binary is dynamically linked on this platform
-        let interp = elf_interpreter(&me).expect("a dynamic executable names its loader");
+        let interp = elf_interpreter(&me, &home).expect("a dynamic executable names its loader");
         assert!(
             interp.is_absolute() && interp.to_string_lossy().contains("ld-"),
             "{interp:?}"
         );
-        let dir = tempfile::tempdir().unwrap();
         let text = dir.path().join("text");
         std::fs::write(
             &text,
             b"not an elf file at all, just text that is long enough to read a header from it....",
         )
         .unwrap();
-        assert_eq!(elf_interpreter(&File::open(&text).unwrap()), None);
+        assert_eq!(elf_interpreter(&File::open(&text).unwrap(), &home), None);
         let tiny = dir.path().join("tiny");
         std::fs::write(&tiny, b"\x7fELF").unwrap();
-        assert_eq!(elf_interpreter(&File::open(&tiny).unwrap()), None);
+        assert_eq!(elf_interpreter(&File::open(&tiny).unwrap(), &home), None);
+    }
+
+    #[test]
+    fn malformed_elf_offsets_and_untrusted_interpreters_return_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+
+        let overflow = dir.path().join("overflow");
+        std::fs::write(&overflow, synthetic_elf(u64::MAX, 56, 2, None)).unwrap();
+        assert_eq!(elf_interpreter(&File::open(&overflow).unwrap(), &home), None);
+
+        let fake_loader = dir.path().join("ld-linux-fake.so.2");
+        std::fs::write(&fake_loader, b"fake").unwrap();
+        let mut raw_path = fake_loader.as_os_str().as_encoded_bytes().to_vec();
+        raw_path.push(0);
+        let untrusted = dir.path().join("untrusted");
+        std::fs::write(&untrusted, synthetic_elf(64, 56, 1, Some(&raw_path))).unwrap();
+        assert_eq!(
+            elf_interpreter(&File::open(&untrusted).unwrap(), &home),
+            None
+        );
+
+        let non_loader = dir.path().join("non-loader");
+        std::fs::write(&non_loader, synthetic_elf(64, 56, 1, Some(b"/bin/sh\0"))).unwrap();
+        assert_eq!(
+            elf_interpreter(&File::open(&non_loader).unwrap(), &home),
+            None
+        );
+
+        let relative = dir.path().join("relative");
+        std::fs::write(
+            &relative,
+            synthetic_elf(64, 56, 1, Some(b"lib64/ld-linux-x86-64.so.2\0")),
+        )
+        .unwrap();
+        assert_eq!(
+            elf_interpreter(&File::open(&relative).unwrap(), &home),
+            None
+        );
+
+        // If daemon_home somehow contained the system loader, reject it too.
+        let me = File::open("/proc/self/exe").unwrap();
+        let interp = elf_interpreter(&me, &home).unwrap();
+        let loader_parent = interp.parent().unwrap();
+        assert_eq!(elf_interpreter(&me, loader_parent), None);
     }
 }

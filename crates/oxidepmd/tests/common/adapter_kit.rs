@@ -501,6 +501,19 @@ impl Kit {
         super::daemon::DaemonProc::spawn_with_env(&self.home, &env)
     }
 
+    /// Like [`daemon_with`](Self::daemon_with), running an explicit daemon binary.
+    #[allow(dead_code)]
+    pub fn daemon_binary_with(
+        &self,
+        binary: &Path,
+        extra: &[(&str, &str)],
+    ) -> super::daemon::DaemonProc {
+        let mut env = self.daemon_env();
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        super::daemon::DaemonProc::spawn_binary(binary, &self.home, &env)
+    }
+
     pub fn daemon(&self) -> super::daemon::DaemonProc {
         self.daemon_with(&[])
     }

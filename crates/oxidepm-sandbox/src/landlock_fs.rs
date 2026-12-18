@@ -27,7 +27,7 @@ fn read_rights() -> BitFlags<AccessFs> {
 }
 
 fn write_rights() -> BitFlags<AccessFs> {
-    AccessFs::from_write(ABI_NEWEST) | read_rights()
+    (AccessFs::from_write(ABI_NEWEST) & !AccessFs::ResolveUnix) | read_rights()
 }
 
 fn exec_rights() -> BitFlags<AccessFs> {
@@ -75,14 +75,17 @@ fn path_rules(
 
     // The adapter's own file and the loader the kernel opens for it. The kernel opens both for
     // reading as well as for execution, so they are needed even when `EXECUTE` is not handled.
+    // Note: Linux Landlock requires `AccessFs::Execute` on the dynamic loader (`ld.so`) to run
+    // dynamically linked binaries. Under `SpawnMode::None`, seccomp additionally denies
+    // `SYS_execve`, `SYS_fork`/`SYS_vfork`, and non-thread `SYS_clone`; under `SpawnMode::Named`,
+    // a dynamically linked adapter shares loader execute access with the allowed named binaries.
     if let Some(exe) = exe {
         add(
             PathBuf::from(format!("/proc/self/fd/{EXE_FD}")),
             exec_rights(),
         );
-        if let Some(interpreter) = elf_interpreter(exe) {
-            let real = std::fs::canonicalize(&interpreter).unwrap_or(interpreter);
-            add(real, exec_rights());
+        if let Some(interpreter) = elf_interpreter(exe, &profile.daemon_home) {
+            add(interpreter, exec_rights());
         }
     }
     if handles_execute && profile.spawn == SpawnMode::Named {
@@ -188,6 +191,28 @@ fn apply_with(profile: &Profile, exe: Option<&File>) -> Result<bool, String> {
                 .map_err(|e| err(&format!("cannot allow socket {}", path.display()), &e))?;
         }
     }
+    if let Some(path) = &profile.session_socket {
+        let fd = File::options()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| err(&format!("cannot open session socket {}", path.display()), &e))?;
+        let meta = fd
+            .metadata()
+            .map_err(|e| err(&format!("cannot inspect session socket {}", path.display()), &e))?;
+        // SAFETY: geteuid reads the process's effective user ID.
+        if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
+            return Err(format!(
+                "landlock: {} is not a UNIX socket owned by the launcher user",
+                path.display()
+            ));
+        }
+        if handled.contains(AccessFs::ResolveUnix) {
+            ruleset = ruleset
+                .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))
+                .map_err(|e| err(&format!("cannot allow session socket {}", path.display()), &e))?;
+        }
+    }
     for port in &profile.listen_ports {
         ruleset = ruleset
             .add_rule(NetPort::new(*port, AccessNet::BindTcp))
@@ -234,5 +259,59 @@ mod tests {
             result.is_err_and(|err| err.contains("path changed")),
             "{original:?}"
         );
+    }
+
+    #[test]
+    fn write_rights_never_include_resolve_unix() {
+        assert!(!write_rights().contains(AccessFs::ResolveUnix));
+    }
+
+    #[test]
+    fn writable_directory_blocks_pathname_unix_socket_connect_on_abi9() {
+        if !oxidepm_sandbox::probe().landlock_unix_connect {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let writable = temp.path().join("state");
+        let home = temp.path().join("home");
+        std::fs::create_dir(&writable).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let sock_in_write = writable.join("inside.sock");
+        let _listener = UnixListener::bind(&sock_in_write).unwrap();
+        let session_sock = home.join("session.sock");
+        let _session_listener = UnixListener::bind(&session_sock).unwrap();
+
+        let mut profile = Profile::from_permissions(
+            &serde_json::from_str(
+                r#"{"host":{"level":"read","scope":"all"},"fs":{"write":["$STATE"]}}"#,
+            )
+            .unwrap(),
+            &oxidepm_sandbox::ProfileInput {
+                state_dir: &writable,
+                daemon_home: &home,
+                cwd: None,
+                search_path: &[],
+            },
+        );
+        profile.session_socket = Some(session_sock.clone());
+
+        let (blocked_err, session_ok) = std::thread::spawn(move || {
+            // Landlock requires no_new_privs on the calling thread.
+            assert_eq!(
+                unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
+                0
+            );
+            assert!(apply(&profile, false).unwrap());
+            let blocked = std::os::unix::net::UnixStream::connect(&sock_in_write)
+                .err()
+                .map(|e| e.kind());
+            let allowed = std::os::unix::net::UnixStream::connect(&session_sock).is_ok();
+            (blocked, allowed)
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(blocked_err, Some(std::io::ErrorKind::PermissionDenied));
+        assert!(session_ok, "dedicated session_socket must remain connectable");
     }
 }
