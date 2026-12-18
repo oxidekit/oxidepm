@@ -7,9 +7,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_core::cron::normalize_cron;
 use oxidepm_core::error::Error;
+use oxidepm_time::{Precision, Timestamp};
 
 const STARTS: [&str; 7] = [
     "2026-12-10T12:34:56.5Z",
@@ -60,13 +60,11 @@ fn unescape_field(s: &str) -> String {
 
 fn next_five(expr: &str, start_rfc3339: &str) -> Result<Vec<String>, Error> {
     let schedule = normalize_cron(expr)?;
-    let start: DateTime<Utc> = DateTime::parse_from_rfc3339(start_rfc3339)
-        .expect("valid start instant")
-        .with_timezone(&Utc);
+    let start = Timestamp::parse_rfc3339(start_rfc3339).expect("valid start instant");
     let fires = schedule
-        .after(&start)
+        .after(start)
         .take(5)
-        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true))
+        .map(|ts| ts.rfc3339(Precision::Secs))
         .collect();
     Ok(fires)
 }

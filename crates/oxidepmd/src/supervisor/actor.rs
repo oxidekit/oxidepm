@@ -1864,16 +1864,22 @@ impl ProcessActor {
         self.cron = Some(AbortOnDrop::counted(
             tokio::spawn(async move {
                 loop {
-                    let Some(next) = schedule.upcoming(Utc).next() else {
+                    let now = oxidepm_time::Timestamp::now();
+                    let Some(next) = schedule.next_after(now) else {
                         warn!("No upcoming cron times for app {}", name);
                         return;
                     };
-                    let until = (next - Utc::now())
-                        .to_std()
-                        .unwrap_or(Duration::from_millis(1));
+                    let diff = next.duration_since(now);
+                    let until = if diff.is_positive() {
+                        std::time::Duration::try_from(diff).unwrap_or(Duration::from_millis(1))
+                    } else {
+                        Duration::from_millis(1)
+                    };
                     debug!(
                         "App {} next cron restart in {:?} (at {})",
-                        name, until, next
+                        name,
+                        until,
+                        next.display_utc()
                     );
                     tokio::time::sleep(until).await;
                     if !post(&tx, Command::CronRestart { cron_epoch: epoch })

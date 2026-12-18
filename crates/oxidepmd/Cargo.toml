@@ -23,6 +23,7 @@ oxidepm-logs = { workspace = true }
 oxidepm-health = { workspace = true }
 oxidepm-adapter-proto = { workspace = true, features = ["tokio"] }
 oxidepm-sandbox = { workspace = true }
+oxidepm-time = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 serde = { workspace = true }
