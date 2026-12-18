@@ -145,7 +145,7 @@ impl LogReader {
 
     /// Read the last N lines efficiently (seeking from end)
     pub fn tail_efficient(&self, n: usize) -> Result<Vec<String>> {
-        if !self.path.exists() {
+        if n == 0 || !self.path.exists() {
             return Ok(vec![]);
         }
 
@@ -156,11 +156,13 @@ impl LogReader {
             return Ok(vec![]);
         }
 
-        // Start reading from end, chunk by chunk
+        // Start reading from end, chunk by chunk, splitting on raw b'\n' before UTF-8 decoding
+        // so multibyte characters and blank lines spanning chunk boundaries stay intact.
         let chunk_size = 8192u64;
         let mut lines = Vec::new();
         let mut position = file_size;
-        let mut partial_line = String::new();
+        let mut tail_bytes: Vec<u8> = Vec::new();
+        let mut at_eof = true;
 
         while position > 0 && lines.len() < n {
             let read_size = std::cmp::min(chunk_size, position);
@@ -171,31 +173,42 @@ impl LogReader {
             let mut buffer = vec![0u8; read_size as usize];
             file.read_exact(&mut buffer)?;
 
-            // Convert to string and split by newlines
-            let chunk = String::from_utf8_lossy(&buffer);
-            let chunk_with_partial = format!("{}{}", chunk, partial_line);
-
-            let mut chunk_lines: Vec<&str> = chunk_with_partial.lines().collect();
-
-            // The first element might be partial (continuing from previous chunk)
-            if position > 0 && !chunk_lines.is_empty() {
-                partial_line = chunk_lines.remove(0).to_string();
-            } else {
-                partial_line.clear();
+            if at_eof {
+                at_eof = false;
+                if buffer.last() == Some(&b'\n') {
+                    buffer.pop();
+                }
             }
 
-            // Add lines in reverse (we're reading backwards)
-            for line in chunk_lines.into_iter().rev() {
+            if !tail_bytes.is_empty() {
+                buffer.extend_from_slice(&tail_bytes);
+                tail_bytes.clear();
+            }
+
+            let mut slice = buffer.as_slice();
+            while let Some(nl) = slice.iter().rposition(|&b| b == b'\n') {
+                let mut line_bytes = &slice[nl + 1..];
+                if line_bytes.last() == Some(&b'\r') {
+                    line_bytes = &line_bytes[..line_bytes.len() - 1];
+                }
+                lines.push(String::from_utf8_lossy(line_bytes).into_owned());
                 if lines.len() >= n {
                     break;
                 }
-                lines.push(line.to_string());
+                slice = &slice[..nl];
             }
-        }
 
-        // Add any remaining partial line
-        if !partial_line.is_empty() && lines.len() < n {
-            lines.push(partial_line);
+            if lines.len() < n {
+                if position == 0 {
+                    let mut line_bytes = slice;
+                    if line_bytes.last() == Some(&b'\r') {
+                        line_bytes = &line_bytes[..line_bytes.len() - 1];
+                    }
+                    lines.push(String::from_utf8_lossy(line_bytes).into_owned());
+                } else {
+                    tail_bytes = slice.to_vec();
+                }
+            }
         }
 
         // Reverse to get correct order
@@ -599,5 +612,39 @@ mod tests {
 
         let reader = LogReader::new(path);
         assert_eq!(reader.size().unwrap(), 14);
+    }
+
+    #[test]
+    fn tail_efficient_preserves_multibyte_utf8_and_blank_lines_across_8k_boundaries() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("boundary.log");
+
+        // Place a 4-byte UTF-8 character straddling byte 8192 from the end, plus blank lines
+        // right on the chunk boundary.
+        let mut content = String::new();
+        content.push_str("prefix");
+        content.push_str(&"a".repeat(100));
+        content.push('\n');
+        content.push_str(&"b".repeat(50));
+        content.push('🦀');
+        content.push_str(&"c".repeat(8189));
+        content.push_str("\n\nend\n");
+        std::fs::write(&path, &content).unwrap();
+
+        let expected: Vec<String> = content.lines().map(String::from).collect();
+        let reader = LogReader::new(path);
+        let got = reader.tail_efficient(expected.len() + 5).unwrap();
+        assert_eq!(got, expected);
+
+        // Also test a blank line positioned directly on the 8192-byte chunk split.
+        let path2 = dir.path().join("blank-boundary.log");
+        let mut content2 = String::new();
+        content2.push_str("line-before-blank\n\n");
+        content2.push_str(&"z".repeat(8191));
+        content2.push('\n');
+        std::fs::write(&path2, &content2).unwrap();
+        let expected2: Vec<String> = content2.lines().map(String::from).collect();
+        let got2 = LogReader::new(path2).tail_efficient(10).unwrap();
+        assert_eq!(got2, expected2);
     }
 }

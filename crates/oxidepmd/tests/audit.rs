@@ -747,7 +747,8 @@ fn shutdown_completes_within_budget_with_audit_writer_blocked() {
     use nix::sys::stat::Mode;
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("home");
-    // a named pipe nobody reads: opening it for writing blocks the writer thread for good
+    // a named pipe nobody reads: ensure_open refuses it with O_NONBLOCK + regular-file check
+    // instead of hanging the writer thread or letting caution requests bypass the audit log.
     std::fs::create_dir_all(home.join("audit")).unwrap();
     nix::unistd::mkfifo(
         &home.join("audit/audit.jsonl"),
@@ -766,7 +767,7 @@ fn shutdown_completes_within_budget_with_audit_writer_blocked() {
         )["type"],
         "show"
     );
-    // a waited-for record times out after its two seconds instead of hanging the request
+    // a waited-for record fails closed without hanging the request or the writer thread
     let started = Instant::now();
     let reply = ai(
         &daemon,
@@ -774,7 +775,7 @@ fn shutdown_completes_within_budget_with_audit_writer_blocked() {
     );
     assert_code(&reply, "E_AUDIT_UNAVAILABLE");
     assert!(
-        started.elapsed() >= Duration::from_secs(1) && started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );

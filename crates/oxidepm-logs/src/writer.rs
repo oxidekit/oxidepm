@@ -7,6 +7,7 @@ use oxidepm_time::Timestamp;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
@@ -73,7 +74,11 @@ impl LogWriter {
             fs::create_dir_all(parent)?;
         }
 
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)?;
 
         let current_size = file.metadata()?.len();
         let writer = BufWriter::new(file);
@@ -157,7 +162,13 @@ impl LogWriter {
     /// compression happens afterwards in a background thread via a temp file,
     /// so neither the executor nor a reader ever sees a half-written `.gz`.
     fn rotate(&mut self) -> Result<()> {
-        self.rotate_with(|path| OpenOptions::new().create(true).append(true).open(path))
+        self.rotate_with(|path| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(path)
+        })
     }
 
     fn rotate_with(&mut self, reopen: impl FnOnce(&Path) -> io::Result<File>) -> Result<()> {
@@ -301,7 +312,13 @@ fn compress_file(src: &Path, dst: &Path) -> io::Result<()> {
 
     let result = (|| {
         let mut input = File::open(src)?;
-        let mut encoder = GzEncoder::new(File::create(&tmp)?, Compression::default());
+        let out = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        let mut encoder = GzEncoder::new(out, Compression::default());
         io::copy(&mut input, &mut encoder)?;
         encoder.finish()?.sync_all()?;
         fs::rename(&tmp, dst)?;
@@ -644,10 +661,20 @@ impl ScrubbingLineSplitter {
             .max_len
             .saturating_sub(1)
             .min(MAX_LINE_BYTES / 2);
+        let ranges = self.scrubber.ranges(text);
         let mut split = text.floor_char_boundary(valid_len.saturating_sub(overlap));
-        for range in self.scrubber.ranges(text) {
-            if range.start < split && range.end > split {
-                split = range.end;
+        // Move split strictly backward when a secret crosses it so we never consume prefix
+        // bytes of a second overlapping secret extending past the current buffer.
+        loop {
+            let mut moved = false;
+            for range in &ranges {
+                if range.start < split && range.end > split {
+                    split = text.floor_char_boundary(range.start);
+                    moved = true;
+                }
+            }
+            if !moved || split == 0 {
+                break;
             }
         }
         if split == 0 {
@@ -1524,5 +1551,64 @@ mod line_prefix_tests {
         assert!(has_time_prefix("[2026-12-10 12:34:56.000] "));
         assert!(!has_time_prefix("[2026-12-10 12:34:56] "));
         assert!(!has_time_prefix("[2026-12-10T12:34:56.000] "));
+    }
+
+    #[test]
+    fn oversized_line_with_overlapping_secrets_across_64k_boundary_does_not_leak() {
+        let secret_a = "AAAA_OVERLAP_BRIDGE_1111";
+        let secret_b = "BRIDGE_1111_SECOND_SECRET_ZZZZ";
+        let scrubber = Arc::new(CaptureScrubber::new(vec![
+            secret_a.as_bytes().to_vec(),
+            secret_b.as_bytes().to_vec(),
+        ]));
+        let mut splitter = ScrubbingLineSplitter::new(scrubber);
+        let overlap = secret_b.len() - 1;
+        let initial_split = MAX_LINE_BYTES - overlap;
+
+        // Place secret_a so it starts just before initial_split and ends after initial_split,
+        // overlapping with secret_b which continues across the 64 KiB boundary.
+        let start_a = initial_split - 8;
+        let mut payload = vec![b'x'; start_a];
+        payload.extend_from_slice(b"AAAA_OVERLAP_BRIDGE_1111_SECOND_SECRET_ZZZZ");
+        // Pad with a few more bytes so the combined overlapping secrets straddle MAX_LINE_BYTES.
+        payload.extend_from_slice(b"tail\n");
+        // Ensure start_a + len("AAAA_OVERLAP_BRIDGE_1111") > initial_split and total > MAX_LINE_BYTES.
+        assert!(start_a + secret_a.len() > initial_split);
+        assert!(payload.len() > MAX_LINE_BYTES);
+
+        let mut emitted = Vec::new();
+        splitter.push(&payload, &mut |line| emitted.push(line));
+        splitter.finish(&mut |line| emitted.push(line));
+
+        let joined = emitted.join("");
+        assert!(!joined.contains("AAAA_OVERLAP"), "secret_a leaked: {joined}");
+        assert!(!joined.contains("SECOND_SECRET_ZZZZ"), "secret_b leaked: {joined}");
+        assert!(!joined.contains("BRIDGE_1111"), "shared overlap leaked: {joined}");
+        assert!(joined.contains("tail"), "benign suffix lost: {joined}");
+    }
+
+    #[test]
+    fn log_writer_creates_active_rotated_and_compressed_files_with_0600_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("private.log");
+        let cfg = RotationConfig {
+            max_size_bytes: 64,
+            max_files: 3,
+            compress: true,
+        };
+        let mut writer = LogWriter::new(path.clone(), cfg).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+
+        writer.write_line(&"a".repeat(80)).unwrap();
+        writer.wait_for_compression();
+        writer.write_line(&"b".repeat(80)).unwrap();
+        writer.wait_for_compression();
+
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let gz1 = rotated_path(&path, 1, ".gz");
+        assert!(gz1.exists());
+        assert_eq!(fs::metadata(&gz1).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }

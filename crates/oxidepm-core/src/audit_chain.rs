@@ -107,133 +107,221 @@ fn recovery_continues(next: &[u8], previous: Option<(u64, &str)>) -> bool {
         return false;
     };
     match previous {
-        Some((previous_seq, text)) => {
-            previous_seq.checked_add(1) == Some(seq) && prev == link(text.as_bytes())
+        Some((previous_seq, previous_hash)) => {
+            previous_seq.checked_add(1) == Some(seq) && prev == previous_hash
         }
         // The interrupted write can be the first retained line. In that case the next
-        // complete line supplies the anchor, and first_break checks its hash format.
+        // complete line supplies the anchor, and the chain check validates its hash format.
         None => (seq == 1 && prev == GENESIS) || (seq > 1 && prev != GENESIS),
     }
 }
 
-/// Check raw audit lines ordered by file age and line number, retaining their LF if present.
-pub fn verify(lines: &[(String, usize, impl AsRef<[u8]>)]) -> Verdict {
-    let mut verdict = Verdict::default();
-    let mut records = Vec::new();
-    let mut sources = Vec::new();
-    let mut previous = None;
-    let mut first_problem = None;
-    let mut previous_was_torn = false;
+struct PendingTorn {
+    file: String,
+    line: usize,
+    complete: bool,
+    marked: bool,
+}
 
-    for (index, (file, line, bytes)) in lines.iter().enumerate() {
-        let at = |seq| Location {
-            file: file.clone(),
-            line: *line,
-            seq,
+/// Streaming O(1)-memory verifier for an audit file series ordered oldest first.
+pub struct ChainVerifier {
+    verdict: Verdict,
+    previous: Option<(String, usize, u64)>,
+    previous_hash: Option<String>,
+    chained: bool,
+    pending_torn: Option<PendingTorn>,
+    previous_was_torn: bool,
+    expect_head: Option<String>,
+    checkpoint_match: Option<(String, usize, usize)>,
+}
+
+impl ChainVerifier {
+    pub fn new(expect_head: Option<&str>) -> Self {
+        Self {
+            verdict: Verdict::default(),
+            previous: None,
+            previous_hash: None,
+            chained: false,
+            pending_torn: None,
+            previous_was_torn: false,
+            expect_head: expect_head.map(str::to_ascii_lowercase),
+            checkpoint_match: None,
+        }
+    }
+
+    fn report(&mut self, file: &str, line: usize, seq: Option<u64>, reason: &'static str) {
+        self.verdict.broken.get_or_insert_with(|| Break {
+            at: Location {
+                file: file.to_owned(),
+                line,
+                seq,
+            },
+            reason,
+        });
+    }
+
+    fn resolve_pending_torn(&mut self, next_file: &str, next_bytes: Option<&[u8]>) {
+        let Some(torn) = self.pending_torn.take() else {
+            return;
         };
-        let mut report = |seq, reason| {
-            first_problem.get_or_insert_with(|| {
-                (
-                    index,
-                    Break {
-                        at: at(seq),
-                        reason,
-                    },
-                )
+        if !torn.complete && torn.file == next_file {
+            self.report(&torn.file, torn.line, None, "missing newline inside audit file");
+        } else if torn.marked {
+            let anchor = self
+                .previous
+                .as_ref()
+                .zip(self.previous_hash.as_deref())
+                .map(|((_, _, seq), hash)| (*seq, hash));
+            let continues = next_bytes.is_some_and(|b| recovery_continues(b, anchor));
+            if !continues {
+                self.report(
+                    &torn.file,
+                    torn.line,
+                    None,
+                    "torn write recovery does not continue the chain",
+                );
+            } else {
+                self.verdict.torn_writes.push(TornWrite {
+                    file: torn.file,
+                    line: torn.line,
+                    recovered: true,
+                });
+            }
+        } else {
+            self.verdict.torn_writes.push(TornWrite {
+                file: torn.file,
+                line: torn.line,
+                recovered: false,
             });
-        };
-        let bytes = bytes.as_ref();
+        }
+    }
+
+    /// Record a line that exceeded the reader's maximum line cap without buffering it.
+    pub fn push_oversized(&mut self, file: &str, line: usize) {
+        self.resolve_pending_torn(file, None);
+        self.previous_was_torn = false;
+        self.report(file, line, None, "line exceeds maximum length");
+    }
+
+    /// Feed the next raw line (retaining its trailing LF if present).
+    pub fn push(&mut self, file: &str, line: usize, bytes: &[u8]) {
+        self.resolve_pending_torn(file, Some(bytes));
+
         let complete = bytes.strip_suffix(b"\n");
         let marked = bytes.ends_with(TORN_WRITE_SUFFIX);
         if complete.is_none() || marked {
-            let next = lines.get(index + 1);
-            if previous_was_torn {
-                report(None, "consecutive torn writes");
-            } else if complete.is_none() && next.is_some_and(|next| next.0 == *file) {
-                report(None, "missing newline inside audit file");
+            if self.previous_was_torn {
+                self.report(file, line, None, "consecutive torn writes");
             } else {
-                let recovered = marked && next.is_some();
-                let anchor = previous
-                    .zip(records.last())
-                    .map(|((_, _, seq), &text)| (seq, text));
-                if recovered
-                    && !next.is_some_and(|next| recovery_continues(next.2.as_ref(), anchor))
-                {
-                    report(None, "torn write recovery does not continue the chain");
-                } else {
-                    verdict.torn_writes.push(TornWrite {
-                        file: file.clone(),
-                        line: *line,
-                        recovered,
-                    });
-                }
+                self.pending_torn = Some(PendingTorn {
+                    file: file.to_owned(),
+                    line,
+                    complete: complete.is_some(),
+                    marked,
+                });
             }
-            previous_was_torn = true;
-            continue;
+            self.previous_was_torn = true;
+            return;
         }
-        previous_was_torn = false;
+        self.previous_was_torn = false;
 
         let Some((text, value)) = complete.and_then(|bytes| {
             let text = std::str::from_utf8(bytes).ok()?;
             let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
             Some((text, value))
         }) else {
-            report(None, "invalid JSON");
-            continue;
+            self.report(file, line, None, "invalid JSON");
+            return;
         };
         let Some(seq) = value["seq"].as_u64() else {
-            report(None, "invalid or missing sequence number");
-            continue;
+            self.report(file, line, None, "invalid or missing sequence number");
+            return;
         };
-        if let Some((previous_file, _, previous_seq)) = previous {
-            if previous_file == file && u64::checked_add(previous_seq, 1) != Some(seq) {
-                report(Some(seq), "sequence gap");
+        if let Some((_, _, previous_seq)) = &self.previous {
+            if u64::checked_add(*previous_seq, 1) != Some(seq) {
+                self.report(file, line, Some(seq), "sequence gap");
             }
         }
 
+        // Validate hash-chain link in the same streaming pass.
+        match chain_fields(text) {
+            Some(fields) => {
+                if let Some(prev) = fields.prev {
+                    if prev.len() != GENESIS.len()
+                        || !prev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                        || self
+                            .previous_hash
+                            .as_deref()
+                            .is_some_and(|expected| expected != prev)
+                    {
+                        self.report(file, line, Some(seq), "previous hash does not match");
+                    }
+                    self.chained = true;
+                } else if self.chained {
+                    self.report(file, line, Some(seq), "previous hash does not match");
+                }
+            }
+            None => {
+                self.report(file, line, Some(seq), "previous hash does not match");
+            }
+        }
+
+        let hash = link(text.as_bytes());
         let ts = value["ts"].as_str().map(str::to_owned);
-        if records.is_empty() {
-            verdict.first_ts.clone_from(&ts);
-            verdict.window_starts_after_rotation = value["prev"]
+        if self.verdict.lines == 0 {
+            self.verdict.first_ts.clone_from(&ts);
+            self.verdict.window_starts_after_rotation = value["prev"]
                 .as_str()
                 .map_or(seq > 1, |prev| prev != GENESIS);
         }
-        verdict.last_ts = ts;
-        previous = Some((file, *line, seq));
-        records.push(text);
-        sources.push((index, seq));
-    }
-
-    if let Some(position) = first_break(&records) {
-        let (index, seq) = sources[position - 1];
-        if first_problem
-            .as_ref()
-            .is_none_or(|(earlier, _)| index < *earlier)
+        if self
+            .expect_head
+            .as_deref()
+            .is_some_and(|prefix| hash.starts_with(prefix))
         {
-            let (file, line, _) = &lines[index];
-            first_problem = Some((
-                index,
-                Break {
-                    at: Location {
-                        file: file.clone(),
-                        line: *line,
-                        seq: Some(seq),
-                    },
-                    reason: "previous hash does not match",
-                },
-            ));
+            self.checkpoint_match = Some((file.to_owned(), line, self.verdict.lines));
         }
+        self.verdict.last_ts = ts;
+        self.verdict.lines += 1;
+        self.previous = Some((file.to_owned(), line, seq));
+        self.previous_hash = Some(hash);
     }
 
-    verdict.lines = records.len();
-    verdict.head = records.last().map(|text| link(text.as_bytes()));
-    verdict.last_record = previous.map(|(file, line, seq)| Location {
-        file: file.clone(),
-        line,
-        seq: Some(seq),
-    });
-    verdict.broken = first_problem.map(|(_, broken)| broken);
-    verdict
+    /// Finalize verification at EOF, returning the verdict and optional matched checkpoint
+    /// `(file, line, following_records)`.
+    pub fn finish(mut self) -> (Verdict, Option<(String, usize, usize)>) {
+        if let Some(torn) = self.pending_torn.take() {
+            self.verdict.torn_writes.push(TornWrite {
+                file: torn.file,
+                line: torn.line,
+                recovered: false,
+            });
+        }
+        self.verdict.head = self.previous_hash;
+        self.verdict.last_record = self.previous.map(|(file, line, seq)| Location {
+            file,
+            line,
+            seq: Some(seq),
+        });
+        let checkpoint = if self.verdict.broken.is_none() {
+            self.checkpoint_match.map(|(file, line, index)| {
+                let following = self.verdict.lines.saturating_sub(index + 1);
+                (file, line, following)
+            })
+        } else {
+            None
+        };
+        (self.verdict, checkpoint)
+    }
+}
+
+/// Check raw audit lines ordered by file age and line number, retaining their LF if present.
+pub fn verify(lines: &[(String, usize, impl AsRef<[u8]>)]) -> Verdict {
+    let mut verifier = ChainVerifier::new(None);
+    for (file, line, bytes) in lines {
+        verifier.push(file, *line, bytes.as_ref());
+    }
+    verifier.finish().0
 }
 
 #[cfg(test)]

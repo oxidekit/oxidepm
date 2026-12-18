@@ -217,10 +217,16 @@ impl ApprovalAudit {
     }
 }
 
+/// Maximum PIDs kept inline in a `reap` audit record before counting the rest in `pids_more`.
+const MAX_REAP_PIDS: usize = 64;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReapAudit {
     pub method: String,
     pub pids: Vec<u32>,
+    /// How many more PIDs were omitted from `pids` to stay within [`MAX_LINE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pids_more: Option<u64>,
     /// Discovery sources in the same order as `pids`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<ReapVia>,
@@ -385,6 +391,7 @@ pub const ALLOWED_KEYS: &[&str] = &[
     "reap",
     "method",
     "pids",
+    "pids_more",
     "list",
     "approval",
     "approval_id",
@@ -483,6 +490,17 @@ impl Record {
             record.targets_more = Some(record.targets_more.unwrap_or(0) + 1);
             line = serde_json::to_string(&record).unwrap_or_default();
         }
+        while line.len() > MAX_LINE {
+            let Some(reap) = record.reap.as_mut().filter(|r| !r.pids.is_empty()) else {
+                break;
+            };
+            reap.pids.pop();
+            if reap.via.len() > reap.pids.len() {
+                reap.via.truncate(reap.pids.len());
+            }
+            reap.pids_more = Some(reap.pids_more.unwrap_or(0) + 1);
+            line = serde_json::to_string(&record).unwrap_or_default();
+        }
         if line.len() > MAX_LINE {
             // Nothing left to drop: the strings are the problem. Cut them to a fraction.
             for field in [
@@ -533,6 +551,16 @@ impl Record {
                 target.name = truncate_chars(&target.name, MAX_NAME_CHARS);
             }
         }
+        if let Some(reap) = self.reap.as_mut() {
+            if reap.pids.len() > MAX_REAP_PIDS {
+                let extra = (reap.pids.len() - MAX_REAP_PIDS) as u64;
+                reap.pids.truncate(MAX_REAP_PIDS);
+                reap.pids_more = Some(reap.pids_more.unwrap_or(0) + extra);
+            }
+            if reap.via.len() > reap.pids.len() {
+                reap.via.truncate(reap.pids.len());
+            }
+        }
     }
 }
 
@@ -564,19 +592,20 @@ fn recover_tail(dir: &Path, file: &str, max_files: usize) -> (u64, String) {
             rotated_name(file, index)
         };
         let path = dir.join(name);
-        // only a regular file: opening a named pipe nobody writes to would block the boot
-        if !std::fs::metadata(&path)
-            .map(|m| m.is_file())
-            .unwrap_or(false)
-        {
+        let Ok(mut f) = OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(&path)
+        else {
+            continue;
+        };
+        let Ok(meta) = f.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
             continue;
         }
-        let Ok(mut f) = File::open(path) else {
-            continue;
-        };
-        let Ok(len) = f.metadata().map(|m| m.len()) else {
-            continue;
-        };
+        let len = meta.len();
         let take = len.min(4 * MAX_LINE as u64 * 4);
         if f.seek(SeekFrom::Start(len - take)).is_err() {
             continue;
@@ -1045,15 +1074,21 @@ impl Writer {
         }
         let path = dir.join(&self.config.file);
         let mut file = OpenOptions::new()
+            .read(true)
             .append(true)
             .create(true)
             .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
             .open(&path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a regular file", path.display()));
+        }
+        let size = meta.len();
         // Keep the interrupted bytes and mark them before appending the next record. A bare
         // newline could turn a partial write that parses as JSON into an apparent record.
-        if size > 0 && !ends_with_newline(&path) {
+        if size > 0 && !file_ends_with_newline(&mut file, size) {
             file.write_all(TORN_WRITE_SUFFIX)
                 .map_err(|e| e.to_string())?;
         }
@@ -1089,18 +1124,12 @@ impl Writer {
     }
 }
 
-fn ends_with_newline(path: &Path) -> bool {
-    let Ok(mut f) = File::open(path) else {
-        return true;
-    };
-    let Ok(len) = f.metadata().map(|m| m.len()) else {
-        return true;
-    };
-    if len == 0 || f.seek(SeekFrom::Start(len - 1)).is_err() {
+fn file_ends_with_newline(file: &mut File, len: u64) -> bool {
+    if len == 0 || file.seek(SeekFrom::Start(len - 1)).is_err() {
         return true;
     }
     let mut last = [0u8; 1];
-    f.read_exact(&mut last)
+    file.read_exact(&mut last)
         .map(|_| last[0] == b'\n')
         .unwrap_or(true)
 }
@@ -1608,6 +1637,7 @@ impl Audit {
                 method: crate::supervisor::reap_method(entry.map_or(&[], std::slice::from_ref))
                     .into(),
                 pids: entry.map_or_else(Vec::new, |job| job.pids.clone()),
+                pids_more: None,
                 via: entry.map_or_else(Vec::new, |job| {
                     job.processes.iter().map(|p| p.via).collect()
                 }),
@@ -2143,6 +2173,7 @@ mod tests {
         r.reap = Some(ReapAudit {
             method: "pgid/session scan".into(),
             pids: vec![123],
+            pids_more: Some(1),
             via: vec![ReapVia::Scan],
             list: false,
         });
@@ -2786,5 +2817,57 @@ mod tests {
             (Some(7), Some("status"))
         );
         assert_eq!(lines[0]["actor"]["pid"], 1);
+    }
+
+    #[test]
+    fn large_reap_record_is_capped_within_max_line_and_keeps_via_aligned() {
+        let mut record = Record::new(Phase::Decision);
+        record.seq = 1;
+        record.prev = Some(GENESIS.to_string());
+        record.reap = Some(ReapAudit {
+            method: "cgroup".into(),
+            pids: (1000..6000).collect(),
+            pids_more: None,
+            via: vec![ReapVia::Cgroup; 5000],
+            list: false,
+        });
+        let line = record.to_line();
+        assert!(line.len() <= MAX_LINE, "len={}", line.len());
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let pids = parsed["reap"]["pids"].as_array().unwrap();
+        let via = parsed["reap"]["via"].as_array().unwrap();
+        assert!(pids.len() <= MAX_REAP_PIDS);
+        assert_eq!(pids.len(), via.len());
+        assert_eq!(
+            pids.len() as u64 + parsed["reap"]["pids_more"].as_u64().unwrap(),
+            5000
+        );
+    }
+
+    #[tokio::test]
+    async fn writer_and_recover_tail_refuse_symlinked_audit_file() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("audit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let outside = tmp.path().join("outside.jsonl");
+        std::fs::write(
+            &outside,
+            format!("{{\"v\":1,\"seq\":99,\"prev\":\"{GENESIS}\",\"ts\":\"2026-11-02T10:00:00.000Z\",\"phase\":\"note\"}}\n"),
+        )
+        .unwrap();
+        symlink(&outside, dir.join("audit.jsonl")).unwrap();
+
+        // recover_tail must ignore the symlink instead of trusting its seq.
+        assert_eq!(recover_tail(&dir, "audit.jsonl", 5), (0, GENESIS.to_string()));
+
+        // ensure_open must fail rather than writing through the symlink.
+        let writer = AuditWriter::start(fast(&dir));
+        let err = writer
+            .write_acked(Record::new(Phase::Note), Duration::from_secs(2))
+            .await;
+        assert_eq!(err, Err(WriteError::Failed));
+        writer.close(Duration::from_secs(2)).await;
     }
 }

@@ -4,14 +4,19 @@
 
 use oxidepm_time::Timestamp;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::audit_chain::{self, Break, Location, TornWrite, Verdict};
+use crate::audit_chain::{self, Break, ChainVerifier, Location, TornWrite, Verdict};
 use crate::constants::AUDIT_MAX_FILES;
+
+/// Maximum bytes buffered for a single audit line when streaming files.
+const MAX_LINE_BYTES: usize = 64 * 1024;
+/// Maximum recent matching request IDs remembered for pairing `result` lines during streaming `tail`.
+const MAX_WANTED_REQS: usize = 8192;
 
 /// One raw line from an audit file series: `(file_name, one_based_line_number, bytes_with_lf)`.
 pub type RawLine = (String, usize, Vec<u8>);
@@ -138,16 +143,64 @@ fn absent_if_missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-/// Read retained files oldest first, keeping their line numbers and exact bytes.
-pub fn read_series_raw(dir: &Path, file: &str) -> Result<Vec<RawLine>, AuditReadError> {
-    read_series_raw_inner(dir, file, |_| {}).map(|(lines, _)| lines)
+enum LineRead {
+    Eof,
+    Line(Vec<u8>),
+    Oversized,
 }
 
-fn read_series_raw_inner(
+/// Read up to `cap` bytes of the next LF-delimited line without unbounded memory allocation.
+/// If a line exceeds `cap`, the remainder up to the next LF (or EOF) is discarded in bounded chunks.
+fn read_line_bounded(reader: &mut BufReader<File>, cap: usize) -> io::Result<LineRead> {
+    let mut out = Vec::new();
+    let mut oversized = false;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(if oversized {
+                LineRead::Oversized
+            } else if out.is_empty() {
+                LineRead::Eof
+            } else {
+                LineRead::Line(out)
+            });
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if !oversized {
+                if out.len() + take > cap {
+                    oversized = true;
+                    out.clear();
+                } else {
+                    out.extend_from_slice(&buf[..take]);
+                }
+            }
+            reader.consume(take);
+            return Ok(if oversized {
+                LineRead::Oversized
+            } else {
+                LineRead::Line(out)
+            });
+        }
+        let len = buf.len();
+        if !oversized {
+            if out.len() + len > cap {
+                oversized = true;
+                out.clear();
+            } else {
+                out.extend_from_slice(buf);
+            }
+        }
+        reader.consume(len);
+    }
+}
+
+/// Open the retained series files oldest first, retrying if a rotation moved files mid-open.
+fn open_series_stable(
     dir: &Path,
     file: &str,
     mut after_open: impl FnMut(&[PathBuf]),
-) -> Result<(Vec<RawLine>, u32), AuditReadError> {
+) -> Result<(Vec<(String, PathBuf, File)>, u32), AuditReadError> {
     let paths: Vec<PathBuf> = series_names(file).map(|name| dir.join(name)).collect();
     for _ in 0..3 {
         let mut opened = Vec::with_capacity(paths.len());
@@ -207,29 +260,46 @@ fn read_series_raw_inner(
         if !stable {
             continue;
         }
-        let files_checked = opened.iter().filter(|file| file.is_some()).count() as u32;
-        let mut lines = Vec::new();
-        for ((name, path), file) in series_names(file).zip(&paths).zip(opened) {
-            let Some(file) = file else { continue };
-            let mut reader = BufReader::new(file);
-            for line in 1.. {
-                let mut bytes = Vec::new();
-                let count =
-                    reader
-                        .read_until(b'\n', &mut bytes)
-                        .map_err(|source| AuditReadError::Io {
-                            path: path.clone(),
-                            source,
-                        })?;
-                if count == 0 {
-                    break;
-                }
-                lines.push((name.clone(), line, bytes));
+        let mut files = Vec::new();
+        for ((name, path), file) in series_names(file).zip(paths).zip(opened) {
+            if let Some(file) = file {
+                files.push((name, path, file));
             }
         }
-        return Ok((lines, files_checked));
+        let files_checked = files.len() as u32;
+        return Ok((files, files_checked));
     }
     Err(AuditReadError::Rotated)
+}
+
+/// Read retained files oldest first, keeping their line numbers and exact bytes.
+pub fn read_series_raw(dir: &Path, file: &str) -> Result<Vec<RawLine>, AuditReadError> {
+    read_series_raw_inner(dir, file, |_| {}).map(|(lines, _)| lines)
+}
+
+fn read_series_raw_inner(
+    dir: &Path,
+    file: &str,
+    after_open: impl FnMut(&[PathBuf]),
+) -> Result<(Vec<RawLine>, u32), AuditReadError> {
+    let (files, files_checked) = open_series_stable(dir, file, after_open)?;
+    let mut lines = Vec::new();
+    for (name, path, file) in files {
+        let mut reader = BufReader::new(file);
+        for line in 1.. {
+            match read_line_bounded(&mut reader, MAX_LINE_BYTES).map_err(|source| {
+                AuditReadError::Io {
+                    path: path.clone(),
+                    source,
+                }
+            })? {
+                LineRead::Eof => break,
+                LineRead::Line(bytes) => lines.push((name.clone(), line, bytes)),
+                LineRead::Oversized => lines.push((name.clone(), line, Vec::new())),
+            }
+        }
+    }
+    Ok((lines, files_checked))
 }
 
 /// Filter lines, keeping matching requests and their paired result lines.
@@ -271,8 +341,8 @@ pub fn select(lines: Vec<Value>, filter: &Filter, tail: usize) -> Vec<Value> {
     kept
 }
 
-/// Read the series, apply `filter`, then keep the newest records within both `limit` and
-/// `max_bytes` (each record counted as its compact JSON length plus one byte for newline).
+/// Stream the series line by line, apply `filter`, and keep the newest records within both
+/// `limit` and `max_bytes` (each record counted as its compact JSON length plus one byte for LF).
 pub fn tail(
     dir: &Path,
     file: &str,
@@ -280,37 +350,82 @@ pub fn tail(
     limit: usize,
     max_bytes: usize,
 ) -> Result<TailReport, AuditReadError> {
-    let raw = read_series_raw(dir, file)?;
-    let parsed: Vec<Value> = raw
-        .into_iter()
-        .filter_map(|(_, _, bytes)| {
-            let complete = bytes.strip_suffix(b"\n")?;
-            serde_json::from_slice::<Value>(complete).ok()
-        })
-        .collect();
-    let mut kept = filter_lines(parsed, filter);
-    let matched = kept.len() as u64;
+    let (files, _) = open_series_stable(dir, file, |_| {})?;
+    let mut ring: VecDeque<(Value, usize)> = VecDeque::new();
+    let mut ring_bytes = 0usize;
+    let mut matched = 0u64;
     let mut truncated = false;
-    if kept.len() > limit {
-        kept.drain(..kept.len() - limit);
-        truncated = true;
-    }
-    let mut used = 0usize;
-    let mut keep = 0usize;
-    for line in kept.iter().rev() {
-        let size = serde_json::to_string(line).map_or(0, |s| s.len() + 1);
-        if used.saturating_add(size) > max_bytes {
-            break;
+    let mut wanted_set: HashSet<String> = HashSet::new();
+    let mut wanted_order: VecDeque<String> = VecDeque::new();
+    let open_filter = filter.is_open();
+
+    for (_, path, file) in files {
+        let mut reader = BufReader::new(file);
+        loop {
+            let bytes = match read_line_bounded(&mut reader, MAX_LINE_BYTES).map_err(|source| {
+                AuditReadError::Io {
+                    path: path.clone(),
+                    source,
+                }
+            })? {
+                LineRead::Eof => break,
+                LineRead::Oversized => continue,
+                LineRead::Line(bytes) => bytes,
+            };
+            let Some(complete) = bytes.strip_suffix(b"\n") else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_slice::<Value>(complete) else {
+                continue;
+            };
+            let keep = if open_filter {
+                filter.since_ok(&value)
+            } else if value["actor"].is_object() {
+                if filter.matches_request(&value) {
+                    if let Some(req) = value["req"].as_str() {
+                        if wanted_set.insert(req.to_owned()) {
+                            wanted_order.push_back(req.to_owned());
+                            if wanted_order.len() > MAX_WANTED_REQS {
+                                if let Some(evicted) = wanted_order.pop_front() {
+                                    wanted_set.remove(&evicted);
+                                }
+                            }
+                        }
+                    }
+                    filter.since_ok(&value)
+                } else {
+                    false
+                }
+            } else {
+                value["req"].as_str().is_some_and(|r| wanted_set.contains(r))
+                    && filter.since_ok(&value)
+            };
+            if !keep {
+                continue;
+            }
+            matched += 1;
+            let size = serde_json::to_string(&value).map_or(0, |s| s.len() + 1);
+            if limit == 0 || size > max_bytes {
+                ring.clear();
+                ring_bytes = 0;
+                truncated = true;
+                continue;
+            }
+            ring.push_back((value, size));
+            ring_bytes = ring_bytes.saturating_add(size);
+            while ring.len() > limit || ring_bytes > max_bytes {
+                if let Some((_, dropped_size)) = ring.pop_front() {
+                    ring_bytes = ring_bytes.saturating_sub(dropped_size);
+                    truncated = true;
+                } else {
+                    break;
+                }
+            }
         }
-        used += size;
-        keep += 1;
     }
-    if keep < kept.len() {
-        kept.drain(..kept.len() - keep);
-        truncated = true;
-    }
+
     Ok(TailReport {
-        lines: kept,
+        lines: ring.into_iter().map(|(value, _)| value).collect(),
         matched,
         truncated,
     })
@@ -342,7 +457,7 @@ pub fn find_checkpoint<'a>(
         })
 }
 
-/// Verify the retained audit series, checking an optional checkpoint hash prefix (12..=32 hex).
+/// Verify the retained audit series in O(1) memory, checking an optional checkpoint hash prefix (12..=32 hex).
 pub fn verify_series(
     dir: &Path,
     file: &str,
@@ -354,16 +469,29 @@ pub fn verify_series(
     }) {
         return Err(AuditReadError::BadExpectHead);
     }
-    let (lines, files_checked) = read_series_raw_inner(dir, file, |_| {})?;
-    let mut verdict = audit_chain::verify(&lines);
-    let checkpoint = expect_head
-        .filter(|_| verdict.broken.is_none())
-        .and_then(|head| find_checkpoint(&lines, &verdict.torn_writes, &head.to_ascii_lowercase()))
-        .map(|(file, line, following)| Checkpoint {
-            file: file.to_owned(),
-            line,
-            following,
-        });
+    let (files, files_checked) = open_series_stable(dir, file, |_| {})?;
+    let mut verifier = ChainVerifier::new(expect_head);
+    for (name, path, f) in files {
+        let mut reader = BufReader::new(f);
+        for line_no in 1.. {
+            match read_line_bounded(&mut reader, MAX_LINE_BYTES).map_err(|source| {
+                AuditReadError::Io {
+                    path: path.clone(),
+                    source,
+                }
+            })? {
+                LineRead::Eof => break,
+                LineRead::Oversized => verifier.push_oversized(&name, line_no),
+                LineRead::Line(bytes) => verifier.push(&name, line_no, &bytes),
+            }
+        }
+    }
+    let (mut verdict, matched) = verifier.finish();
+    let checkpoint = matched.map(|(file, line, following)| Checkpoint {
+        file,
+        line,
+        following,
+    });
     let checkpoint_missing =
         expect_head.is_some() && verdict.broken.is_none() && checkpoint.is_none();
     let checkpoint_outside_window = checkpoint_missing && verdict.window_starts_after_rotation;
@@ -613,6 +741,35 @@ mod tests {
             read_series_raw(dir.path(), MAIN),
             Err(AuditReadError::NotRegular { .. })
         ));
+    }
+
+    #[test]
+    fn verify_series_detects_cross_file_sequence_gaps_and_oversized_lines() {
+        let dir = tempdir().unwrap();
+        let first = chained(1, GENESIS, "one");
+        // Sequence jumps from 1 in audit.1.jsonl to 3 in audit.jsonl even with a valid prev hash.
+        let jumped = chained(3, &link(first.as_bytes()), "three");
+        std::fs::write(dir.path().join("audit.1.jsonl"), format!("{first}\n")).unwrap();
+        std::fs::write(dir.path().join(MAIN), format!("{jumped}\n")).unwrap();
+
+        let report = verify_series(dir.path(), MAIN, None).unwrap();
+        let broken = report.verdict.broken.expect("cross-file sequence gap must fail");
+        assert_eq!(broken.at.file, MAIN);
+        assert_eq!(broken.at.line, 1);
+        assert_eq!(broken.at.seq, Some(3));
+        assert_eq!(broken.reason, "sequence gap");
+
+        // Oversized line (> 64 KiB) fails verification without unbounded allocation and is skipped by tail.
+        let dir2 = tempdir().unwrap();
+        let huge = format!("{{\"seq\":1,\"prev\":\"{GENESIS}\",\"ts\":\"{TS}\",\"text\":\"{}\"}}\n", "x".repeat(MAX_LINE_BYTES + 1024));
+        std::fs::write(dir2.path().join(MAIN), &huge).unwrap();
+        let report2 = verify_series(dir2.path(), MAIN, None).unwrap();
+        assert_eq!(
+            report2.verdict.broken.as_ref().map(|b| b.reason),
+            Some("line exceeds maximum length")
+        );
+        let tail_report = tail(dir2.path(), MAIN, &Filter::default(), 10, usize::MAX).unwrap();
+        assert!(tail_report.lines.is_empty());
     }
 }
 
