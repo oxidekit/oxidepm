@@ -294,6 +294,9 @@ struct PinnedBinary {
 // The runner owns each descriptor. The launch plan carries its pathname to the spawn site.
 static PINNED_BINARIES: Mutex<BTreeMap<RawFd, Weak<PinnedBinary>>> = Mutex::new(BTreeMap::new());
 
+/// Maximum size of a non-ELF executable (script or setuid binary) copied into a sealed memfd.
+const MAX_PINNED_MEMFD_BYTES: u64 = 32 * 1024 * 1024;
+
 impl PinnedBinary {
     fn new(source: &File, path: &Path) -> io::Result<Self> {
         if can_run_from_disk(source)? {
@@ -304,10 +307,17 @@ impl PinnedBinary {
             });
         }
 
+        let len = source.metadata()?.len();
+        if len > MAX_PINNED_MEMFD_BYTES {
+            return Err(io::Error::other(format!(
+                "the executable is too large to pin ({len} bytes; limit {MAX_PINNED_MEMFD_BYTES} bytes)"
+            )));
+        }
+
         let flags = MemFdCreateFlag::MFD_CLOEXEC | MemFdCreateFlag::MFD_ALLOW_SEALING;
         let mut file = File::from(memfd_create(c"oxidepm-app", flags)?);
         file.set_permissions(std::fs::Permissions::from_mode(0o500))?;
-        read_executable(source, &mut file)?;
+        read_executable_bounded(source, &mut file, Some(MAX_PINNED_MEMFD_BYTES))?;
         fcntl(
             file.as_raw_fd(),
             FcntlArg::F_ADD_SEALS(
@@ -399,10 +409,22 @@ fn can_run_from_disk(file: &File) -> io::Result<bool> {
     }
 }
 
-fn read_executable(source: &File, dest: &mut impl io::Write) -> io::Result<()> {
+fn read_executable_bounded(
+    source: &File,
+    dest: &mut impl io::Write,
+    max_bytes: Option<u64>,
+) -> io::Result<()> {
     // Open an independent read cursor so verification can reuse the pinned descriptor.
     let file = File::open(format!("/proc/self/fd/{}", source.as_raw_fd()))?;
     let before = file.metadata()?;
+    if let Some(limit) = max_bytes {
+        if before.len() > limit {
+            return Err(io::Error::other(format!(
+                "the executable is too large to pin ({} bytes; limit {limit} bytes)",
+                before.len()
+            )));
+        }
+    }
     let copied = io::copy(&mut (&file).take(before.len()), dest)?;
     let after = file.metadata()?;
     if copied != before.len() || file_stamp(&before) != file_stamp(&after) {
@@ -413,7 +435,7 @@ fn read_executable(source: &File, dest: &mut impl io::Write) -> io::Result<()> {
 
 fn executable_digest(file: &File) -> io::Result<[u8; 32]> {
     let mut digest = Sha256::new();
-    read_executable(file, &mut digest)?;
+    read_executable_bounded(file, &mut digest, None)?;
     Ok(digest.finalize().into())
 }
 
@@ -925,6 +947,20 @@ mod tests {
         );
         assert_eq!(std::fs::read(pinned.path()).unwrap(), b"first build");
         assert!(pinned.file.set_len(0).is_err());
+    }
+
+    #[test]
+    fn pinning_a_non_elf_executable_refuses_files_over_the_memfd_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.sh");
+        let file = File::create(&path).unwrap();
+        file.set_len(MAX_PINNED_MEMFD_BYTES + 1).unwrap();
+        drop(file);
+
+        let err = PinnedBinary::new(&File::open(&path).unwrap(), &path)
+            .err()
+            .expect("oversized non-ELF file must be refused");
+        assert!(err.to_string().contains("too large to pin"), "{err}");
     }
 
     #[test]

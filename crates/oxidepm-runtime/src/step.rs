@@ -65,7 +65,7 @@ pub struct CheckedStep {
     pub id: String,
     pub description: String,
     pub program: PathBuf,
-    invocation: Option<PathBuf>,
+    pub(crate) invocation: Option<PathBuf>,
     app_dir: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
@@ -141,14 +141,19 @@ fn resolve_program(
     }
 
     let actual = path.canonicalize().map_err(|_| unlisted())?;
-    // An invocation name can select a mode (for example, a Python virtual environment).
-    let invocation = rules
-        .programs
-        .iter()
-        .any(|p| p == name)
-        .then_some(path)
-        .filter(|_| may_capture(name));
     let mut matched = false;
+    // Prefer the PATH entry matching the requested basename when it points to the same binary,
+    // without ever returning an arbitrary caller-supplied path outside PATH as argv[0].
+    if rules.programs.iter().any(|p| p == name) {
+        if let Some(found) = lookup(name) {
+            if found.canonicalize().ok().as_ref() == Some(&actual) {
+                matched = true;
+                if may_capture(name) {
+                    return Ok((actual, Some(found)));
+                }
+            }
+        }
+    }
     for declared in &rules.programs {
         let Some(found) = lookup(declared) else {
             continue;
@@ -158,8 +163,7 @@ fn resolve_program(
         }
         matched = true;
         if may_capture(declared) {
-            let invocation = invocation.map_or(found, Path::to_path_buf);
-            return Ok((actual, Some(invocation)));
+            return Ok((actual, Some(found)));
         }
     }
     Err(if matched {
@@ -533,11 +537,27 @@ fn validate_plan_with_venv(
     let (program, invocation, executable) = if built {
         let (path, source) = check_built_binary(&plan.program, &spec.cwd, &app_dir)?;
         (path, None, Some(Arc::new(source)))
-    } else if let Some((path, invocation, file)) =
-        python_venv_path(&plan.program, spec, rules, &app_dir)
-            .and_then(|path| open_python_venv(&app_dir, path, venv).ok())
-    {
-        (path, Some(invocation), Some(Arc::new(file)))
+    } else if let Some(path) = python_venv_path(&plan.program, spec, rules, &app_dir) {
+        match open_python_venv(&app_dir, path, venv) {
+            Ok((path, invocation, file)) => (path, Some(invocation), Some(Arc::new(file))),
+            Err(_) if venv.target.is_some() => {
+                return invalid(format!(
+                    "plan: cannot verify virtual environment interpreter '{}'",
+                    plan.program
+                ));
+            }
+            Err(_) => {
+                let (program, invocation) = resolve_program(
+                    &plan.program,
+                    &app_dir,
+                    program_search_path(spec, daemon_env),
+                    rules,
+                    false,
+                    what,
+                )?;
+                (program, invocation, None)
+            }
+        }
     } else {
         let (program, invocation) = resolve_program(
             &plan.program,
@@ -615,6 +635,15 @@ fn open_python_venv(
     invocation: PathBuf,
     probe: &mut VenvProbe,
 ) -> std::io::Result<(PathBuf, PathBuf, File)> {
+    open_python_venv_for_uid(app_dir, invocation, probe, nix::unistd::geteuid().as_raw())
+}
+
+fn open_python_venv_for_uid(
+    app_dir: &Path,
+    invocation: PathBuf,
+    probe: &mut VenvProbe,
+    expected_uid: u32,
+) -> std::io::Result<(PathBuf, PathBuf, File)> {
     let invalid = || std::io::Error::other("cannot verify the virtual environment's interpreter");
     let directory = open_app_dir(app_dir)?;
     let bin = invocation
@@ -629,7 +658,11 @@ fn open_python_venv(
     open_beneath(&directory, bin, libc::O_DIRECTORY)?;
     let actual = invocation.canonicalize()?;
     let handle = if let Ok(local) = actual.strip_prefix(app_dir.join(bin)) {
-        open_beneath(&directory, &bin.join(local), 0)?
+        let handle = open_beneath(&directory, &bin.join(local), 0)?;
+        if handle.metadata()?.uid() != expected_uid {
+            return Err(invalid());
+        }
+        handle
     } else {
         let Some((device, inode)) = probe.identity else {
             if !actual.starts_with(app_dir) {
@@ -993,5 +1026,28 @@ mod tests {
             push_capped(&mut cap, &chunk, 1000);
         }
         assert_eq!(cap.len(), 1000);
+    }
+
+    #[test]
+    fn local_python_venv_binary_requires_matching_owner_uid() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = canonical_app_dir(dir.path()).unwrap();
+        let venv = app_dir.join(".venv");
+        let bin = venv.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "").unwrap();
+        let interpreter = bin.join("python3");
+        std::fs::copy(std::env::current_exe().unwrap(), &interpreter).unwrap();
+
+        let my_uid = nix::unistd::geteuid().as_raw();
+        let mut probe = VenvProbe::default();
+        assert!(open_python_venv_for_uid(&app_dir, interpreter.clone(), &mut probe, my_uid).is_ok());
+        assert!(open_python_venv_for_uid(
+            &app_dir,
+            interpreter,
+            &mut probe,
+            my_uid.wrapping_add(1)
+        )
+        .is_err());
     }
 }

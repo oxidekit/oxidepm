@@ -497,27 +497,76 @@ fn an_absolute_program_must_match_the_declared_program_on_path() {
 }
 
 #[test]
-fn an_absolute_plan_keeps_its_declared_invocation_name() {
+fn an_absolute_plan_uses_the_path_resolved_invocation_not_an_external_symlink() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let program = bin.join("tool3");
-    let alias = dir.path().join("tool");
+    let path_alias = bin.join("tool");
+    let external_alias = dir.path().join("external/bin/tool");
+    std::fs::create_dir_all(external_alias.parent().unwrap()).unwrap();
     std::fs::write(&program, "").unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::os::unix::fs::symlink(&program, &alias).unwrap();
+    std::os::unix::fs::symlink(&program, &path_alias).unwrap();
+    std::os::unix::fs::symlink(&program, &external_alias).unwrap();
     let rules = rules(&["tool", "tool3"], &[], &[]);
     let env = vec![("PATH".into(), bin.display().to_string())];
 
+    // A symlink outside PATH never becomes argv[0]; the trusted PATH-resolved entry is used.
     let checked = validate_plan_with(
-        &plan(alias.to_str().unwrap(), dir.path()),
+        &plan(external_alias.to_str().unwrap(), dir.path()),
         &spec(dir.path()),
         &rules,
         &env,
     )
     .unwrap();
     assert_eq!(checked.launch.program, program);
-    assert_eq!(checked.invocation, Some(alias));
+    assert_eq!(checked.invocation, Some(path_alias));
+
+    // The same applies to build steps.
+    let steps = validate_steps_with(
+        &[step("build", &[external_alias.to_str().unwrap()])],
+        &spec(dir.path()),
+        &rules,
+        &env,
+    )
+    .unwrap();
+    assert_eq!(steps[0].program, program);
+    assert_ne!(
+        steps[0].invocation.as_deref(),
+        Some(external_alias.as_path())
+    );
+}
+
+#[tokio::test]
+async fn a_symlinked_app_python_venv_resolves_through_the_venv_probe() {
+    let Some(python3) = ["/usr/bin/python3", "/bin/python3"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|p| p.is_file())
+    else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app_dir = dir.path().canonicalize().unwrap();
+    let venv = app_dir.join(".venv");
+    let bin = venv.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    let venv_python = bin.join("python3");
+    std::os::unix::fs::symlink(&python3, &venv_python).unwrap();
+
+    let app = spec(&app_dir);
+    let python_rules = rules(&["python3"], &["python3"], &[]);
+    let checked = validate_runtime_plan(
+        &plan(venv_python.to_str().unwrap(), &app_dir),
+        &app,
+        &python_rules,
+    )
+    .await
+    .unwrap();
+    assert_eq!(checked.invocation.as_deref(), Some(venv_python.as_path()));
+    assert!(checked.executable.is_some());
 }
 
 #[test]

@@ -578,7 +578,7 @@ impl GroupChild {
         let _ = kill_group(self.pgid, Signal::SIGTERM);
         let deadline = Instant::now() + SCRIPT_TERM_GRACE;
         while Instant::now() < deadline {
-            if self.has_exited()? && !script_group_has_live_children(self.pgid) {
+            if self.has_exited()? && !group_has_live_members(self.pgid) {
                 break;
             }
             tokio::time::sleep(POLL).await;
@@ -641,9 +641,9 @@ pub fn group_exists(pgid: i32) -> bool {
     pgid > 1 && !matches!(killpg(Pid::from_raw(pgid), None), Err(Errno::ESRCH))
 }
 
-fn script_group_has_live_children(pgid: i32) -> bool {
-    // The exited shell still belongs to this group, so killpg with signal 0 cannot tell
-    // whether anything needs the rest of the grace period.
+fn group_has_live_members(pgid: i32) -> bool {
+    // An exited, unreaped leader still belongs to this group, so killpg(pgid, 0) cannot tell
+    // whether any other process in the group still needs the rest of the grace period.
     let Ok(processes) = std::fs::read_dir("/proc") else {
         return true;
     };
@@ -681,42 +681,36 @@ pub struct Terminated {
 
 /// Stop a whole process group: SIGTERM to the group, wait until the leader has exited and the
 /// group is empty or `timeout` is up, then SIGKILL the group and reap the leader. Members that
-/// outlived the leader are killed too. The child is disarmed on return.
+/// outlived the leader are killed too. The leader stays unreaped until after any final SIGKILL so
+/// the kernel cannot reuse its PID/PGID before the kill lands. The child is disarmed on return.
 pub async fn terminate_group(child: &mut GroupChild, timeout: Duration) -> Terminated {
     let pgid = child.pgid;
     let _ = kill_group(pgid, Signal::SIGTERM);
 
     let deadline = Instant::now() + timeout;
-    let mut status = None;
+    let mut leader_exited = child.id().is_none();
+    let mut escalated = false;
     loop {
-        if status.is_none() {
-            status = child.try_wait().ok().flatten();
+        if !leader_exited {
+            leader_exited = matches!(child.has_exited(), Ok(true));
         }
-        if status.is_some() && !group_exists(pgid) {
-            child.disarm();
-            return Terminated {
-                status,
-                escalated: false,
-            };
+        if leader_exited && !group_has_live_members(pgid) {
+            break;
         }
         if Instant::now() >= deadline {
             let _ = kill_group(pgid, Signal::SIGKILL);
-            child.disarm();
+            escalated = true;
             break;
         }
         tokio::time::sleep(POLL).await;
     }
 
-    if status.is_none() {
-        status = match tokio::time::timeout(REAP_WAIT, child.wait()).await {
-            Ok(Ok(status)) => Some(status),
-            _ => None,
-        };
-    }
-    Terminated {
-        status,
-        escalated: true,
-    }
+    child.disarm();
+    let status = match tokio::time::timeout(REAP_WAIT, child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        _ => None,
+    };
+    Terminated { status, escalated }
 }
 
 /// When to end the process group of a shell script.
@@ -1315,5 +1309,79 @@ mod tests {
         assert!(std::fs::read_to_string(&inheriting)
             .unwrap()
             .contains("HOME="));
+    }
+
+    #[tokio::test]
+    async fn terminate_group_keeps_leader_unreaped_until_after_sigkill() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let m = marker(13);
+        let mut cmd = group_command("sh");
+        cmd.arg("-c").arg(format!(
+            "(trap '' TERM; touch {}; exec sleep {m}) & while [ ! -f {} ]; do sleep 0.01; done; exit 0",
+            ready.display(),
+            ready.display()
+        ));
+        let mut child = GroupChild::spawn(&mut cmd).unwrap();
+        let leader_pid = child.pid();
+        let started = Instant::now();
+        while !ready.is_file() {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Wait for the leader to exit while its TERM-ignoring child remains in the group.
+        while !child.has_exited().unwrap_or(false) {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Probe /proc/<leader_pid>/stat while terminate_group waits out its grace window:
+        // the leader must stay a zombie (unreaped) until the final SIGKILL lands.
+        let stat_path = PathBuf::from(format!("/proc/{leader_pid}/stat"));
+        let saw_zombie = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_missing_early = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observer = {
+            let saw_zombie = Arc::clone(&saw_zombie);
+            let saw_missing_early = Arc::clone(&saw_missing_early);
+            let done = Arc::clone(&done);
+            tokio::spawn(async move {
+                let observe_until = Instant::now() + Duration::from_millis(120);
+                while Instant::now() < observe_until && !done.load(Ordering::Relaxed) {
+                    match std::fs::read(&stat_path) {
+                        Ok(stat) => {
+                            let state = stat
+                                .iter()
+                                .rposition(|&b| b == b')')
+                                .and_then(|end| stat.get(end + 2))
+                                .copied();
+                            if state == Some(b'Z') {
+                                saw_zombie.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        Err(_) => {
+                            saw_missing_early.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+        };
+
+        let term = terminate_group(&mut child, Duration::from_millis(250)).await;
+        done.store(true, Ordering::Relaxed);
+        observer.await.unwrap();
+
+        assert!(term.escalated, "surviving member required SIGKILL");
+        assert_eq!(term.status.and_then(|s| s.code()), Some(0));
+        assert!(
+            saw_zombie.load(Ordering::Relaxed),
+            "leader must stay zombie during grace period"
+        );
+        assert!(
+            !saw_missing_early.load(Ordering::Relaxed),
+            "leader must not be reaped before final SIGKILL"
+        );
+        assert!(gone(&m).await, "surviving member must be killed");
     }
 }
