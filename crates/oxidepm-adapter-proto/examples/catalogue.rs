@@ -56,7 +56,7 @@ fn run(args: &[String]) -> Result<()> {
         [command, index, signature, key, previous] if command == "verify_pair" => {
             let body = read_limited(index, INDEX_MAX_BYTES)?;
             let signature = String::from_utf8(read_limited(signature, 4096)?)?;
-            let verified = verify_index(&body, &signature, &[public_key(key)?])?;
+            let verified = verify_index(&body, &signature, &public_keys(key)?)?;
             let expected = next_sequence(previous.parse()?)?;
             if verified.index.sequence != expected {
                 return Err(format!(
@@ -70,7 +70,7 @@ fn run(args: &[String]) -> Result<()> {
         [command, sums, signature, key, tag] if command == "verify_checksums" => {
             let body = read_limited(sums, 64 * 1024)?;
             let signature = String::from_utf8(read_limited(signature, 4096)?)?;
-            let signed = verify_minisign(&body, &signature, &[public_key(key)?])?;
+            let signed = verify_minisign(&body, &signature, &public_keys(key)?)?;
             if signed.trusted_comment != format!("oxidepm release checksums tag={tag}") {
                 return Err("release signature has an unexpected trusted comment".into());
             }
@@ -90,12 +90,18 @@ fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn public_key(key: &str) -> Result<IndexKey> {
-    Ok(IndexKey::parse(if key == "-" {
-        OFFICIAL_INDEX_KEYS[0]
-    } else {
-        key
-    })?)
+fn public_keys(key: &str) -> Result<Vec<IndexKey>> {
+    if key == "-" {
+        return OFFICIAL_INDEX_KEYS
+            .iter()
+            .map(|k| Ok(IndexKey::parse(k)?))
+            .collect();
+    }
+    let parts: Vec<&str> = key.split(',').map(str::trim).collect();
+    if parts.is_empty() || parts.iter().any(|p| p.is_empty()) {
+        return Err("expected one or more comma-separated public keys".into());
+    }
+    parts.into_iter().map(|k| Ok(IndexKey::parse(k)?)).collect()
 }
 
 fn read_limited(path: impl AsRef<Path>, max: usize) -> Result<Vec<u8>> {
@@ -449,4 +455,25 @@ fn write_index(index: &Index, path: &Path) -> Result<()> {
     Index::parse(&body)?;
     fs::write(path, body)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn official_key_selector_loads_all_official_keys_and_accepts_csv() {
+        let all = public_keys("-").unwrap();
+        assert_eq!(all.len(), OFFICIAL_INDEX_KEYS.len());
+        assert!(all.len() >= 2);
+
+        let csv = OFFICIAL_INDEX_KEYS.join(", ");
+        let parsed = public_keys(&csv).unwrap();
+        assert_eq!(parsed.len(), OFFICIAL_INDEX_KEYS.len());
+        assert_eq!(parsed[0].key_id, all[0].key_id);
+        assert_eq!(parsed[1].key_id, all[1].key_id);
+
+        assert!(public_keys("").is_err());
+        assert!(public_keys(&format!("{},", OFFICIAL_INDEX_KEYS[0])).is_err());
+    }
 }

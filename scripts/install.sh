@@ -36,7 +36,7 @@ valid_release_tag() {
     case "$1" in
         *[!A-Za-z0-9.-]*) return 1 ;;
     esac
-    printf '%s\n' "$1" | LC_ALL=C grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'
+    printf '%s\n' "$1" | LC_ALL=C grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+(\.[A-Za-z0-9]+)*)?$'
 }
 
 # Get latest version from GitHub
@@ -84,11 +84,7 @@ select_version() {
         v*) VERSION="$OXIDEPM_VERSION" ;;
         *) VERSION="v$OXIDEPM_VERSION" ;;
     esac
-    case "$VERSION" in
-        *[!A-Za-z0-9.-]*) error "Invalid release tag: $VERSION" ;;
-        v[0-9]*) ;;
-        *) error "Invalid release tag: $VERSION" ;;
-    esac
+    valid_release_tag "$VERSION" || error "Invalid release tag: $VERSION"
 }
 
 # Print the sha256 of a file (sha256sum on Linux, shasum on macOS)
@@ -181,12 +177,19 @@ install() {
     info "Installing to $INSTALL_DIR"
 
     if [ "$(id -u)" -eq 0 ]; then
+        [ -d "$INSTALL_DIR" ] || command install -d -m 0755 -o root -g root -- "$INSTALL_DIR"
         set -- install -m 0755 -o root -g root
-    elif [ -w "$INSTALL_DIR" ]; then
-        set -- install -m 0755
     else
-        warn "Need sudo to install to $INSTALL_DIR"
-        set -- sudo install -m 0755 -o root -g root
+        if [ ! -d "$INSTALL_DIR" ]; then
+            mkdir -p -- "$INSTALL_DIR" 2>/dev/null || true
+        fi
+        if [ -d "$INSTALL_DIR" ] && [ -w "$INSTALL_DIR" ]; then
+            set -- install -m 0755
+        else
+            warn "Need sudo to install to $INSTALL_DIR"
+            [ -d "$INSTALL_DIR" ] || sudo install -d -m 0755 -o root -g root -- "$INSTALL_DIR"
+            set -- sudo install -m 0755 -o root -g root
+        fi
     fi
 
     command "$@" -- "$TEMP_DIR/oxidepm" "$TEMP_DIR/oxidepmd" "$INSTALL_DIR/"
@@ -251,7 +254,7 @@ import_runtimes() {
     else
         warn "The runtimes were not imported. Run this when the reason above is dealt with:"
         warn "  $IMPORT"
-        warn "On a machine that cannot enforce the adapters' sandbox the command stops and says so; add --allow-unenforced if you accept that."
+        warn "On a machine that cannot enforce the adapters' sandbox, import them without --enable and enable each with: oxidepm adapter enable <name> --allow-unenforced"
     fi
 }
 

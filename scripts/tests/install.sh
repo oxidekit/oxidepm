@@ -160,3 +160,68 @@ for mode in user root sudo; do
     fi
     printf 'ok - installs executable binaries and readable adapters as %s\n' "$mode"
 done
+
+# Malformed explicit release tags must be refused before any download.
+for bad_tag in 'v1.0' 'v1.0.0-' 'v1.0.0-rc..1' '1.2.3/evil' 'v1.2.3;id'; do
+    status=0
+    HOME="$work/home" OXIDEPM_HOME="$work/oxidepm" OXIDEPM_VERSION="$bad_tag" \
+        INSTALL_DIR="$work/badtag/bin" TEST_INSTALL_MODE=user PATH="$work/bin:$PATH" \
+        sh "$root/scripts/install.sh" > "$work/badtag.log" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || ! grep -Fq 'Invalid release tag:' "$work/badtag.log"; then
+        printf 'Expected Invalid release tag refusal for %s; got exit %s\n' "$bad_tag" "$status" >&2
+        cat "$work/badtag.log" >&2
+        exit 1
+    fi
+done
+printf 'ok - rejects malformed OXIDEPM_VERSION tags\n'
+
+# Missing user-writable INSTALL_DIR must be created without sudo.
+if [ "$(id -u)" -ne 0 ]; then
+    missing_prefix="$work/fresh/nested/bin"
+    : > "$work/install-args"
+    if ! (
+        HOME="$work/home" OXIDEPM_HOME="$work/oxidepm" OXIDEPM_VERSION=v1.0.0 \
+            INSTALL_DIR="$missing_prefix" TEST_INSTALL_MODE=user PATH="$work/bin:$PATH" \
+            sh "$root/scripts/install.sh"
+    ) > "$work/missing.log" 2>&1; then
+        cat "$work/missing.log" >&2
+        exit 1
+    fi
+    test -x "$missing_prefix/oxidepm"
+    if grep -Fq 'sudo ' "$work/install-args"; then
+        printf '%s\n' 'Expected missing user-writable INSTALL_DIR to install without sudo' >&2
+        cat "$work/install-args" >&2
+        exit 1
+    fi
+    printf 'ok - creates missing user-writable INSTALL_DIR without sudo\n'
+fi
+
+# Failed runtime import must print the valid enable --allow-unenforced guidance.
+cat > "$work/files/oxidepm" <<'MOCK'
+#!/bin/sh
+if [ "${1-}" = adapter ]; then
+    printf '%s\n' 'sandbox enforcement unavailable' >&2
+    exit 1
+fi
+printf 'oxidepm 1.0.0\n'
+MOCK
+chmod 700 "$work/files/oxidepm"
+tar --owner=42424 --group=42425 -czf "$work/release/$archive" -C "$work/files" \
+    oxidepm oxidepmd oxidepm-sandbox share
+(cd "$work/release" && sha256sum "$archive" > checksums.txt)
+hint_prefix="$work/hint/bin"
+mkdir -p "$hint_prefix"
+if ! (
+    HOME="$work/home" OXIDEPM_HOME="$work/oxidepm" OXIDEPM_VERSION=v1.0.0 \
+        INSTALL_DIR="$hint_prefix" TEST_INSTALL_MODE=user PATH="$work/bin:$hint_prefix:$PATH" \
+        sh "$root/scripts/install.sh"
+) > "$work/hint.log" 2>&1; then
+    cat "$work/hint.log" >&2
+    exit 1
+fi
+grep -Fq 'oxidepm adapter enable <name> --allow-unenforced' "$work/hint.log" || {
+    printf '%s\n' 'Expected enable --allow-unenforced guidance when runtime import fails' >&2
+    cat "$work/hint.log" >&2
+    exit 1
+}
+printf 'ok - prints valid --allow-unenforced guidance on runtime import failure\n'

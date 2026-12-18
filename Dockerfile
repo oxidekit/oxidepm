@@ -26,7 +26,7 @@ COPY --from=builder /build/target/release/oxidepm-sandbox /usr/bin/oxidepm-sandb
 # The runtimes (node, npm, pnpm, yarn, python, go, rust, cargo) are adapters. A release carries
 # them with SHA256SUMS under share/oxidepm/adapters. Build with the release download URL to
 # have them in the image:
-#   docker build --build-arg ADAPTER_BUNDLE_URL=https://.../download/v0.4.0 -t oxidepm .
+#   docker build --build-arg ADAPTER_BUNDLE_URL=https://.../download/v0.6.0 -t oxidepm .
 # The image has no interpreter or toolchain of its own: add the ones your apps need. Then, once:
 #   docker exec <container> oxidepm adapter import --bundled --tag runtime --enable --yes
 ARG ADAPTER_BUNDLE_URL=""
@@ -47,8 +47,19 @@ RUN set -eu; \
          curl -fsSL "$base/checksums.txt" -o checksums.txt; \
          curl -fsSL "$base/checksums.txt.minisig" -o checksums.txt.minisig; \
          awk 'NR == 1 && $0 !~ /^untrusted comment: / { exit 1 } END { if (NR != 4) exit 1 }' checksums.txt.minisig; \
-         comment=$(minisign -V -H -Q -P 'RWQMeVEZKn2/BHzgJLldWbECE2BqKV4a0rmNXEzn5N0lxrSi/dDuFjHC' \
-             -m checksums.txt -x checksums.txt.minisig); \
+         verified=0; \
+         comment=""; \
+         for pk in \
+           'RWQMeVEZKn2/BHzgJLldWbECE2BqKV4a0rmNXEzn5N0lxrSi/dDuFjHC' \
+           'RWTuJOozYEG8Y1hYBqUF8CBncU1PUQgqfJ/hr6Zcwgt1cDwfeRrZh+q5'; do \
+           if comment=$(minisign -V -H -Q -P "$pk" -m checksums.txt -x checksums.txt.minisig 2>/dev/null); then \
+             verified=1; \
+             break; \
+           fi; \
+         done; \
+         if [ "$verified" -ne 1 ]; then \
+           echo "Release signature verification failed for $tag" >&2; exit 1; \
+         fi; \
          if [ "$comment" != "oxidepm release checksums tag=$tag" ]; then \
            echo "Release signature has an unexpected trusted comment for $tag" >&2; exit 1; \
          fi; \
