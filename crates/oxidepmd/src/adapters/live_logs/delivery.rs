@@ -7,9 +7,9 @@ use std::sync::{Arc, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_adapter_proto::messages::{method, LogBatchData, LogLine};
 use oxidepm_adapter_proto::Frame;
+use oxidepm_time::{Precision, SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -50,8 +50,8 @@ struct Batch {
     route: Arc<Subscription>,
     data: LogBatchData,
     deadline: Instant,
-    deadline_at: DateTime<Utc>,
-    sealed_at: Option<DateTime<Utc>>,
+    deadline_at: Timestamp,
+    sealed_at: Option<Timestamp>,
     // The wire length with the largest possible drop count, including the final LF.
     bytes: usize,
 }
@@ -64,8 +64,8 @@ impl Batch {
             route: Arc::clone(route),
             data: LogBatchData { lines: Vec::new() },
             deadline: now + BATCH_WAIT,
-            deadline_at: Utc::now()
-                + chrono::TimeDelta::milliseconds(BATCH_WAIT.as_millis() as i64),
+            deadline_at: Timestamp::now()
+                + SignedDuration::from_millis(BATCH_WAIT.as_millis() as i64),
             sealed_at: None,
             bytes: 0,
         }
@@ -85,7 +85,7 @@ impl Batch {
             at: self
                 .sealed_at
                 .unwrap_or(self.deadline_at)
-                .to_rfc3339_opts(SecondsFormat::Nanos, true),
+                .rfc3339(Precision::Nanos),
             app: Emitter {
                 id: self.app_id,
                 name: &self.app_name,
@@ -104,12 +104,12 @@ impl Batch {
         if let Some(frame) = self.encode(u64::MAX, limit) {
             self.bytes = frame.len();
             if self.data.lines.len() == BATCH_LINES {
-                self.sealed_at = Some(Utc::now());
+                self.sealed_at = Some(Timestamp::now());
             }
             true
         } else {
             self.data.lines.pop();
-            self.sealed_at = Some(Utc::now());
+            self.sealed_at = Some(Timestamp::now());
             false
         }
     }
@@ -461,7 +461,7 @@ mod tests {
         LogLine {
             stream: oxidepm_adapter_proto::messages::LogStream::Stdout,
             seq,
-            ts: DateTime::from_timestamp(1_765_000_000, 0).unwrap(),
+            ts: Timestamp::from_unix(1_765_000_000, 0).unwrap(),
             level: LogLevel::Unknown,
             line: text.to_owned(),
             untrusted: true,
@@ -701,7 +701,7 @@ mod tests {
         ));
         hub.publish_lifecycle(&LifecycleEvent {
             seq: 1,
-            at: Utc::now(),
+            at: chrono::Utc::now(),
             app_id: 1,
             app: Arc::from("service-app"),
             kind: LifecycleKind::Crashed,
@@ -735,7 +735,7 @@ mod tests {
 
     #[test]
     fn a_batch_is_stamped_with_nine_fraction_digits_and_lines_keep_their_own_times() {
-        let at = |secs: i64, nanos: u32| DateTime::from_timestamp(secs, nanos).unwrap();
+        let at = |secs: i64, nanos: u32| Timestamp::from_unix(secs, nanos).unwrap();
         let base = 1_796_906_096;
         let queue = queue();
         let (source, sub) = source(1, &queue);

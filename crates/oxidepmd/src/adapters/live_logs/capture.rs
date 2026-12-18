@@ -1,13 +1,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use oxidepm_adapter_proto::messages::{LogLevel, LogLine, LogStream};
 use oxidepm_core::redact::{
     contains_secret_match, expand_secret_values, scrub_message, scrub_secret_message,
 };
 use oxidepm_core::AppSpec;
 use oxidepm_logs::CaptureTap;
+use oxidepm_time::Timestamp;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
@@ -89,7 +89,7 @@ impl Launch {
                         routes,
                         stream,
                         seq,
-                        ts: Utc::now(),
+                        ts: Timestamp::now(),
                         input,
                     });
                     return;
@@ -112,7 +112,7 @@ pub(super) struct RawLine {
     routes: Routes,
     stream: LogStream,
     seq: u64,
-    ts: DateTime<Utc>,
+    ts: Timestamp,
     input: Buffer,
 }
 

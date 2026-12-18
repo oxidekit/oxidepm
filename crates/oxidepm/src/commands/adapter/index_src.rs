@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
 use oxidepm_adapter_proto::signing::verify_bundle_checksums;
 use oxidepm_adapter_proto::{
     manifest::Rule, official_keys, verify_index, Index, IndexKey, SignedBy, VerifiedIndex,
@@ -11,6 +10,7 @@ use oxidepm_adapter_proto::{
 };
 use oxidepm_core::release_bundle::{self, ReleaseBundle};
 use oxidepm_fetch::{fetch_bytes, FetchOpts};
+use oxidepm_time::Timestamp;
 
 use super::coded;
 
@@ -80,12 +80,15 @@ fn verify(bytes: Vec<u8>, sig: String, origin: String) -> Result<Fetched> {
         }
         coded(e.rule.error_code(), message)
     })?;
-    verified.index.check_fresh(Utc::now(), None).map_err(|e| {
-        coded(
-            e.rule.error_code(),
-            format!("the index from {origin}: {}", e.detail),
-        )
-    })?;
+    verified
+        .index
+        .check_fresh(Timestamp::now(), None)
+        .map_err(|e| {
+            coded(
+                e.rule.error_code(),
+                format!("the index from {origin}: {}", e.detail),
+            )
+        })?;
     Ok(Fetched {
         bytes,
         sig,

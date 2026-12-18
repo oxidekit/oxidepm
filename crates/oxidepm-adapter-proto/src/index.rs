@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use oxidepm_time::{Date, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::limits::INDEX_MAX_BYTES;
@@ -43,7 +43,7 @@ pub struct Artifact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
     pub version: String,
-    pub released: NaiveDate,
+    pub released: Date,
     pub min_daemon: String,
     pub protocol: Vec<u32>,
     #[serde(default)]
@@ -70,8 +70,8 @@ pub struct IndexAdapter {
 pub struct Index {
     pub schema: u32,
     pub sequence: u64,
-    pub generated: DateTime<Utc>,
-    pub expires: DateTime<Utc>,
+    pub generated: Timestamp,
+    pub expires: Timestamp,
     #[serde(default)]
     pub revoked: Vec<Revoked>,
     pub adapters: Vec<IndexAdapter>,
@@ -320,11 +320,11 @@ impl Index {
     /// The freshness rules: an expired index is refused, and so is one whose sequence is lower
     /// than the highest accepted before under the same signing key (`last_seen`). Both are
     /// `E_INDEX_STALE`.
-    pub fn check_fresh(&self, now: DateTime<Utc>, last_seen: Option<u64>) -> Result<(), Invalid> {
+    pub fn check_fresh(&self, now: Timestamp, last_seen: Option<u64>) -> Result<(), Invalid> {
         if now >= self.expires {
             return invalid(
                 Rule::IndexStale,
-                format!("the index expired at {}", self.expires),
+                format!("the index expired at {}", self.expires.display_utc()),
             );
         }
         if let Some(last) = last_seen {

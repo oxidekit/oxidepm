@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use oxidepm_time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -231,7 +231,7 @@ pub struct LogBatchData {
 pub struct LogLine {
     pub stream: LogStream,
     pub seq: u64,
-    pub ts: DateTime<Utc>,
+    pub ts: Timestamp,
     pub level: LogLevel,
     pub line: String,
     pub untrusted: bool,

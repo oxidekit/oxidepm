@@ -6,12 +6,12 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
 
-use chrono::{DateTime, Days, NaiveDate, Utc};
 use oxidepm_adapter_proto::signing::OFFICIAL_INDEX_KEYS;
 use oxidepm_adapter_proto::{
     trusted_comment_for, verify_index, verify_minisign, Artifact, Index, IndexAdapter, IndexKey,
     Release, INDEX_MAX_BYTES,
 };
+use oxidepm_time::{Date, SignedDuration, Timestamp};
 use semver::Version;
 use sha2::{Digest, Sha256};
 
@@ -37,16 +37,20 @@ fn run(args: &[String]) -> Result<()> {
         }
         [command, current, out] if command == "renew" => {
             let index = read_index(current)?;
-            let now = Utc::now();
-            if index.expires < now + Days::new(60) {
+            let now = Timestamp::now();
+            if index.expires < now + SignedDuration::from_hours(60 * 24) {
                 let sequence = index.sequence;
                 write_revision(index, sequence, now, out)?;
             }
         }
         [command, current] if command == "check_expiry" => {
             let index = read_index(current)?;
-            if index.expires < Utc::now() + Days::new(45) {
-                return Err(format!("the catalogue expires at {} (less than 45 days remain)", index.expires).into());
+            if index.expires < Timestamp::now() + SignedDuration::from_hours(45 * 24) {
+                return Err(format!(
+                    "the catalogue expires at {} (less than 45 days remain)",
+                    index.expires.display_utc()
+                )
+                .into());
             }
         }
         [command, index, signature, key, previous] if command == "verify_pair" => {
@@ -184,11 +188,8 @@ fn prepare(
     tag_version(tag)?;
     let base = format!("{}{tag}/", release_prefix(repo)?);
     // Use the tagged commit's date across the matrix, which can finish on different UTC days.
-    let released = NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
-    let generated = released
-        .and_hms_opt(0, 0, 0)
-        .ok_or("invalid release date")?
-        .and_utc();
+    let released = Date::parse_ymd_pattern(date)?;
+    let generated = released.at_midnight_utc().ok_or("invalid release date")?;
     let expected_names: BTreeSet<&str> = names.iter().map(String::as_str).collect();
     if expected_names.is_empty() || expected_names.len() != names.len() {
         return Err("expected a nonempty list of distinct adapter names".into());
@@ -294,7 +295,7 @@ fn prepare(
         schema: 1,
         sequence: 1,
         generated,
-        expires: generated + Days::new(90),
+        expires: generated + SignedDuration::from_hours(90 * 24),
         revoked: Vec::new(),
         adapters: merged.into_values().collect(),
     };
@@ -369,7 +370,7 @@ fn advance(repo: &str, tag: &str, current: &str, input: &str, out: &str) -> Resu
             return Err("release input points outside the requested tag".into());
         }
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     if current == "-" {
         return write_revision(next, 0, now, out);
     }
@@ -433,10 +434,10 @@ fn next_sequence(previous: u64) -> Result<u64> {
         .ok_or_else(|| "catalogue sequence exhausted".into())
 }
 
-fn write_revision(mut index: Index, previous: u64, now: DateTime<Utc>, out: &str) -> Result<()> {
+fn write_revision(mut index: Index, previous: u64, now: Timestamp, out: &str) -> Result<()> {
     index.sequence = next_sequence(previous)?;
-    index.generated = DateTime::from_timestamp(now.timestamp(), 0).ok_or("invalid time")?;
-    index.expires = index.generated + Days::new(90);
+    index.generated = Timestamp::from_unix(now.unix_seconds(), 0).ok_or("invalid time")?;
+    index.expires = index.generated + SignedDuration::from_hours(90 * 24);
     write_index(&index, Path::new(out))?;
     println!("{}", trusted_comment_for(&index));
     Ok(())

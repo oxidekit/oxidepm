@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use oxidepm_time::Timestamp;
 use serde_json::{json, Value};
 
 use crate::codes;
@@ -42,7 +42,7 @@ fn daemon() -> semver::Version {
     semver::Version::parse(DAEMON).unwrap()
 }
 
-fn at(s: &str) -> DateTime<Utc> {
+fn at(s: &str) -> Timestamp {
     s.parse().unwrap()
 }
 

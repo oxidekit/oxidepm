@@ -22,6 +22,7 @@ oxidepm-logs = { workspace = true }
 oxidepm-fetch = { workspace = true }
 oxidepm-db = { workspace = true }
 oxidepm-adapter-proto = { workspace = true }
+oxidepm-time = { workspace = true }
 oxidepm-sandbox = { workspace = true, default-features = false }
 sha2 = { workspace = true }
 semver = "1"

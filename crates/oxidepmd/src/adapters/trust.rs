@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::Utc;
 use oxidepm_adapter_proto::{verify_index, VerifiedIndex};
 use oxidepm_core::{Error, Paths, Result};
+use oxidepm_time::Timestamp;
 use tracing::warn;
 
 use super::host::AdapterHost;
@@ -112,7 +112,7 @@ impl AdapterHost {
         let last = state.sequences.get(&verified.signed_by.key_id).copied();
         verified
             .index
-            .check_fresh(Utc::now(), last)
+            .check_fresh(Timestamp::now(), last)
             .map_err(index_error)?;
         Ok(state)
     }

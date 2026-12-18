@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
 use oxidepm_adapter_proto::messages::{LogLevel, LogLine, LogStream};
 use oxidepm_adapter_proto::{
     check_trusted_comment, trusted_comment_for, Artifact, Index, IndexAdapter, Kind, Release,
     SignedBy,
 };
+use oxidepm_time::{Date, Timestamp};
 use serde_json::{json, Value};
 
 #[allow(dead_code)]
@@ -21,23 +21,22 @@ mod cases {
 
 use cases::{check_date_reader, check_timestamp_reader, DateProfile, Profile};
 
-type Time = DateTime<Utc>;
-type Day = NaiveDate;
+type Time = Timestamp;
+type Day = Date;
 
 fn at(secs: i64, nanos: u32) -> Time {
-    DateTime::from_timestamp(secs, nanos).unwrap()
+    Timestamp::from_unix(secs, nanos).unwrap()
 }
 
 fn parts(time: Time) -> (i64, u32) {
-    (time.timestamp(), time.timestamp_subsec_nanos())
+    (time.unix_seconds(), time.subsec_nanos())
 }
 
 fn day(year: i32, month: u32, day: u32) -> Day {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    Date::from_ymd(year, month, day).unwrap()
 }
 
 fn ymd(date: Day) -> (i32, u32, u32) {
-    use chrono::Datelike;
     (date.year(), date.month(), date.day())
 }
 

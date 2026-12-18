@@ -195,7 +195,7 @@ pub fn trusted_comment_for(index: &Index) -> String {
     format!(
         "index sequence={} generated={}",
         index.sequence,
-        index.generated.format("%Y-%m-%dT%H:%M:%SZ")
+        index.generated.format_secs_z()
     )
 }
 
