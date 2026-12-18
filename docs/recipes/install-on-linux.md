@@ -53,7 +53,7 @@ Set `OXIDEPM_VERSION` to the version or tag. With and without the `v` prefix
 both work. A pre-release is only installed when you ask for it by name.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/oxidekit/oxidepm/prod/scripts/install.sh | OXIDEPM_VERSION=0.5.0-rc.3 sh
+curl -fsSL https://raw.githubusercontent.com/oxidekit/oxidepm/prod/scripts/install.sh | OXIDEPM_VERSION=0.6.0 sh
 ```
 
 The variable goes on the `sh` side of the pipe, so the script sees it. A tag
@@ -87,8 +87,8 @@ command to run again once the reason is dealt with:
 oxidepm adapter import --bundled --tag runtime --enable --yes
 ```
 
-On a machine that cannot enforce the adapters' sandbox, the command stops and
-says so. Add `--allow-unenforced` only if you accept that.
+On a machine that cannot enforce the adapters' sandbox, import them without `--enable`
+and enable each with `oxidepm adapter enable <name> --allow-unenforced` only if you accept that.
 
 ## Other ways to install on Linux
 

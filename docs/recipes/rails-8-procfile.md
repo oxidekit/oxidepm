@@ -112,9 +112,6 @@ Stopping leaves the app registrations and the config file in place. To undo
 the setup, `oxidepm delete @shop` removes the registrations. Remove the
 generated `oxidepm.config.toml` separately.
 
-The signed `v0.5.0-rc.4` run passed 10 of 11
-[container scenarios](../../scripts/demo-rails8/scenarios.py). All three apps
-stopped, and the cleanup check found that the autostarted daemon still held
-the project's working directory. Test binaries built with the daemon
-working-directory fix passed all 11 scenarios. In that run, the daemon held
-no project working-directory reference after stop.
+All 11 [container scenarios](../../scripts/demo-rails8/scenarios.py) pass with the
+daemon working-directory fix included in `v0.6.0`: all three apps stop cleanly and the
+daemon holds no project working-directory reference after stop.

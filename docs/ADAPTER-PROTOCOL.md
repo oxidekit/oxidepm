@@ -27,7 +27,7 @@ How `oxidepmd` talks to an adapter: an executable it starts and supervises. This
 The daemon speaks first; the adapter stays silent until it receives `initialize`. A frame sent before that is a violation.
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocols":[1],"host":{"name":"oxidepmd","version":"0.4.0"},"adapter":{"name":"notifier","version":"0.1.0"},"kind":"service","grant":{"level":"read","scope":"all"},"paths":{"state":"/home/u/.oxidepm/adapters/state/notifier"},"limits":{"max_line":262144,"max_in_flight":32,"event_queue":1024}}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocols":[1],"host":{"name":"oxidepmd","version":"0.6.0"},"adapter":{"name":"notifier","version":"0.1.0"},"kind":"service","grant":{"level":"read","scope":"all"},"paths":{"state":"/home/u/.oxidepm/adapters/state/notifier"},"limits":{"max_line":262144,"max_in_flight":32,"event_queue":1024}}}
 {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"name":"notifier","version":"0.1.0"}}
 ```
 
@@ -50,6 +50,7 @@ Daemon to adapter, requests (the adapter answers with `result` or `error`):
 | `runtime.prepare` | `PrepareParams` | `PrepareResult` | asks the runtime adapter for build steps |
 | `runtime.plan` | `PlanParams` | `PlanResult` | asks the runtime adapter for a launch plan after any build steps run |
 | `command.invoke` | `InvokeParams` | `InvokeResult` | runs an adapter verb on a service or a tool |
+| `provider.secret` | `ProviderSecretParams` | `ProviderSecretResult` | fetches a single spawn-time secret value from the enabled secrets provider |
 
 Daemon to adapter, notifications (no answer):
 
@@ -67,7 +68,7 @@ Adapter to daemon:
 | `cancel {id}` | notification | accepted and ignored |
 | `invoke.output {id, stream, text}` | notification | forwards output to the caller while a relayed verb runs |
 
-The `provider.*` and `gate.*` method names are reserved.
+The `gate.*` method names (and `provider.*` methods other than `provider.secret`) are reserved.
 
 ## Session verbs
 
@@ -81,7 +82,7 @@ A verb whose manifest entry says `"mode": "session"` needs the terminal (a monit
 
 The adapter runs in the daemon's session, not the terminal's, so it cannot count on a controlling terminal or on `/dev/tty`, and a Ctrl-C typed at a terminal that is not in raw mode reaches the CLI, which ends the session. A terminal in raw mode delivers Ctrl-C as a key. When the window changes size the CLI tells the daemon, which sends `SIGWINCH` to the adapter's process group; the size is read with `TIOCGWINSZ` on descriptor 1. The CLI puts back the terminal settings it found when the session ends, whatever the adapter left.
 
-An `ai:*` claim may open a session only for a verb of an adapter whose manifest says `ai_driven`, and only while that adapter holds no more than the `read` level; what such a session writes is limited to the adapter's state directory. A person may open any session verb.
+An `ai:*` claim may open a session only for a verb of an adapter whose manifest says `ai_driven`, only while that adapter holds no more than the `read` level (and no `admission` grant), and only in the working directory of an app marked `ai_control` and not `protected`; what such a session writes is limited to the adapter's state directory. A person may open any session verb.
 
 ## The host API
 
@@ -94,7 +95,7 @@ An adapter reaches the daemon through `host.request` and nothing else. `params.r
 
 - The daemon decides who is asking. The request is handled as the adapter, named by the connection, under the grant the user accepted when the adapter was enabled. Nothing the adapter writes can change that: an `actor`, `reveal`, `dry_run` or any other field inside the request object, or extra fields in `params`, is not read. Only `request`, `dry_run` and `end_user` are taken from `params`.
 - The request goes through the same policy, audit log and dry-run handling as a request from the CLI. A refusal is a normal response (`type: "error"`, `code: "E_POLICY_DENIED"`, `"E_PROTECTED"`, `"E_RATE_LIMITED"`, `"E_SHUTTING_DOWN"`, ...), not a protocol error. The denied requests are written to the audit log, with the adapter's name.
-- What the grant allows: `read` makes safe requests (`status`, `status_snapshot`, `show`, `describe`, `logs`, `daemon_status`, `audit.tail`, `audit.verify`); `lifecycle` also stops, restarts and reloads apps; `admin` also starts apps and does the dangerous and global requests (`delete`, `flush`, `save`, `resurrect`). App mutations are limited to unprotected apps and, with the `opted-in` scope, apps that list the adapter under `adapters`. `status_snapshot` returns every app's operational status. `audit.tail` keeps the newest matching records within 192 KiB and 500 records so the answer fits inside a protocol frame, and sets `truncated` when either bound removes records. `kill`, `set_policy` and revealing environment values are a person's, whatever the grant.
+- What the grant allows: `read` makes safe requests (`status`, `status_snapshot`, `show`, `describe`, `logs`, `daemon_status`, `reap` with `list: true`, `audit.tail`, `audit.verify`, `approval.list`, `approval.show`, and read-only `adapter.*` queries) plus own-scope approval lifecycle calls (`approval.request`, `approval.cancel`, `approval.consume`); `lifecycle` also stops, restarts, reloads, scales, and reaps apps; `admin` also starts apps (`start`, `start_batch`), deletes, flushes, and (with `scope = all`) performs global `save` and `resurrect`. The independent `admission` capability allows `set_hold` and `clear_hold` within the adapter's target scope. App mutations are limited to unprotected apps and, with the `opted-in` scope, apps that list the adapter under `adapters`. `status_snapshot` returns every app's operational status. `audit.tail` keeps the newest matching records within 192 KiB and 500 records so the answer fits inside a protocol frame, and sets `truncated` when either bound removes records. `kill`, `set_policy`, `approval.decide`, revealing environment values (`show --reveal`, `describe --reveal`), and mutating `adapter.*` operations are a person's, whatever the grant.
 - The `end_user` label is written to the audit log as an unverified label. It is never used in a decision.
 - `logs` for an adapter are scrubbed of the app's environment values (exact matches of value lines of at least six UTF-8 bytes) and bounded: at most 10 000 lines and 1 MiB (the newest lines are kept, the oldest cut). An answer that would not fit in a frame is replaced by `E_REQUEST_TOO_LARGE`.
 - Limits: 32 requests in flight (the grant may ask for up to 128; the next one is answered with `E_ADAPTER_BUSY`, `-32029`); 50 requests a second, burst 100, and 5 requests that change something a minute, burst 10 (`E_RATE_LIMITED`). An adapter answered with `E_RATE_LIMITED` 20 times within 10 seconds commits a violation.
@@ -107,7 +108,7 @@ An adapter reaches the daemon through `host.request` and nothing else. `params.r
 
 A process in an adapter's process tree that opens the daemon's main socket itself (for example the CLI, started by the adapter) is handled as that adapter, under its grant, whatever it claims. The daemon looks at the peer once, when the connection is accepted, and only while an adapter process is alive. A peer that cannot be looked at then (it is gone, or its process chain is too long) is treated as an AI, not as a person. An adapter that moves its helper out of its process tree is not found by this; the sandbox and the grant are the protection against that.
 
-An app started on behalf of an `admin` adapter runs as a child of `oxidepmd`, outside the adapter's process tree and sandbox, with the user's rights. It can connect to `daemon.sock` without an actor claim and act as `human:cli`. An `admin` grant is therefore equivalent to full control of the user account, and enabling it requires an interactive terminal.
+An app started on behalf of an `admin` adapter runs as a child of `oxidepmd`, outside the adapter's process tree and sandbox, with the user's rights. It can connect to `daemon.sock` without an actor claim and act as `human:cli`. An `admin` grant is therefore equivalent to full control of the user account, and enabling it (or updating an enabled adapter to `admin`) requires a daemon-verified interactive terminal.
 
 ### App admission
 
@@ -210,7 +211,7 @@ A log batch may carry `dropped_before`, the number of candidate lines lost since
 
 #### Status and log requests
 
-For output activity and resource use, call `host.request` with `{"request":{"type":"status_snapshot"}}`. Each app row has `seconds_since_output`, `tree.cpu_percent`, `tree.memory_bytes` and `tree.process_count`. Output age is measured from capture start until the first stdout or stderr bytes arrive and is `null` when there is no matching live capture. CPU is reported as a percentage of one core. Memory is summed resident bytes across sampled processes. These fields are available under the existing read grant and independent of log delivery.
+For output activity and resource use, call `host.request` with `{"request":{"type":"status_snapshot"}}`. Each app row has `seconds_since_output`, `open_fds`, `tree.cpu_percent`, `tree.memory_bytes` and `tree.process_count`. Output age is measured from capture start until the first stdout or stderr bytes arrive and is `null` when there is no matching live capture. `open_fds` is the leader process's open file descriptor count from `/proc/<pid>/fd` when readable, else `null`. CPU is reported as a percentage of one core. Memory is summed resident bytes across sampled processes. These fields are available under the existing read grant and independent of log delivery.
 
 The existing `logs` host request remains available under its ordinary read policy. The `log` grant controls live push delivery.
 

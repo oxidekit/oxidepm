@@ -17,28 +17,34 @@ OxidePM supervises long-running processes: web services, workers, databases, bui
 ### Safe (Read-Only)
 
 ```
-oxidepm status [--more]         # Process list with CPU/memory (--more also shows the policy markers)
-oxidepm show <name>             # Single process details
-oxidepm logs <name>             # Process log output
-oxidepm env list <name>         # Environment keys of an app (values are redacted)
-oxidepm describe <name>         # Show the command that would run, without starting it
-oxidepm ping                    # Daemon health check
-oxidepm top                     # Interactive resource monitor (read-only)
-oxidepm --version               # Version info
+oxidepm status [--more|--json|--daemon]  # Process list, versioned snapshot, policy markers, or daemon status
+oxidepm show <name>                      # Single process details (values redacted)
+oxidepm describe <name>                  # Show the command that would run, without starting it (values redacted)
+oxidepm logs <name>                      # Process log output
+oxidepm env list <name>                  # Environment keys of an app (values are redacted)
+oxidepm reap <app|--all> --list          # List recorded job survivors without signalling them
+oxidepm audit [--tail N|--verify]        # Inspect or verify the audit chain (also via audit.tail / audit.verify)
+oxidepm approvals list|show              # List or inspect visible approval requests
+oxidepm adapter list|show|status         # Inspect installed adapters and their state
+oxidepm ping                             # Daemon health check
+oxidepm top                              # Interactive resource monitor (read-only)
+oxidepm --version                        # Version info
 ```
 
 ### Caution (Write Operations)
 
 | Command | Risk | Notes |
 |---------|------|-------|
-| `oxidepm start <target>` | Medium | Starts a process, or every app of a config file; verify the config is correct first. An app that is already up is refused (`E_APP_EXISTS`) and not changed |
 | `oxidepm stop <selector>` | Medium | Stops the process; it stays stopped and is not auto-restarted. With several apps (`all`, a tag) dependents are stopped before their dependencies |
 | `oxidepm restart <selector>` | Medium | Brief downtime while the process restarts |
 | `oxidepm reload <selector>` | Medium | Replaces eligible cluster instances one at a time and falls back to restart for single apps. Uses the same caution tier and actor cooldown as `restart` |
 | `oxidepm scale <cluster> <n>` | Medium | Adds or removes cluster instances. Caution tier: an AI actor needs `ai_control` and not `protected` on the cluster, and must name it directly |
-| `oxidepm save` | Low | Writes the apps that should be running to `saved.json`; refuses to replace a non-empty file with an empty list unless `--force` |
+| `oxidepm reap <app>` | Medium | Signals recorded job survivors. Caution tier: an AI actor needs `ai_control` and not `protected` on the named app |
+| `oxidepm hold <app>` / `oxidepm release <app>` | Medium | Parks or releases future launches of one app or cluster. Caution admission request: denied for AI actors; allowed for humans and adapters with the `admission` grant |
+| `oxidepm approvals request\|cancel\|consume` | Low | Submits, cancels, or consumes approval requests within the caller's own scope (AI actors cannot consume requests addressed to an adapter handler) |
+| `oxidepm save` | Low | Global caution request (acts on every app): writes the apps that should be running to `saved.json`; refuses to replace a non-empty file with an empty list unless `--force`. Denied for AI actors; allowed for humans and `admin` adapters with scope `all` |
+| `oxidepm resurrect` | Medium | Global caution request (acts on every app): starts every app the daemon's registry says should be running and is not up (apps you stopped stay stopped), and re-adds apps from `saved.json` that the registry no longer has. Denied for AI actors; allowed for humans and `admin` adapters with scope `all` |
 | `oxidepm startup` | Low | Generates an autostart script (systemd) |
-| `oxidepm resurrect` | Medium | Starts every app the daemon's registry says should be running and is not up (apps you stopped stay stopped), and re-adds apps from `saved.json` that the registry no longer has — verify the saved state first |
 | `oxidepm check [target]` | Medium | The check adapter declares a caution-tier verb. `--fix` may install Node dependencies and create `.env`. `--set-env` edits `.env` |
 | `oxidepm init [dir]` | Caution | The init adapter writes a new project config. Preview with `--dry-run` |
 | `oxidepm git-start <url>` | Caution | The git-start adapter prepares a checkout. Starting the app and explicit dependency installs can run project code |
@@ -52,12 +58,15 @@ Selectors can be a name, an id, `@tag`, or `all`. Treat `all` as a higher-risk v
 
 | Command | Why |
 |---------|-----|
-| `oxidepm kill` | Stops the daemon and every managed process |
-| `oxidepm delete <selector>` | Stops the process and removes it from management (and from the database) |
+| `oxidepm start <target>` (and config file `StartBatch`) | A spec is arbitrary code: starts a process or every app of a config file. Denied for AI actors; requires a person or an `admin` adapter (within scope). An app that is already up is refused (`E_APP_EXISTS`) and not changed |
+| `oxidepm kill` | Stops the daemon and every managed process. People only |
+| `oxidepm delete <selector>` | Stops the process and removes it from management (and from the database). Individual cluster instances cannot be deleted directly; use `scale` or delete the cluster |
 | `oxidepm flush <selector>` | Truncates the active log files (stdout and stderr) of the process — the log contents are lost; rotated files are not touched |
 | `oxidepm restore <file>` | Restores the saved process list, state database and adapter registry from a backup tarball, overwriting the files that are there now (the daemon must not be running) |
-| `oxidepm policy set <selector> --protected=<bool> --ai-control=<bool>` | Changes who may stop, restart or reload an app. People only: an AI cannot protect, unprotect or open an app |
-| `oxidepm show <name> --reveal` | Prints environment values and hook scripts that are otherwise `<redacted>` or `<set>`; the daemon logs each reveal. Do not let an AI run it, its output ends up in the conversation |
+| `oxidepm policy set <selector> --protected=<bool> --ai-control=<bool>` | Changes who may stop, restart or reload an app. People only: an AI or adapter cannot protect, unprotect or open an app |
+| `oxidepm show <name> --reveal` / `describe --reveal` | Prints environment values and hook scripts that are otherwise `<redacted>` or `<set>`; the daemon logs each reveal. People only: do not let an AI run it, its output ends up in the conversation |
+| `oxidepm approvals approve\|deny` (`approval.decide`) | Decides a pending approval request. People only, on the main socket with a daemon-verified interactive terminal |
+| `oxidepm adapter import\|enable\|disable\|update\|rollback\|remove` | Installs, enables, updates, or removes adapter binaries and grants. People only; enabling or upgrading an enabled adapter to `admin` requires a daemon-verified interactive terminal |
 
 ---
 
@@ -175,10 +184,12 @@ Every request has a tier. A person (`human`, any label) may make every request. 
 
 | Tier | Requests | `ai` actor |
 |---|---|---|
-| safe | `status`, `show`, `describe`, `logs`, `ping`, `hello`, `reap --list`, `audit.tail`, `audit.verify` | yes, on every app, protected ones too |
-| caution | `stop`, `restart`, `reload`, `scale`, `reap` | only on an app marked `ai_control` and not `protected` |
-| caution | `hold`, `release` | denied |
-| dangerous | `start` (and a config file: a spec is arbitrary code), `delete`, `flush`, `kill`, `save`, `resurrect`, `show --reveal` | never |
+| safe | `status`, `status_snapshot`, `daemon_status`, `show`, `describe`, `logs`, `ping`, `hello`, `reap --list`, `audit.tail`, `audit.verify`, `approval.list`, `approval.show`, read-only `adapter.*` | yes, on every app, protected ones too |
+| caution (per-app) | `stop`, `restart`, `reload`, `scale`, `reap` | only on a named app marked `ai_control` and not `protected` |
+| caution (approvals) | `approval.request`, `approval.cancel`, `approval.consume` | scoped to its own requests (cannot consume handler-addressed requests) |
+| caution (admission) | `hold` (`set_hold`), `release` (`clear_hold`) | denied |
+| caution (global) | `save`, `resurrect` | denied (acts on every app) |
+| dangerous | `start`, `start_batch`, `delete`, `flush`, `kill` (human-only), `set_policy` (human-only), `show --reveal` / `describe --reveal` (human-only), `approval.decide` (human-only with verified terminal), mutating `adapter.*` (human-only) | never |
 
 Two markers belong to an app and are off by default: `ai_control` (`oxidepm start --ai-control`, or `ai_control = true` in the config file) lets AI actors stop, restart and reload it; `protected` (`--protected`, `protected = true`) makes it read-only for every non-human actor, whatever `ai_control` says. An `ai` actor must name its apps (a name or an id, at most 10): `all` and `@tag` selectors are refused for stop, restart and reload. The check is all or nothing: if one app of the request (an instance of a cluster counts) is not open to the actor, nothing runs and the error names the apps that are not. Whichever apps passed the check are the ones acted on; an app that gains a tag or is created while the request is being checked is not touched.
 
@@ -192,7 +203,7 @@ For a walkthrough of a hold and a terminal approval, see [Check processes, hold 
 parentage the daemon verified. An AI actor can list survivors across all apps and can end them only
 for a named app it could stop. Holds allow reaping. [Reaping job survivors](REAPER.md)
 
-Verbs that adapters provide follow the same rule. An `ai` actor may run a **safe** verb of an adapter with read-only host access, in the working directory of an app it may control. A verb that needs the terminal (a session verb, such as an MCP server over stdio) is opened differently: a person may open any of them, an `ai:*` claim only a verb of an adapter whose manifest says `ai_driven`, and only while that adapter has read-only host access; the session such a claim opens may write only to the adapter's own state directory. Set `OXIDEPM_ACTOR=ai:<label>` for the program that launches the verb, as for any other command.
+Verbs that adapters provide follow the same rule. An `ai` actor may run a **safe** verb of an adapter with read-only host access, in the working directory of an app it may control. A verb that needs the terminal (a session verb, such as an MCP server over stdio) is opened differently: a person may open any of them, an `ai:*` claim only a verb of an adapter whose manifest says `ai_driven`, only while that adapter has read-only host access, and only in the working directory of an app it may control (`ai_control` and not `protected`); the session such a claim opens may write only to the adapter's own state directory. Set `OXIDEPM_ACTOR=ai:<label>` for the program that launches the verb, as for any other command.
 The `admission` capability is host write access and disqualifies both invocations and sessions.
 
 A person changes the markers of an app that is running, without a restart, with `oxidepm policy set <selector> --protected[=false] --ai-control[=false]` (`oxidepm status --more` shows them). For a cluster the cluster and every instance change in one transaction, and an instance created later takes the markers of its cluster; an instance can be set on its own, but it counts as protected when its cluster is, and as open to AI control only when both are. The markers are kept in the database (`state.db`, two columns) and in `saved.json`, so they survive a restart of the daemon, and `delete all` followed by `resurrect` brings an app back with the markers it had. Rolling the binary back to a release before the markers means moving `state.db` aside or putting back `state.db.pre-v2`, the copy the daemon made before it migrated the file (changes made since are lost).

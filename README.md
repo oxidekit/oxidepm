@@ -32,7 +32,7 @@
   <img src="docs/assets/readme/hero-light.svg" alt="Terminal recording: an app crashes, OxidePM restarts it, and the log shows it" width="820">
 </picture>
 
-<sub>A real terminal session, recorded from a 0.5.0-rc.4 development build (commit 20ac3b6), which is not released yet. v0.4.0 prints plainer output.</sub>
+<sub>A real terminal session showing crash recovery and the status table.</sub>
 
 </div>
 
@@ -48,9 +48,9 @@
   <a href="#comparison-with-pm2">Comparison</a>
 </p>
 
-OxidePM runs on Linux only (x86_64 and aarch64, glibc). The latest stable release is
-[v0.4.0](https://github.com/oxidekit/oxidepm/releases/tag/v0.4.0). A 0.5.0 pre-release is
-under way; see [Release status](#release-status).
+OxidePM runs on Linux only (x86_64 and aarch64, glibc). The latest release series is
+[v0.6.0](https://github.com/oxidekit/oxidepm/releases/tag/v0.6.0); see
+[Release status](#release-status).
 
 ## What it does
 
@@ -76,7 +76,7 @@ under way; see [Release status](#release-status).
     </td>
     <td width="33%" valign="top">
       <b>Agents kept in bounds</b><br>
-      Agents get their own socket, where a protected app is read-only for anything but a person. In the 0.5.0 pre-releases an agent request can wait in the <a href="docs/APPROVALS.md">approval inbox</a> for your decision.
+      Agents get their own socket, where a protected app is read-only for anything but a person. An agent request can wait in the <a href="docs/APPROVALS.md">approval inbox</a> for your decision.
     </td>
     <td width="33%" valign="top">
       <b>Signed releases</b><br>
@@ -159,7 +159,7 @@ Other install routes are under [Installation](#installation).
   <img src="docs/assets/readme/agent-denied-light.svg" alt="Terminal recording: an AI agent asks to stop a protected app and the daemon refuses, then the audit log shows the refusal" width="820">
 </picture>
 </p>
-<p align="center"><sub>An agent is refused when it tries to stop a protected app, and the audit log records it. From a 0.5.0-rc.4 development build. More recordings: <a href="https://oxidepm.com/demos/">oxidepm.com/demos</a>.</sub></p>
+<p align="center"><sub>An agent is refused when it tries to stop a protected app, and the audit log records it. More recordings: <a href="https://oxidepm.com/demos/">oxidepm.com/demos</a>.</sub></p>
 
 Recordings of the real tool, with screens generated from it, are at
 [oxidepm.com/demos](https://oxidepm.com/demos/). The [Linux install recipe](docs/recipes/install-on-linux.md)
@@ -179,23 +179,20 @@ ID  NAME    STATUS    ↺   CPU     MEM  UPTIME    PID  MODE
 
 | | Version | Notes |
 |---|---|---|
-| Stable | [v0.4.0](https://github.com/oxidekit/oxidepm/releases/tag/v0.4.0) | What the install script and `oxidepm update` pick by default |
-| Pre-release | [v0.5.0-rc.3](https://github.com/oxidekit/oxidepm/releases/tag/v0.5.0-rc.3) | The newest published pre-release; download it from the Releases page |
-| In development | 0.5.0-rc.4 | On the `prod` branch, not tagged or released |
+| Current | [v0.6.0](https://github.com/oxidekit/oxidepm/releases/tag/v0.6.0) | What the install script and `oxidepm update` pick by default |
 
-The install script and GitHub's latest release never choose a pre-release. To try one, set
-`OXIDEPM_VERSION` (for example `OXIDEPM_VERSION=0.5.0-rc.3`) or download it from the Releases page.
+The install script and GitHub's latest release never choose a pre-release. To install a specific
+version or pre-release, set `OXIDEPM_VERSION` (for example `OXIDEPM_VERSION=0.6.0`) or download
+it from the Releases page.
 
-**In the 0.5.0 pre-releases:** [holds](#hold-and-release) that park future launches of an app,
-the [approval inbox](docs/APPROVALS.md) with terminal `approvals` commands, [`reap`](#reap-job-survivors)
-for job survivors, [Procfile import](docs/PROCFILE.md), and [`status --json`](docs/STATUS-JSON.md).
-
-**On `prod` but not in any release yet:** live app log subscriptions for adapters that the
-operator has approved ([protocol](docs/ADAPTER-PROTOCOL.md)); a line under the status table
-that names held and waiting apps; a [container test script](docs/TESTING.md); an offline
-[benchmark harness](docs/BENCHMARKS.md) (no results are published here); fuzz targets for the daemon
-socket in `fuzz/`; concurrency stress tests; and the [Linux install recipe](docs/recipes/install-on-linux.md).
-Build from the `prod` branch to try them.
+**Included in v0.6.0:** [holds](#hold-and-release) that park future launches of an app, the
+[approval inbox](docs/APPROVALS.md) with terminal `approvals` commands, [`reap`](#reap-job-survivors)
+for job survivors, [Procfile import](docs/PROCFILE.md), [`status --json`](docs/STATUS-JSON.md),
+spawn-time secret injection via `[apps.secret_env]` and `provider.secret`, live app log
+subscriptions for operator-approved adapters ([protocol](docs/ADAPTER-PROTOCOL.md)), hold/wait
+notes under the status table, a [container test script](docs/TESTING.md), an offline
+[benchmark harness](docs/BENCHMARKS.md), fuzz targets for the daemon socket and adapter protocol
+in `fuzz/`, concurrency stress tests, and the [Linux install recipe](docs/recipes/install-on-linux.md).
 
 ## Features
 
@@ -252,10 +249,10 @@ Download the `.deb` from the [Releases page](https://github.com/oxidekit/oxidepm
 
 ```bash
 # x86_64
-sudo dpkg -i oxidepm_0.4.0_amd64.deb
+sudo dpkg -i oxidepm_0.6.0_amd64.deb
 
 # ARM64
-sudo dpkg -i oxidepm_0.4.0_arm64.deb
+sudo dpkg -i oxidepm_0.6.0_arm64.deb
 ```
 
 </details>
@@ -304,8 +301,8 @@ Pre-built binaries available on the [Releases page](https://github.com/oxidekit/
 0.4.0-rc.4 is the first signed release. Download the exact archive for your platform,
 `checksums.txt`, and `checksums.txt.minisig` from the same release tag. Verify the
 signature with a public key from the [release signing policy](SECURITY.md).
-For `v0.4.0`, use the current key and require this command to succeed and print
-exactly `oxidepm release checksums tag=v0.4.0`.
+For `v0.6.0`, use the current key and require this command to succeed and print
+exactly `oxidepm release checksums tag=v0.6.0`.
 
 ```sh
 PUBLIC_KEY='RWQMeVEZKn2/BHzgJLldWbECE2BqKV4a0rmNXEzn5N0lxrSi/dDuFjHC'
@@ -423,7 +420,7 @@ If you build an archive from the [adapter sources](https://github.com/oxidekit/o
 import the file using the digest from your build's `SHA256SUMS`:
 
 ```bash
-oxidepm adapter import ./watch-0.4.0.tar.gz --sha256 <digest> --allow-reserved-name --enable
+oxidepm adapter import ./watch-0.6.0.tar.gz --sha256 <digest> --allow-reserved-name --enable
 ```
 
 Use `--allow-reserved-name` for locally built adapters with reserved names, as shown above.
@@ -465,7 +462,7 @@ Use `--allow-reserved-name` for locally built adapters with reserved names, as s
 | `web [status\|new-key]` | Provided by the `ui-web` adapter ([install the adapter](#optional-adapters)): say where the web API listens, print its access key once, or replace the key |
 | `notify status\|test\|events\|severity\|telegram\|remove` | Provided by the `notifier` adapter ([install the adapter](#optional-adapters)): show, test and configure the notification channels |
 | `ping` | Check daemon health |
-| `update [--version X] [--force]` | Install the latest release or an explicit version such as `0.4.0`. The updater verifies the signature and release tag of `checksums.txt` and checks the SHA-256 for the exact `oxidepm-<target>.tar.gz` asset before installation. A signed downgrade requires both an explicit `--version` and `--force`. The updater stops a running daemon, keeps the old files as `.pre-update`, and restores them if the new `oxidepm --version` fails. |
+| `update [--version X] [--force]` | Install the latest release or an explicit version such as `0.6.0`. The updater verifies the signature and release tag of `checksums.txt` and checks the SHA-256 for the exact `oxidepm-<target>.tar.gz` asset before installation. A signed downgrade requires both an explicit `--version` and `--force`. The updater stops a running daemon, keeps the old files as `.pre-update`, and restores them if the new `oxidepm --version` fails. |
 | `adapter <import\|list\|search\|info\|enable\|disable\|remove\|update>` | Manage adapters, the separate programs that add features: `import` fetches and verifies one and shows what it needs, `enable` gives it the rights you accept and starts it, `disable` stops it and takes its rights away, `remove` deletes its installed files (its state directory stays unless `--purge`), `update` installs a newer release or goes back to the previous one, and `list`, `search` and `info` show what is installed or what the catalogue offers ([Optional adapters](#optional-adapters)) |
 | `init [dir]` | Generate a project config through the init adapter |
 | `deploy <host>` | Pull code and restart processes over SSH through the deploy adapter |
@@ -855,10 +852,12 @@ reported with the app name before anything starts. Set `runtime` or its alias `m
 when the extension is ambiguous. Cron expressions use the usual 5 fields (UTC; Sunday is 0 or 7).
 
 The keys of an app are `name`, `runtime` (alias `mode`), `script`, `bin`, `binary`, `cwd`, `args`, `env`,
+`secret_env` (mapping environment variable names to secret references; see [AI-SAFETY](docs/AI-SAFETY.md#secrets)),
 `env_file`, `instances`, `port`, `port_range` (`start`, `end`), `tags`, `depends_on`,
 `depends_timeout`, `depends_fail_open`, `restart` (`on-crash`, `always`, `never`),
 `no_autorestart`, `max_restarts`, `restart_delay`, `max_restart_delay`, `stable_uptime`,
-`crash_window`, `kill_timeout`, `max_memory_mb`, `max_uptime_secs`, `restart_cron`,
+`crash_window`, `kill_timeout`, `reap_on_exit` (default `false`; see [Reaping job survivors](docs/REAPER.md)),
+`max_memory_mb`, `max_uptime_secs`, `restart_cron`,
 `log_max_size`, `log_max_files`, `log_compress`, `protected`, `ai_control` (see
 [AI-SAFETY](docs/AI-SAFETY.md)), the tables `health_check` (`http_url`,
 `tcp` or `script`, plus `expected_status`, `interval_secs`, `timeout_secs`, `retries`,
@@ -877,8 +876,11 @@ To apply a changed file, `stop` the app and start the file again (an app that is
 takes the new spec).
 
 `daemon.toml` in the data directory holds the daemon's own settings: `shutdown_budget_secs`
-(10 to 900, default 120), `launch_concurrency` (1 to 64, default 4) and `agent_socket`
-(default `true`, see [AI-SAFETY](docs/AI-SAFETY.md)) and `reuse_plan` (default `true`). On
+(10 to 900, default 120), `launch_concurrency` (1 to 64, default 4), `agent_socket`
+(default `true`, see [AI-SAFETY](docs/AI-SAFETY.md)), `reuse_plan` (default `true`),
+`approval_max_ttl_secs` (1 to 3600, default 3600), `approval_allow_noninteractive` (default
+`false`; allows non-interactive main-socket approval decisions when explicitly enabled), and
+`reaper_cgroup` (`"off"` or `"auto"`, default `"off"`; see [Reaping job survivors](docs/REAPER.md)). On
 resurrection or automatic relaunch, the daemon can reuse an adapter's saved plan when the
 adapter's view of the app is unchanged, the same adapter is enabled with the same version and
 executable, and the plan passes current validation. A pinned executable must still match its
@@ -1260,7 +1262,7 @@ All data stored in `~/.oxidepm/` (the `OXIDEPM_HOME` environment variable names 
 ├── daemon.sock     # IPC socket
 ├── agent.sock      # IPC socket for AI agents (every connection is class ai)
 ├── oxidepmd.lock   # held by the running daemon
-├── daemon.toml     # optional daemon settings (shutdown_budget_secs, launch_concurrency, agent_socket, reuse_plan)
+├── daemon.toml     # optional daemon settings (shutdown_budget_secs, launch_concurrency, agent_socket, reuse_plan, approval_max_ttl_secs, approval_allow_noninteractive, reaper_cgroup)
 ├── state.db        # SQLite database (full app specs and the two policy markers, schema version 2; an old oxidepm.db is not migrated)
 ├── daemon.log      # Fatal daemon startup errors
 ├── daemon.log.<date>  # The daemon's log: one file a day, the last 7 are kept
@@ -1276,8 +1278,8 @@ All data stored in `~/.oxidepm/` (the `OXIDEPM_HOME` environment variable names 
     └── app-hooks.log   # output of the app's hooks
 ```
 
-If `state.db` is empty or lacks a SQLite header, the daemon exits with status 1
-and records the error in `daemon.log`. To start fresh and restore the apps in
+If `state.db` or `adapters.db` is empty or lacks a SQLite header, the daemon exits with status 1
+and records the error in `daemon.log`. To start fresh with `state.db` and restore the apps in
 `saved.json`, follow the steps in [Recovery after a crash](docs/REAPER.md#recovery-after-a-crash).
 
 </details>
