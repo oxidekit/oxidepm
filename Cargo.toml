@@ -71,7 +71,6 @@ clap_complete = "4.4"
 clap_mangen = "0.2"
 
 # Utils
-chrono = { version = "0.4", features = ["serde"] }
 # UTC calendar arithmetic behind oxidepm-time; no time zone database
 jiff = { version = "1.1", default-features = false, features = ["std"] }
 dirs = "5.0"

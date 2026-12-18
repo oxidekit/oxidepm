@@ -22,9 +22,6 @@ mod format;
 mod parse;
 mod serde_impl;
 
-#[cfg(feature = "chrono-compat")]
-mod compat;
-
 use std::fmt;
 use std::ops::{Add, AddAssign, Sub, SubAssign};
 use std::str::FromStr;
@@ -32,9 +29,6 @@ use std::time::SystemTime;
 
 pub use jiff::SignedDuration;
 pub use parse::ParseError;
-
-#[cfg(feature = "chrono-compat")]
-pub use compat::OutOfRange;
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
