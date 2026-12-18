@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::io::{unix::AsyncFd, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Interest};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -405,17 +405,50 @@ pub fn clean_sessions(paths: &Paths, runtime_dir: Option<&Path>) {
     .into_iter()
     .flatten()
     {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        clean_session_dir(&dir);
+    }
+}
+
+fn clean_session_dir(dir: &Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+
+    let dir_file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)
+    {
+        Ok(file) => file,
+        Err(_) => return,
+    };
+    let Ok(meta) = dir_file.metadata() else {
+        return;
+    };
+    let mine = nix::unistd::geteuid().as_raw();
+    if meta.uid() != mine || meta.mode() & 0o077 != 0 {
+        warn!(
+            "Skipping session cleanup in {}: not a private directory owned by this user",
+            dir.display()
+        );
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(format!("/proc/self/fd/{}", dir_file.as_raw_fd())) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Ok(c_name) = CString::new(file_name.as_bytes()) else {
             continue;
         };
-        for entry in entries.flatten() {
-            if let Err(e) = std::fs::remove_file(entry.path()) {
-                warn!(
-                    "Could not delete the old session socket {}: {}",
-                    entry.path().display(),
-                    e
-                );
-            }
+        // SAFETY: dir_file is an open verified directory fd and c_name is a NUL-terminated name.
+        if unsafe { libc::unlinkat(dir_file.as_raw_fd(), c_name.as_ptr(), 0) } != 0 {
+            let err = io::Error::last_os_error();
+            warn!(
+                "Could not delete the old session socket {}: {}",
+                dir.join(&file_name).display(),
+                err
+            );
         }
     }
 }
@@ -609,7 +642,7 @@ async fn send_closing_line(writer: &mut tokio::net::unix::OwnedWriteHalf, line: 
 /// connection ends the session.
 fn watch_cli(
     reader: tokio::net::unix::OwnedReadHalf,
-    winch: mpsc::UnboundedSender<()>,
+    winch: Arc<Notify>,
     cancel: CancellationToken,
     window: Option<TerminalWindow>,
 ) -> tokio::task::JoinHandle<()> {
@@ -631,7 +664,7 @@ fn watch_cli(
                         if let Some(window) = &window {
                             window.update();
                         }
-                        let _ = winch.send(());
+                        winch.notify_one();
                     }
                 }
             }
@@ -807,12 +840,12 @@ async fn run_session(pending: Pending) {
             return;
         }
     };
-    let (winch_tx, winch_rx) = mpsc::unbounded_channel();
-    for _ in 0..winches {
-        let _ = winch_tx.send(());
+    let winch = Arc::new(Notify::new());
+    if winches > 0 {
+        winch.notify_one();
     }
     let cancel = CancellationToken::new();
-    let watcher = watch_cli(reader, winch_tx, cancel.clone(), window);
+    let watcher = watch_cli(reader, Arc::clone(&winch), cancel.clone(), window);
 
     let call = SessionCall {
         call: InvokeCall {
@@ -833,7 +866,7 @@ async fn run_session(pending: Pending) {
         socket: socket.clone(),
         token: adapter_token,
         deadline,
-        winch: winch_rx,
+        winch,
     };
     info!("Session {name} started");
     let started = std::time::Instant::now();
@@ -983,5 +1016,38 @@ mod tests {
         std::fs::write(sessions.join("deadbeef.sock"), b"").unwrap();
         clean_sessions(&paths, None);
         assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn clean_sessions_refuses_symlinks_and_non_private_fallback_dirs() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("run");
+        std::fs::create_dir(&runtime).unwrap();
+        let mut deep = dir.path().to_path_buf();
+        while deep.as_os_str().len() < 120 {
+            deep = deep.join("a-fairly-long-directory-name");
+        }
+        let paths = Paths::new(deep);
+        let fallback = fallback_dir(&paths, Some(&runtime)).unwrap();
+
+        // Symlinked fallback dir must not be followed.
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let keep = target.join("keep.sock");
+        std::fs::write(&keep, b"important").unwrap();
+        symlink(&target, &fallback).unwrap();
+        clean_sessions(&paths, Some(&runtime));
+        assert!(keep.exists(), "clean_sessions must not follow symlinked dir");
+        std::fs::remove_file(&fallback).unwrap();
+
+        // Non-private fallback dir must be skipped.
+        std::fs::create_dir(&fallback).unwrap();
+        std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let kept = fallback.join("kept.sock");
+        std::fs::write(&kept, b"x").unwrap();
+        clean_sessions(&paths, Some(&runtime));
+        assert!(kept.exists(), "clean_sessions must skip non-private dir");
     }
 }

@@ -5,7 +5,7 @@
 //! repeated as the last lines, so that nothing in the description can push it out of sight.
 
 use oxidepm_adapter_proto::permissions::{NetworkMode, SpawnMode};
-use oxidepm_adapter_proto::{Growth, HostLevel, HostScope, Kind, Manifest, Permissions};
+use oxidepm_adapter_proto::{Growth, HostLevel, HostScope, Kind, Manifest, Permissions, VerbMode};
 use oxidepm_sandbox::SandboxCaps;
 
 /// `text` with every control character (C0 and C1, ESC and DEL included) replaced by U+FFFD. A
@@ -280,13 +280,14 @@ fn adds_line(m: &Manifest) -> String {
             .verbs
             .iter()
             .map(|v| {
-                format!(
-                    "{} ({:?}{})",
-                    v.name,
-                    v.tier,
-                    if v.writes { ", writes" } else { "" }
-                )
-                .to_lowercase()
+                let mut tags = vec![format!("{:?}", v.tier).to_lowercase()];
+                if v.mode == VerbMode::Session {
+                    tags.push("session".to_string());
+                }
+                if v.writes {
+                    tags.push("writes".to_string());
+                }
+                format!("{} ({})", v.name.to_lowercase(), tags.join(", "))
             })
             .collect();
         parts.push(format!("commands: {}", verbs.join(", ")));
@@ -452,5 +453,26 @@ mod tests {
             text.contains("[GROWS]") && text.contains("network.mode: none to outbound"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn adds_line_marks_session_verbs() {
+        let value = serde_json::json!({
+            "schema": 1, "name": "demo", "version": "1.2.3", "kind": "tool", "summary": "A demo.",
+            "protocol": [1], "min_daemon": "0.1.0", "exec": "demo",
+            "provides": {
+                "verbs": [
+                    { "name": "watch", "summary": "Watch.", "tier": "safe", "mode": "session" },
+                    { "name": "apply", "summary": "Apply.", "tier": "caution", "mode": "session", "writes": true },
+                    { "name": "check", "summary": "Check.", "tier": "safe", "mode": "relayed" }
+                ]
+            },
+            "permissions": {"host": {"level": "read", "scope": "all"}, "memory_mb": 32}
+        });
+        let m = Manifest::parse(value.to_string().as_bytes()).unwrap();
+        let line = adds_line(&m);
+        assert!(line.contains("watch (safe, session)"), "{line}");
+        assert!(line.contains("apply (caution, session, writes)"), "{line}");
+        assert!(line.contains("check (safe)"), "{line}");
     }
 }

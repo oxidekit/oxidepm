@@ -235,17 +235,39 @@ impl Rig {
         self.kit.home.join("adapters").join("sessions")
     }
 
-    /// Ask for a session on the main socket, as `claim` if given.
-    fn open_as(&self, claim: Option<&str>, verb: &str) -> Value {
+    /// Start an app in `cwd` with the requested policy markers.
+    fn start_app(&self, name: &str, cwd: &Path, ai_control: bool, protected: bool) {
+        let mut spec = oxidepm_core::AppSpec::new(
+            name.to_string(),
+            oxidepm_core::Runtime::CMD,
+            "sleep".to_string(),
+            cwd.to_path_buf(),
+        );
+        spec.args = vec!["300".to_string()];
+        spec.ai_control = ai_control;
+        spec.protected = protected;
+        let reply = self
+            .daemon
+            .rpc(json!({ "type": "start", "spec": serde_json::to_value(spec).unwrap() }));
+        assert_eq!(reply["type"], "started", "{reply}");
+    }
+
+    /// Ask for a session on the main socket, as `claim` if given, in a specific `cwd`.
+    fn open_as_in(&self, claim: Option<&str>, verb: &str, cwd: &Path) -> Value {
         let mut envelope = json!({
             "protocol": 2,
             "request_id": "sess-1",
-            "request": { "type": "adapter", "op": "session_open", "verb": verb, "argv": ["a"], "cwd": self.project.display().to_string() }
+            "request": { "type": "adapter", "op": "session_open", "verb": verb, "argv": ["a"], "cwd": cwd.display().to_string() }
         });
         if let Some(claim) = claim {
             envelope["actor"] = json!(claim);
         }
         exchange(&self.daemon.socket(), &envelope)
+    }
+
+    /// Ask for a session on the main socket, as `claim` if given.
+    fn open_as(&self, claim: Option<&str>, verb: &str) -> Value {
+        self.open_as_in(claim, verb, &self.project)
     }
 
     fn open(&self) -> SessionOffer {
@@ -877,11 +899,12 @@ async fn ai_claim_opens_only_ai_driven_verbs() {
     );
     assert_eq!(code_of(&agent), "E_POLICY_DENIED", "{agent}");
 
-    // marked ai_driven: an ai claim may open the session, a person always can
+    // marked ai_driven: an ai claim may open the session in an ai_control app directory, a person always can
     let driven = Rig::new(
         Setup::new(json!([{ "on": "command.invoke", "do": "hang" }]))
             .manifest("ai_driven", json!(true)),
     );
+    driven.start_app("ai-ok", &driven.project, true, false);
     let opened = driven.open_as(Some("ai:example-agent"), "watch");
     assert_eq!(opened["response"]["kind"], "session", "{opened}");
     assert_eq!(
@@ -928,6 +951,42 @@ async fn ai_claim_cannot_open_the_session_of_an_adapter_above_read() {
 }
 
 #[tokio::test]
+async fn ai_claim_cannot_open_session_outside_ai_control_cwd() {
+    let rig = Rig::new(
+        Setup::new(json!([{ "on": "command.invoke", "do": "hang" }]))
+            .manifest("ai_driven", json!(true)),
+    );
+    let outside = rig.kit.dir.path().join("outside");
+    let no_ai_dir = rig.kit.dir.path().join("no-ai");
+    let protected_dir = rig.kit.dir.path().join("protected");
+    for d in [&outside, &no_ai_dir, &protected_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    rig.start_app("plain-app", &no_ai_dir, false, false);
+    rig.start_app("guard-app", &protected_dir, true, true);
+    rig.start_app("allowed-app", &rig.project, true, false);
+
+    for denied_dir in [&outside, &no_ai_dir, &protected_dir] {
+        let refused = rig.open_as_in(Some("ai:example-agent"), "watch", denied_dir);
+        assert_eq!(code_of(&refused), "E_POLICY_DENIED", "{denied_dir:?}: {refused}");
+        assert!(
+            refused["response"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("ai_control"),
+            "{refused}"
+        );
+    }
+
+    let allowed = rig.open_as_in(Some("ai:example-agent"), "watch", &rig.project);
+    assert_eq!(allowed["response"]["kind"], "session", "{allowed}");
+
+    // A person may still open a session in any directory.
+    let human = rig.open_as_in(None, "watch", &outside);
+    assert_eq!(human["response"]["kind"], "session", "{human}");
+}
+
+#[tokio::test]
 async fn session_opened_by_an_ai_claim_writes_only_to_the_adapters_own_directory() {
     need_landlock!();
     // the same verb, the same grant ($CWD is writable): what an ai claim opens gets less than a person
@@ -938,6 +997,7 @@ async fn session_opened_by_an_ai_claim_writes_only_to_the_adapters_own_directory
         ] }])
     };
     let rig = Rig::new(Setup::new(json!([])).manifest("ai_driven", json!(true)));
+    rig.start_app("ai-ok", &rig.project, true, false);
     rig.kit.write_script(NAME, project_script(&rig.project));
     let target = rig.project.join("written-by-the-session");
 
@@ -1516,6 +1576,7 @@ fn cli_with_an_ai_claim_opens_only_the_session_of_an_ai_driven_adapter() {
     assert_eq!(plain.started_since(), 0);
 
     let driven = Rig::new(Setup::new(echo_script(0)).manifest("ai_driven", json!(true)));
+    driven.start_app("ai-ok", &driven.project, true, false);
     let mut cli = driven.cli_watch(Stdio::piped(), Stdio::piped(), Some("ai:example-agent"));
     let mut stdin = cli.stdin.take().unwrap();
     let mut stdout = BufReader::new(cli.stdout.take().unwrap());

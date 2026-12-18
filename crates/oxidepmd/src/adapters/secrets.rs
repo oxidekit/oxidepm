@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use oxidepm_adapter_proto::codes::{self, rpc};
-use oxidepm_adapter_proto::messages::{method, ProviderSecretParams, ProviderSecretResult};
+use oxidepm_adapter_proto::messages::{method, ProviderSecretParams};
 use oxidepm_core::{Error, Result};
 
 use super::conn::CallError;
@@ -92,7 +92,7 @@ impl SecretSource for DaemonSecrets {
             .await
             .map_err(|err| map_transport_error(err, provider, app_name, reference))?;
 
-        let raw = match reply {
+        let mut raw = match reply {
             Ok(raw) => raw,
             Err(CallError::Remote(remote)) => {
                 let code_name = remote
@@ -147,21 +147,47 @@ impl SecretSource for DaemonSecrets {
             }
         };
 
-        let parsed: ProviderSecretResult = match oxidepm_adapter_proto::from_params(&raw) {
-            Ok(parsed) => parsed,
-            Err(_) => {
+        let value = match raw.remove("value") {
+            Some(serde_json::Value::String(value)) => value,
+            other => {
+                zeroize_json_value(&mut serde_json::Value::Object(raw));
+                if let Some(mut v) = other {
+                    zeroize_json_value(&mut v);
+                }
                 conn.strike("a reply of the wrong shape");
                 return Err(Error::AdapterProtocol(format!(
                     "secret provider '{provider}' returned an invalid reply shape for reference '{reference}' of app '{app_name}'"
                 )));
             }
         };
-        SecretValue::from_provider_reply(parsed.value).map_err(|reason| {
+        zeroize_json_value(&mut serde_json::Value::Object(raw));
+        SecretValue::from_provider_reply(value).map_err(|reason| {
             conn.strike("an invalid secret value");
             Error::AdapterProtocol(format!(
                 "secret provider '{provider}' returned an invalid value for reference '{reference}' of app '{app_name}': {reason}"
             ))
         })
+    }
+}
+
+fn zeroize_json_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(s) => {
+            let mut bytes = std::mem::take(s).into_bytes();
+            bytes.fill(0);
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                zeroize_json_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for v in map.values_mut() {
+                zeroize_json_value(v);
+            }
+        }
+        _ => {}
     }
 }
 

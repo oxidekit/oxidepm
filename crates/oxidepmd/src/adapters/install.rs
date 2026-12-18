@@ -829,18 +829,32 @@ impl AdapterHost {
     /// One `adapter` request. Whatever changes an adapter, the table of verbs the CLI reads is
     /// written again afterwards.
     pub async fn handle(&self, request: AdapterRequest) -> Result<AdapterReply> {
+        self.handle_with_terminal(request, false).await
+    }
+
+    /// Like [`handle`](Self::handle), carrying whether the daemon verified an interactive terminal
+    /// on the calling peer process.
+    pub async fn handle_with_terminal(
+        &self,
+        request: AdapterRequest,
+        peer_interactive: bool,
+    ) -> Result<AdapterReply> {
         let changes = !request.is_read();
-        let reply = self.handle_request(request).await;
+        let reply = self.handle_request(request, peer_interactive).await;
         if changes {
             self.write_verb_table();
         }
         reply
     }
 
-    async fn handle_request(&self, request: AdapterRequest) -> Result<AdapterReply> {
+    async fn handle_request(
+        &self,
+        request: AdapterRequest,
+        peer_interactive: bool,
+    ) -> Result<AdapterReply> {
         match request {
-            AdapterRequest::Install(args) => self.install(*args).await,
-            AdapterRequest::Enable(args) => self.enable(*args).await,
+            AdapterRequest::Install(args) => self.install(*args, peer_interactive).await,
+            AdapterRequest::Enable(args) => self.enable(*args, peer_interactive).await,
             AdapterRequest::Disable { name } => self.disable(&name).await,
             AdapterRequest::Remove { name, purge } => self.remove(&name, purge).await,
             AdapterRequest::Rollback { name } => self.rollback(&name).await,
@@ -917,7 +931,7 @@ impl AdapterHost {
         f(&ctx)
     }
 
-    async fn install(&self, args: InstallArgs) -> Result<AdapterReply> {
+    async fn install(&self, args: InstallArgs, peer_interactive: bool) -> Result<AdapterReply> {
         let ctx = self.ctx()?;
         let paths = Arc::clone(&ctx.paths);
         let _admin = self.admin.lock().await;
@@ -995,6 +1009,7 @@ impl AdapterHost {
                     trust,
                     source,
                     &args,
+                    peer_interactive,
                 )
                 .await;
         }
@@ -1227,7 +1242,7 @@ impl AdapterHost {
 
     // ---- enable ----------------------------------------------------------------------------
 
-    async fn enable(&self, args: EnableArgs) -> Result<AdapterReply> {
+    async fn enable(&self, args: EnableArgs, peer_interactive: bool) -> Result<AdapterReply> {
         let ctx = self.ctx()?;
         let paths = Arc::clone(&ctx.paths);
         let _admin = self.admin.lock().await;
@@ -1323,7 +1338,7 @@ impl AdapterHost {
             }
             grant.host.scope = wanted;
         }
-        if grant.host.level == HostLevel::Admin && !args.interactive {
+        if grant.host.level == HostLevel::Admin && !(args.interactive && peer_interactive) {
             return Err(Error::AdapterInvalid(
                 "an admin grant lets the adapter start arbitrary commands; it needs an interactive terminal, and --accept and --yes do not replace it".to_string(),
             ));
@@ -1705,6 +1720,7 @@ impl AdapterHost {
         trust: String,
         source: String,
         args: &InstallArgs,
+        peer_interactive: bool,
     ) -> Result<AdapterReply> {
         let manifest = inspected.manifest;
         let name = manifest.name.clone();
@@ -1849,6 +1865,14 @@ impl AdapterHost {
             }
             if old_grant.host.scope < old_manifest.permissions.host.scope {
                 grant.host.scope = grant.host.scope.min(old_grant.host.scope);
+            }
+            if grant.host.level == HostLevel::Admin
+                && old_grant.host.level != HostLevel::Admin
+                && !peer_interactive
+            {
+                return Err(Error::AdapterInvalid(
+                    "growing an adapter's grant to admin lets it start arbitrary commands; it needs an interactive terminal, and --accept does not replace it".to_string(),
+                ));
             }
             check_enabled_set(&store.repo().list().await?, &manifest, &grant)?;
             let official_release_changed =

@@ -359,6 +359,23 @@ pub fn stage1(
     )))
 }
 
+/// True when the peer is a daemon-attributed human on the main socket with a verified
+/// interactive terminal (`/proc/<pid>/{stat,fd/0}`).
+pub(crate) async fn peer_has_interactive_terminal(ctx: &ReqCtx) -> bool {
+    if ctx.actor.class != ActorClass::Human
+        || ctx.actor.via != Via::Main
+        || ctx.peer.uid != Some(nix::unistd::geteuid().as_raw())
+    {
+        return false;
+    }
+    let Some(pid) = ctx.peer.pid.filter(|&pid| pid > 0) else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || approval_peer_terminal(pid) == Some(true))
+        .await
+        .unwrap_or(false)
+}
+
 /// Decisions require a daemon-attributed person on the main socket and, by default, a terminal.
 pub(crate) async fn require_approval_terminal(
     ctx: &ReqCtx,
@@ -372,16 +389,12 @@ pub(crate) async fn require_approval_terminal(
             "only a person on the main socket may decide an approval".into(),
         ));
     }
-    let Some(pid) = ctx.peer.pid.filter(|&pid| pid > 0) else {
+    if ctx.peer.pid.filter(|&pid| pid > 0).is_none() {
         return Err(Error::PolicyDenied(
             "approval decisions require a verified peer process".into(),
         ));
-    };
-    if !allow_noninteractive
-        && !tokio::task::spawn_blocking(move || approval_peer_terminal(pid) == Some(true))
-            .await
-            .unwrap_or(false)
-    {
+    }
+    if !allow_noninteractive && !peer_has_interactive_terminal(ctx).await {
         return Err(Error::PolicyDenied(
             "approval decisions require a verified interactive terminal".into(),
         ));
@@ -446,6 +459,7 @@ fn is_read(request: &Request) -> bool {
         Request::Ping
             | Request::Hello { .. }
             | Request::Status
+            | Request::StatusSnapshot
             | Request::DaemonStatus
             | Request::Show { .. }
             | Request::Logs { .. }
@@ -1584,5 +1598,10 @@ mod tests {
             assert!(stage1(&ai(), None, &c).is_ok());
             assert!(authorize(&ai(), None, &c, Vec::new(), &[]).is_ok());
         }
+    }
+
+    #[test]
+    fn status_snapshot_is_classified_as_a_read_request() {
+        assert!(is_read(&Request::StatusSnapshot));
     }
 }

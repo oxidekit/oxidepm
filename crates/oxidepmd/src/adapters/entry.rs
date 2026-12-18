@@ -335,7 +335,7 @@ pub struct SessionCall {
     /// The adapter must have connected by then.
     pub deadline: tokio::time::Instant,
     /// The CLI's terminal changed size: the adapter's process group gets `SIGWINCH`.
-    pub winch: mpsc::UnboundedReceiver<()>,
+    pub winch: Arc<tokio::sync::Notify>,
 }
 
 /// A snapshot for `DaemonStatus` and tests.
@@ -664,8 +664,14 @@ impl AdapterEntry {
         // The watcher: a panic in the supervision ends this adapter and nothing else. The task's
         // `AdapterProc` is dropped while unwinding, and dropping it kills the process group.
         let handle = tokio::spawn(async move {
-            let run = tokio::spawn(Arc::clone(&entry).supervise(stop_rx));
-            if let Err(e) = run.await {
+            struct AbortOnDrop(tokio::task::JoinHandle<()>);
+            impl Drop for AbortOnDrop {
+                fn drop(&mut self) {
+                    self.0.abort();
+                }
+            }
+            let mut run = AbortOnDrop(tokio::spawn(Arc::clone(&entry).supervise(stop_rx)));
+            if let Err(e) = (&mut run.0).await {
                 if e.is_panic() {
                     entry.fail(
                         FailReason::Internal,
@@ -714,11 +720,13 @@ impl AdapterEntry {
                 + self.cfg.init_timeout.min(Duration::from_secs(5))
                 + Duration::from_secs(5);
             if tokio::time::timeout(bound, &mut task).await.is_err() {
-                // dropping the process kills its group
+                // dropping the inner supervision handle kills its process group
                 task.abort();
                 let mut inner = self.inner.lock();
                 inner.conn = None;
-                inner.process = None;
+                if let Some(process) = inner.process.take() {
+                    process.kill();
+                }
                 self.set_state(&mut inner, EntryState::Stopped);
             }
         }
@@ -762,12 +770,18 @@ impl AdapterEntry {
         if let Some(tx) = stop_tx {
             tx.send_replace(Stop::Now);
         }
-        if let Some(task) = task {
+        if let Some(mut task) = task {
             // the supervision sees the order, kills the process and ends
-            if tokio::time::timeout(Duration::from_secs(10), task)
+            if tokio::time::timeout(Duration::from_secs(10), &mut task)
                 .await
                 .is_err()
             {
+                task.abort();
+                let mut inner = self.inner.lock();
+                inner.conn = None;
+                if let Some(process) = inner.process.take() {
+                    process.kill();
+                }
                 warn!(
                     "adapter '{}' did not end after being killed",
                     self.spec.name
@@ -1400,7 +1414,7 @@ impl AdapterEntry {
             }
         };
         match self.spec.kind {
-            Kind::Service if !call.params.dry_run || !self.spec.admission => {
+            Kind::Service if !call.params.dry_run || !self.grant().can_write() => {
                 let conn = self.acquire().await?;
                 let _release = Release { entry: self };
                 self.drive(
@@ -1412,7 +1426,7 @@ impl AdapterEntry {
                 )
                 .await
             }
-            // An admission-capable service rehearses under a separate read grant.
+            // A write-capable service rehearses under a separate read-only process and grant.
             Kind::Service | Kind::Tool => self.invoke_alone(call, out, cancel).await,
         }
     }
@@ -1612,7 +1626,7 @@ impl AdapterEntry {
     /// the host's order to end every call (a disable, the shutdown) does too.
     pub async fn run_session(
         self: &Arc<Self>,
-        mut session: SessionCall,
+        session: SessionCall,
         cancel: CancellationToken,
     ) -> Result<InvokeResult, Error> {
         let ended = self.begin_oneshot()?;
@@ -1707,7 +1721,7 @@ impl AdapterEntry {
         let result = loop {
             tokio::select! {
                 r = &mut drive => break r,
-                Some(()) = session.winch.recv() => {
+                _ = session.winch.notified() => {
                     proc.window_changed();
                 }
                 _ = ended.cancelled() => break Err(Error::Cancelled("the adapter was stopped".to_string())),
@@ -1840,15 +1854,11 @@ impl AdapterEntry {
         } else {
             false
         };
-        let conn = match self.acquire().await {
-            Ok(conn) => conn,
-            Err(e) => {
-                if probe {
-                    self.inner.lock().breaker.probe_abandoned();
-                }
-                return Err(e);
-            }
+        let mut probe_guard = ProbeGuard {
+            entry: self,
+            armed: probe,
         };
+        let conn = self.acquire().await?;
         let _release = Release { entry: self };
         let result = conn.call(method, params, deadline).await;
         if tracked {
@@ -1860,6 +1870,7 @@ impl AdapterEntry {
                 }
                 Err(_) => inner.breaker.probe_abandoned(),
             }
+            probe_guard.armed = false;
         }
         result.map_err(|e| e.into_error(&self.spec.name))
     }
@@ -1891,16 +1902,16 @@ impl AdapterEntry {
         } else {
             false
         };
+        let mut probe_guard = ProbeGuard {
+            entry: self,
+            armed: probe,
+        };
         let conn = match self.acquire_until(give_up).await {
             Ok(conn) => conn,
             Err(e) => {
-                if tracked {
-                    let mut inner = self.inner.lock();
-                    if matches!(e, Error::AdapterTimeout(_)) {
-                        inner.breaker.failure(Instant::now());
-                    } else if probe {
-                        inner.breaker.probe_abandoned();
-                    }
+                if tracked && matches!(e, Error::AdapterTimeout(_)) {
+                    self.inner.lock().breaker.failure(Instant::now());
+                    probe_guard.armed = false;
                 }
                 return Err(e);
             }
@@ -1910,6 +1921,7 @@ impl AdapterEntry {
         if remaining.is_zero() {
             if tracked {
                 self.inner.lock().breaker.failure(Instant::now());
+                probe_guard.armed = false;
             }
             return Ok((conn, Err(CallError::Timeout)));
         }
@@ -1923,6 +1935,7 @@ impl AdapterEntry {
                 }
                 Err(_) => inner.breaker.probe_abandoned(),
             }
+            probe_guard.armed = false;
         }
         Ok((conn, result))
     }
@@ -2000,6 +2013,19 @@ impl AdapterEntry {
                 state_rx.changed(),
             )
             .await;
+        }
+    }
+}
+
+struct ProbeGuard<'a> {
+    entry: &'a AdapterEntry,
+    armed: bool,
+}
+
+impl Drop for ProbeGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.entry.inner.lock().breaker.probe_abandoned();
         }
     }
 }
@@ -2230,5 +2256,26 @@ mod tests {
         assert_eq!(b.admit(later), Admit::Probe);
         b.probe_abandoned();
         assert_eq!(b.admit(later), Admit::Probe);
+    }
+
+    #[tokio::test]
+    async fn dropping_a_probing_call_releases_the_circuit_breaker_probe() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = quota_entry(home.path(), STATE_QUOTA_BYTES);
+        // Open the breaker and let its open window elapse so the next call becomes a probe.
+        {
+            let mut inner = entry.inner.lock();
+            inner.breaker = Breaker::new(1, Duration::from_millis(1));
+            inner.breaker.failure(Instant::now());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        // Start a call on a launch-path method and drop its future before acquire finishes.
+        {
+            let params = serde_json::json!({});
+            let fut = entry.call(method::RUNTIME_PLAN, &params, Duration::from_secs(5));
+            let _ = tokio::time::timeout(Duration::from_millis(10), fut).await;
+        }
+        // ProbeGuard must have cleared `probing`, allowing another probe instead of rejecting.
+        assert_eq!(entry.inner.lock().breaker.admit(Instant::now()), Admit::Probe);
     }
 }

@@ -293,7 +293,7 @@ impl RequestHandler {
         let result = if dry {
             self.plan(auth, request).await
         } else {
-            self.execute(auth, request).await
+            self.execute(ctx, auth, request).await
         };
         self.finish(ticket, &result);
         result
@@ -736,7 +736,7 @@ impl RequestHandler {
 
     /// Carry out an authorized request. It acts on the apps in `auth` and on nothing else.
     /// `Ping`, `Hello` and `Kill` are answered by the daemon itself and never get here.
-    async fn execute(&self, auth: Authorized, request: Request) -> Result<Response> {
+    async fn execute(&self, ctx: &ReqCtx, auth: Authorized, request: Request) -> Result<Response> {
         let ids = auth.ids();
         match request {
             Request::Ping
@@ -812,7 +812,7 @@ impl RequestHandler {
                 ai_control,
             } => self.set_policy(&selector, ids, protected, ai_control).await,
             Request::Adapter(request) => {
-                self.adapter(*request, auth.limited_reader().is_some())
+                self.adapter(ctx, *request, auth.limited_reader().is_some())
                     .await
             }
         }
@@ -822,10 +822,21 @@ impl RequestHandler {
     /// says which apps use it (they keep running; their next start fails).
     ///
     /// What an adapter wrote to stderr stays with a person: `limited` (an AI asks) blanks it.
-    async fn adapter(&self, request: AdapterRequest, limited: bool) -> Result<Response> {
+    async fn adapter(
+        &self,
+        ctx: &ReqCtx,
+        request: AdapterRequest,
+        limited: bool,
+    ) -> Result<Response> {
         let host = self.adapters.as_ref().ok_or_else(|| {
             Error::Unsupported("this daemon runs without the adapter host".to_string())
         })?;
+        let peer_interactive = match &request {
+            AdapterRequest::Enable(_) | AdapterRequest::Install(_) => {
+                policy::peer_has_interactive_terminal(ctx).await
+            }
+            _ => false,
+        };
         let runtimes: Vec<String> = match &request {
             AdapterRequest::Remove { name, .. } => match host
                 .handle(AdapterRequest::Info { name: name.clone() })
@@ -840,7 +851,7 @@ impl RequestHandler {
             },
             _ => Vec::new(),
         };
-        let mut reply = host.handle(request).await?;
+        let mut reply = host.handle_with_terminal(request, peer_interactive).await?;
         if limited {
             match &mut reply {
                 AdapterReply::Info { adapter } => adapter.stderr_tail.clear(),
@@ -1241,7 +1252,7 @@ impl RequestHandler {
                     return Err(e);
                 }
             };
-            let denial = self.session_denial(ctx, &resolved);
+            let denial = self.session_denial(ctx, &resolved, &cwd).await;
             let (_, ticket) = self
                 .begin_with(ctx, request, for_ai, false, denial, false)
                 .await?;
@@ -1266,7 +1277,12 @@ impl RequestHandler {
     }
 
     /// Why the policy refuses an `ai` claim the session, if it does.
-    fn session_denial(&self, ctx: &ReqCtx, resolved: &ResolvedVerb) -> Option<String> {
+    async fn session_denial(
+        &self,
+        ctx: &ReqCtx,
+        resolved: &ResolvedVerb,
+        cwd: &std::path::Path,
+    ) -> Option<String> {
         let who = ctx.actor.wire();
         if !resolved.ai_driven {
             return Some(format!(
@@ -1280,6 +1296,13 @@ impl RequestHandler {
                 resolved.verb.name,
                 resolved.adapter,
                 if resolved.grant.admission { "admission" } else { policy::level_name(resolved.grant.level) }
+            ));
+        }
+        if !self.ai_may_work_in(cwd).await {
+            return Some(format!(
+                "{who} may not open the verb '{}' in {}: that is not the working directory of an app it may control (ai_control, not protected)",
+                resolved.verb.name,
+                cwd.display()
             ));
         }
         None

@@ -502,6 +502,7 @@ struct Shared {
     out: mpsc::Sender<WriterMsg>,
     closed: watch::Sender<Option<CloseReason>>,
     cancel: CancellationToken,
+    close_input: CancellationToken,
     counters: AtomicCounters,
     inbound_in_flight: AtomicU32,
     live_logs: OnceLock<Arc<LogQueue>>,
@@ -776,6 +777,7 @@ impl AdapterConn {
             out: out_tx,
             closed: watch::channel(None).0,
             cancel: CancellationToken::new(),
+            close_input: CancellationToken::new(),
             counters: AtomicCounters::default(),
             inbound_in_flight: AtomicU32::new(0),
             live_logs: OnceLock::new(),
@@ -983,6 +985,7 @@ impl AdapterConn {
 
     /// Close the adapter's stdin (its cue to exit) and stop writing. Reading goes on.
     pub fn close_input(&self) {
+        self.shared.close_input.cancel();
         let _ = self.shared.out.try_send(WriterMsg::CloseInput);
     }
 
@@ -1052,6 +1055,7 @@ async fn writer_loop<W: AsyncWrite + Unpin>(
         let msg = tokio::select! {
             biased;
             _ = shared.cancel.cancelled() => break,
+            _ = shared.close_input.cancelled() => break,
             msg = rx.recv() => msg,
             log = shared.next_log() => Some(WriterMsg::Log(log)),
         };
@@ -1069,6 +1073,7 @@ async fn writer_loop<W: AsyncWrite + Unpin>(
         };
         let result = tokio::select! {
             _ = shared.cancel.cancelled() => break,
+            _ = shared.close_input.cancelled() => break,
             r = tokio::time::timeout(shared.cfg.write_timeout, write) => r,
         };
         match result {
@@ -1221,6 +1226,16 @@ async fn reader_loop<R: AsyncRead + Unpin + Send + 'static>(
     }
 }
 
+struct InboundGuard {
+    shared: Arc<Shared>,
+}
+
+impl Drop for InboundGuard {
+    fn drop(&mut self) {
+        self.shared.inbound_in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn dispatch(shared: &Arc<Shared>, inbound: &Arc<dyn Inbound>, frame: Frame) {
     match frame {
         Frame::Response { id, result } => shared.on_reply(id, Ok(result)),
@@ -1247,14 +1262,18 @@ fn dispatch(shared: &Arc<Shared>, inbound: &Arc<dyn Inbound>, frame: Frame) {
                 );
                 return;
             }
+            let guard = InboundGuard {
+                shared: Arc::clone(shared),
+            };
             let shared = Arc::clone(shared);
             let inbound = Arc::clone(inbound);
             tokio::spawn(async move {
+                let _guard = guard;
                 let outcome = tokio::select! {
                     _ = shared.cancel.cancelled() => None,
                     r = inbound.request(&method, params) => Some(r),
                 };
-                shared.inbound_in_flight.fetch_sub(1, Ordering::SeqCst);
+                drop(_guard);
                 if let Some(outcome) = outcome {
                     shared.respond(id, outcome);
                 }
@@ -1362,5 +1381,90 @@ mod tests {
         assert!(t.contains(5, now));
         assert!(!t.contains(5, now + Duration::from_secs(301)), "expired");
         assert!(t.is_empty());
+    }
+
+    #[tokio::test]
+    async fn close_input_closes_stdin_even_when_outbound_queue_is_full() {
+        use tokio::io::AsyncReadExt;
+
+        let (adapter_out_w, adapter_out_r) = tokio::io::duplex(64);
+        let (adapter_in_w, mut adapter_in_r) = tokio::io::duplex(16);
+        let mut cfg = ConnConfig::protocol1();
+        cfg.outbound_queue = 1;
+        cfg.write_timeout = Duration::from_secs(10);
+        let conn = AdapterConn::start(adapter_out_r, adapter_in_w, cfg, Arc::new(NoHostApi));
+
+        // Fill the tiny duplex pipe and the outbound queue so try_send would fail.
+        let payload = serde_json::json!({ "pad": "x".repeat(64) });
+        let _ = conn.notify("ev", &payload);
+        let _ = conn.notify("ev", &payload);
+        let _ = conn.notify("ev", &payload);
+
+        conn.close_input();
+
+        // Drain whatever was already written; adapter_in_r must reach EOF promptly.
+        let eof = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut buf = Vec::new();
+            adapter_in_r.read_to_end(&mut buf).await
+        })
+        .await;
+        assert!(eof.is_ok(), "close_input must close writer promptly");
+        drop(adapter_out_w);
+    }
+
+    #[tokio::test]
+    async fn panicking_inbound_handler_releases_in_flight_slot() {
+        use tokio::io::AsyncWriteExt;
+
+        struct PanickingOnce(std::sync::atomic::AtomicBool);
+
+        #[async_trait]
+        impl Inbound for PanickingOnce {
+            async fn request(&self, _method: &str, _params: Params) -> Result<Params, ErrorObject> {
+                if !self.0.swap(true, Ordering::SeqCst) {
+                    panic!("simulated inbound panic");
+                }
+                Ok(Params::new())
+            }
+        }
+
+        let (mut adapter_out_w, adapter_out_r) = tokio::io::duplex(4096);
+        let (adapter_in_w, mut adapter_in_r) = tokio::io::duplex(4096);
+        let mut cfg = ConnConfig::protocol1();
+        cfg.limits.host_in_flight = 1;
+        let conn = AdapterConn::start(
+            adapter_out_r,
+            adapter_in_w,
+            cfg,
+            Arc::new(PanickingOnce(std::sync::atomic::AtomicBool::new(false))),
+        );
+        // Mark spoke so adapter frames are accepted.
+        let _ = conn.notify("ping", &serde_json::json!({}));
+
+        let req1 = Frame::request(1, "host.request", &serde_json::json!({})).unwrap().encode();
+        adapter_out_w.write_all(&req1).await.unwrap();
+        // Give the panicking task a moment to unwind and drop InboundGuard.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(conn.shared.inbound_in_flight.load(Ordering::SeqCst), 0);
+
+        let req2 = Frame::request(2, "host.request", &serde_json::json!({})).unwrap().encode();
+        adapter_out_w.write_all(&req2).await.unwrap();
+        let mut reader = tokio::io::BufReader::new(&mut adapter_in_r);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+            )
+            .await
+            .expect("second request must be answered, not stuck busy")
+            .unwrap();
+            assert!(n > 0);
+            if line.contains("\"id\":2") {
+                assert!(line.contains("\"result\""), "{line}");
+                break;
+            }
+        }
     }
 }

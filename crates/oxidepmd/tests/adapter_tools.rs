@@ -614,6 +614,97 @@ fn dry_run_initializes_with_a_read_grant() {
 }
 
 #[test]
+fn non_admission_write_service_dry_run_runs_isolated_with_read_grant() {
+    let kit = Kit::new();
+    let io = kit.io_dir();
+    let io_text = io.display().to_string();
+    let pkg = Pkg::service(NAME, "0.1.0")
+        .perms(json!({
+            "host": { "level": "lifecycle", "scope": "all" },
+            "env_pass": ["FIXTURE_SCRIPT", "FIXTURE_REPORT"],
+            "fs": { "read": ["$STATE", io_text.clone(), "$CWD"], "write": ["$STATE", io_text, "$CWD"] }
+        }))
+        .with(
+            "provides",
+            json!({ "verbs": [verb("rehearse", "caution", true, true)] }),
+        )
+        .package();
+    kit.publish(&[&pkg], &IndexOpts::default());
+    kit.write_script(
+        NAME,
+        json!([{
+            "on": "command.invoke",
+            "do": [
+                { "host_request": { "request": { "type": "stop", "selector": { "by": "name", "value": "missing" } } } },
+                { "sleep": { "ms": 300 } },
+                "reply"
+            ]
+        }]),
+    );
+    let mut script_env = kit.script_env(NAME);
+    let report_path = kit
+        .home
+        .join("adapters")
+        .join("state")
+        .join(NAME)
+        .join("report.jsonl");
+    script_env[1].1 = report_path.display().to_string();
+    let env: Vec<(&str, &str)> = script_env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let daemon = kit.daemon_with(&env);
+    let imported = kit.run(&["adapter", "import", NAME]);
+    assert_eq!(imported.code, 0, "{}", imported.all());
+    let enabled = kit.run(&["adapter", "enable", NAME, "--accept", &pkg.fingerprint()]);
+    assert_eq!(enabled.code, 0, "{}", enabled.all());
+
+    let project = kit.dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = std::fs::canonicalize(project).unwrap();
+
+    // Wait for the live service to initialize first.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let before_inits = loop {
+        let count = oxidepm_adapter_fixture::report::read_report(&report_path)
+            .into_iter()
+            .filter(|r| r["what"] == "frame" && r["frame"]["method"] == "initialize")
+            .count();
+        if count >= 1 {
+            break count;
+        }
+        assert!(std::time::Instant::now() < deadline, "service did not start");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+
+    let lines = read_all(&send_invoke(&daemon.socket(), None, "rehearse", &project, true));
+    assert_eq!(last(&lines)["type"], "invoke_done", "{lines:?}");
+
+    let report = oxidepm_adapter_fixture::report::read_report(&report_path);
+    let new_inits: Vec<_> = report
+        .iter()
+        .filter(|r| r["what"] == "frame" && r["frame"]["method"] == "initialize")
+        .skip(before_inits)
+        .map(|r| r["frame"]["params"]["grant"]["level"].clone())
+        .collect();
+    assert_eq!(
+        new_inits,
+        vec![json!("read")],
+        "dry_run on a write-capable service must spawn an isolated read-grant process: {report:?}"
+    );
+    let host_reply = report
+        .iter()
+        .find(|r| r["what"] == "host_answer")
+        .expect("isolated dry_run process tried host_request");
+    assert_eq!(
+        host_reply["frame"]["result"]["response"]["code"],
+        "E_POLICY_DENIED",
+        "read-only dry_run channel must refuse mutating host.request: {host_reply:?}"
+    );
+    drop(daemon);
+}
+
+#[test]
 fn dry_run_invoke_runs_with_a_read_only_profile() {
     need_landlock!();
     let rig = Rig::simple(json!([]), vec![verb("writer", "caution", true, true)]);

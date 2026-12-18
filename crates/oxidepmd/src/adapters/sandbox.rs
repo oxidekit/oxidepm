@@ -105,6 +105,21 @@ fn listen(listener: UnixListener, stop: Arc<AtomicBool>) -> std::thread::JoinHan
     })
 }
 
+/// Joins listener threads and closes their sockets even on early error or future cancellation.
+struct ListenerGuard {
+    stop: Arc<AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ListenerGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// Run the launcher's self-test under `profile` and return the report.
 pub async fn selftest(
     launcher: &Path,
@@ -123,11 +138,15 @@ pub async fn selftest(
         .map_err(|e| format!("cannot make a file for the self-test: {e}"))?;
 
     // the services the helper tries to reach
-    let stop = Arc::new(AtomicBool::new(false));
-    let mut threads = Vec::new();
+    let mut listeners = ListenerGuard {
+        stop: Arc::new(AtomicBool::new(false)),
+        threads: Vec::new(),
+    };
     let pathname = UnixListener::bind(&socket_path)
         .map_err(|e| format!("cannot listen for the self-test: {e}"))?;
-    threads.push(listen(pathname, Arc::clone(&stop)));
+    listeners
+        .threads
+        .push(listen(pathname, Arc::clone(&listeners.stop)));
     let abstract_name = {
         use std::os::linux::net::SocketAddrExt;
         let name = format!(
@@ -143,7 +162,9 @@ pub async fn selftest(
             .map_err(|e| format!("cannot name the abstract socket: {e}"))?;
         let listener = UnixListener::bind_addr(&addr)
             .map_err(|e| format!("cannot listen for the self-test: {e}"))?;
-        threads.push(listen(listener, Arc::clone(&stop)));
+        listeners
+            .threads
+            .push(listen(listener, Arc::clone(&listeners.stop)));
         name
     };
 
@@ -168,10 +189,7 @@ pub async fn selftest(
     )
     .await;
 
-    stop.store(true, Ordering::Relaxed);
-    for t in threads {
-        let _ = t.join();
-    }
+    drop(listeners);
     let text = result?;
     serde_json::from_str(&text)
         .map_err(|e| format!("the sandbox self-test printed something that is not a report: {e}"))

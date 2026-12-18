@@ -1776,6 +1776,108 @@ fn admin_grant_needs_an_interactive_terminal() {
     assert_eq!(lowered.code, 0, "{}", lowered.all());
     let grant = info_json(&kit, "boss")["grant"].clone();
     assert_eq!(grant["host"]["level"], "lifecycle", "{grant}");
+
+    // Forging `"interactive": true` over raw IPC without an interactive terminal is refused.
+    let boss2 = Pkg::tool("boss2", "0.1.0")
+        .perms(json!({"host": {"level": "admin", "scope": "all"}}))
+        .package();
+    kit.publish(&[&boss, &boss2], &IndexOpts::default());
+    import(&kit, "boss2");
+    let forged = daemon.rpc(json!({
+        "type": "adapter",
+        "op": "enable",
+        "name": "boss2",
+        "accept": boss2.fingerprint(),
+        "yes": false,
+        "interactive": true,
+        "allow_unenforced": false
+    }));
+    assert_eq!(forged["type"], "error", "{forged}");
+    assert!(
+        forged["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("interactive terminal"),
+        "{forged}"
+    );
+    assert_eq!(info_json(&kit, "boss2")["enabled"], false);
+
+    // Updating an enabled lifecycle adapter to admin without an interactive terminal is refused
+    // even with --accept.
+    let up_v1 = Pkg::tool("escalator", "0.1.0")
+        .perms(json!({"host": {"level": "lifecycle", "scope": "all"}}))
+        .package();
+    let up_v2 = Pkg::tool("escalator", "0.2.0")
+        .perms(json!({"host": {"level": "admin", "scope": "all"}}))
+        .package();
+    kit.publish(&[&up_v1], &IndexOpts::default());
+    import(&kit, "escalator");
+    let en = kit.run(&["adapter", "enable", "escalator", "--accept", &up_v1.fingerprint()]);
+    assert_eq!(en.code, 0, "{}", en.all());
+    kit.publish(&[&up_v2], &IndexOpts::default());
+    let grow = kit.run(&[
+        "adapter",
+        "update",
+        "escalator",
+        "--accept",
+        &up_v2.fingerprint(),
+    ]);
+    assert_eq!(grow.code, 1, "{}", grow.all());
+    assert!(
+        grow.stderr.contains("interactive terminal"),
+        "{}",
+        grow.stderr
+    );
+    assert_eq!(info_json(&kit, "escalator")["version"], "0.1.0");
+    assert_eq!(
+        info_json(&kit, "escalator")["grant"]["host"]["level"],
+        "lifecycle"
+    );
+
+    // Enabling an admin adapter from a real controlling terminal succeeds.
+    {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::process::CommandExt;
+
+        let (mut master_fd, mut slave_fd) = (-1, -1);
+        assert_eq!(
+            unsafe {
+                nix::libc::openpty(
+                    &mut master_fd,
+                    &mut slave_fd,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            0
+        );
+        let _master = unsafe { OwnedFd::from_raw_fd(master_fd) };
+        let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
+        let slave_in = slave.try_clone().unwrap();
+        let slave_out = slave.try_clone().unwrap();
+        let slave_err = slave.try_clone().unwrap();
+        let mut cmd = kit.cli();
+        cmd.args(["adapter", "enable", "boss2", "--accept", &boss2.fingerprint()])
+            .stdin(std::process::Stdio::from(slave_in))
+            .stdout(std::process::Stdio::from(slave_out))
+            .stderr(std::process::Stdio::from(slave_err));
+        unsafe {
+            cmd.pre_exec(|| {
+                if nix::libc::setsid() == -1
+                    || nix::libc::ioctl(nix::libc::STDIN_FILENO, nix::libc::TIOCSCTTY, 0) == -1
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let status = cmd.status().unwrap();
+        assert!(status.success(), "PTY enable failed: {status:?}");
+        assert_eq!(info_json(&kit, "boss2")["enabled"], true);
+        assert_eq!(info_json(&kit, "boss2")["grant"]["host"]["level"], "admin");
+        let _ = slave.as_raw_fd();
+    }
     drop(daemon);
 }
 

@@ -698,6 +698,21 @@ impl Manifest {
                 if v.writes && !o.writes {
                     out.push(growth("verb.writes", format!("verb {} now writes", v.name)));
                 }
+                if v.mode == VerbMode::Session && o.mode != VerbMode::Session {
+                    out.push(growth(
+                        "verb.mode",
+                        format!("verb {} now opens a terminal session", v.name),
+                    ));
+                }
+                if v.max_runtime_secs > o.max_runtime_secs {
+                    out.push(growth(
+                        "verb.max_runtime_secs",
+                        format!(
+                            "verb {} max_runtime_secs grew from {}s to {}s",
+                            v.name, o.max_runtime_secs, v.max_runtime_secs
+                        ),
+                    ));
+                }
             }
         }
         if old.ai_driven && !self.ai_driven {

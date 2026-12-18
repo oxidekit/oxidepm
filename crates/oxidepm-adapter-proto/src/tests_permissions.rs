@@ -465,6 +465,38 @@ fn permissions_grow_reports_every_field_and_a_sentence() {
     assert!(g.iter().all(|g| !g.detail.is_empty()));
 }
 
+#[test]
+fn verb_mode_session_and_max_runtime_increase_are_reported_as_growth() {
+    let fields = grown(
+        |v| {
+            v["provides"]["verbs"] = json!([
+                {"name": "watch", "summary": "Watch.", "tier": "safe", "mode": "relayed", "max_runtime_secs": 30}
+            ]);
+        },
+        |v| {
+            v["provides"]["verbs"] = json!([
+                {"name": "watch", "summary": "Watch.", "tier": "safe", "mode": "session", "max_runtime_secs": 120}
+            ]);
+        },
+    );
+    assert_eq!(fields, vec!["verb.mode", "verb.max_runtime_secs"]);
+
+    // Going from session back to relayed or shrinking max_runtime_secs is not growth.
+    let shrunk = grown(
+        |v| {
+            v["provides"]["verbs"] = json!([
+                {"name": "watch", "summary": "Watch.", "tier": "safe", "mode": "session", "max_runtime_secs": 120}
+            ]);
+        },
+        |v| {
+            v["provides"]["verbs"] = json!([
+                {"name": "watch", "summary": "Watch.", "tier": "safe", "mode": "relayed", "max_runtime_secs": 30}
+            ]);
+        },
+    );
+    assert!(shrunk.is_empty(), "{shrunk:?}");
+}
+
 // The fingerprint.
 
 fn fp(v: &Value) -> String {
