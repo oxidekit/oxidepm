@@ -1057,14 +1057,19 @@ pub(crate) fn parse_duration(s: &str) -> Result<u64, String> {
                 .map_err(|_| format!("Invalid number in duration: {}", current_num))?;
             current_num.clear();
 
-            let multiplier = match c {
+            let multiplier: u64 = match c {
                 's' => 1,
                 'm' => 60,
                 'h' => 3600,
                 'd' => 86400,
                 _ => return Err(format!("Unknown duration unit: {}", c)),
             };
-            total_secs += num * multiplier;
+            let part = num
+                .checked_mul(multiplier)
+                .ok_or_else(|| "Duration is too large".to_string())?;
+            total_secs = total_secs
+                .checked_add(part)
+                .ok_or_else(|| "Duration is too large".to_string())?;
         }
     }
 
@@ -1073,7 +1078,9 @@ pub(crate) fn parse_duration(s: &str) -> Result<u64, String> {
         let num: u64 = current_num
             .parse()
             .map_err(|_| format!("Invalid number in duration: {}", current_num))?;
-        total_secs += num;
+        total_secs = total_secs
+            .checked_add(num)
+            .ok_or_else(|| "Duration is too large".to_string())?;
     }
 
     if total_secs == 0 {
@@ -1242,6 +1249,18 @@ mod tests {
         assert!(parse_duration("0h").is_err());
         assert!(parse_duration("abc").is_err());
         assert!(parse_duration("1x").is_err());
+        assert_eq!(
+            parse_duration("99999999999999999d").unwrap_err(),
+            "Duration is too large"
+        );
+        assert_eq!(
+            parse_duration("18446744073709551615s1s").unwrap_err(),
+            "Duration is too large"
+        );
+        assert_eq!(
+            parse_duration("18446744073709551615s1").unwrap_err(),
+            "Duration is too large"
+        );
     }
 
     #[test]

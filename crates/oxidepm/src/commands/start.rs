@@ -1,6 +1,6 @@
 //! Start command implementation
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use oxidepm_core::{
     constants, AppSpec, ConfigFile, ConfigFormat, HealthCheck, RestartPolicy, Runtime, Selector,
 };
@@ -334,19 +334,12 @@ fn build_app_spec(args: &StartArgs) -> Result<AppSpec> {
 
     // Overlay with env file if specified
     if let Some(env_file) = &args.env_file {
-        if env_file.exists() {
-            let content = std::fs::read_to_string(env_file)?;
-            for line in content.lines() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                if let Some(pos) = line.find('=') {
-                    let key = line[..pos].trim().to_string();
-                    let value = line[pos + 1..].trim().trim_matches('"').to_string();
-                    env.insert(key, value);
-                }
-            }
+        let content = std::fs::read_to_string(env_file)
+            .with_context(|| format!("Failed to read env file '{}'", env_file.display()))?;
+        for (key, value) in oxidepm_core::envfile::parse(&content)
+            .with_context(|| format!("Failed to parse env file '{}'", env_file.display()))?
+        {
+            env.insert(key, value);
         }
     }
 

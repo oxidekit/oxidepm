@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 use oxidepm_core::Selector;
 use oxidepm_ipc::{Request, Response};
 
-use crate::output::{print_error, print_success};
+use crate::output::{print_error, print_success, sanitize_terminal};
 
 pub async fn execute(selector: &str) -> Result<()> {
     let client = super::get_client();
@@ -17,17 +17,22 @@ pub async fn execute(selector: &str) -> Result<()> {
     }
 
     match response {
-        Response::Stopped { count, .. } => {
+        Response::Stopped { count, items } => {
+            let errors = super::item_errors(&items);
             if count > 0 {
                 print_success(&format!("Stopped {} process(es)", count));
-            } else {
+            } else if errors.is_empty() {
                 print_success("No running processes to stop");
+            }
+            if !errors.is_empty() {
+                bail!("{}", errors.join("\n"));
             }
             Ok(())
         }
         Response::Error { message, .. } => {
-            print_error(&message);
-            bail!(message)
+            let clean = sanitize_terminal(&message);
+            print_error(&clean);
+            bail!(clean)
         }
         _ => {
             print_error("Unexpected response from daemon");

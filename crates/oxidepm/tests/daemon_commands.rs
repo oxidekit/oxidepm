@@ -1010,3 +1010,121 @@ fn hold_and_release_send_one_named_request_each() {
         .contains(&at));
     assert_eq!(released, &Selector::ById(42));
 }
+
+#[test]
+fn batch_commands_report_all_item_errors_sanitized_and_exit_nonzero() {
+    use oxidepm_core::ErrorCode;
+    use oxidepm_ipc::{ItemOutcome, ItemResult};
+
+    let home = TestHome::new();
+    let failed_items = || {
+        vec![
+            ItemResult::changed(1, "good"),
+            ItemResult {
+                id: 2,
+                name: "bad\x1b[31m-1".into(),
+                result: ItemOutcome::Err {
+                    code: ErrorCode::InvalidSelector,
+                    message: "cannot act\x1b[2J on instance".into(),
+                },
+            },
+            ItemResult {
+                id: 3,
+                name: "bad-2".into(),
+                result: ItemOutcome::Err {
+                    code: ErrorCode::Busy,
+                    message: "held by maintenance".into(),
+                },
+            },
+        ]
+    };
+    let _daemon = MockDaemon::start(&home, move |r| match r {
+        Request::Restart { .. } => Some(Response::Restarted {
+            count: 1,
+            items: failed_items(),
+        }),
+        Request::Stop { .. } => Some(Response::Stopped {
+            count: 1,
+            items: failed_items(),
+        }),
+        Request::Delete { .. } => Some(Response::Deleted {
+            count: 1,
+            items: failed_items(),
+        }),
+        Request::Flush { .. } => Some(Response::Flushed {
+            count: 1,
+            items: failed_items(),
+        }),
+        Request::SetPolicy { .. } => Some(Response::PolicySet {
+            count: 1,
+            items: failed_items(),
+        }),
+        _ => None,
+    });
+
+    for args in [
+        &["restart", "all"][..],
+        &["stop", "all"][..],
+        &["delete", "all"][..],
+        &["flush", "all"][..],
+        &["policy", "set", "all", "--protected"][..],
+    ] {
+        let out = home.cmd().args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?} must exit non-zero");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("E_INVALID_SELECTOR") && stderr.contains("E_BUSY"),
+            "{args:?} stderr missing item errors: {stderr}"
+        );
+        assert!(
+            stderr.contains("bad\u{FFFD}[31m-1") && !stderr.contains('\x1b'),
+            "{args:?} stderr did not sanitize control bytes: {stderr:?}"
+        );
+    }
+
+    // JSON policy set still emits valid JSON on stdout AND exits non-zero when an item failed.
+    let out = home
+        .cmd()
+        .args(["--json", "policy", "set", "all", "--protected"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let rows: Value = serde_json::from_slice(&out.stdout)
+        .expect("policy set --json stdout must stay valid JSON on item errors");
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn status_more_json_does_not_append_plain_text_hold_notes() {
+    let home = TestHome::new();
+    let expected: Value = serde_json::from_str(include_str!("status-json.json")).unwrap();
+    let snapshot_apps: Vec<oxidepm_ipc::protocol::AppStatusSnapshot> =
+        serde_json::from_value(expected["apps"].clone()).unwrap();
+    let _daemon = MockDaemon::start(&home, move |r| match r {
+        Request::Status => Some(Response::Status {
+            apps: vec![app_info("web", &[])],
+        }),
+        Request::StatusSnapshot => Some(Response::StatusSnapshot {
+            apps: snapshot_apps.clone(),
+        }),
+        _ => None,
+    });
+
+    let out = home
+        .cmd()
+        .args(["status", "--more", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "status --more --json emitted invalid JSON ({e}):\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    assert!(parsed.is_array(), "{parsed}");
+}

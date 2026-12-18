@@ -263,7 +263,17 @@ pub async fn execute_restore(file: &str, yes: bool, dry_run: bool) -> Result<()>
         style::out().paint(Role::Heading, "Restoring OxidePM backup...")
     );
 
-    // 4. Move into place. Existing files are first moved aside so a failure
+    // 4. Reset the staged adapters.db BEFORE moving anything into place, reading live
+    //    home/adapters.db (with its WAL still intact) so any failure leaves `home` untouched.
+    //    An adapter that was enabled when the backup was made is not enabled now: the grant was
+    //    consent given on another day, and its files are not in the backup.
+    if members.iter().any(|m| m == "adapters.db") {
+        reset_restored_adapters(scratch.path(), &home.join("adapters.db"))
+            .await
+            .context("Could not reset the restored adapters; the previous files were left in place")?;
+    }
+
+    // 5. Move into place. Existing files are first moved aside so a failure
     //    part-way rolls back to the previous state instead of leaving a mix.
     let aside_dir = scratch.path().join("previous");
     fs::create_dir(&aside_dir)?;
@@ -275,13 +285,6 @@ pub async fn execute_restore(file: &str, yes: bool, dry_run: bool) -> Result<()>
             for sidecar in *sidecars {
                 let _ = fs::remove_file(home.join(sidecar));
             }
-        }
-    }
-    // an adapter that was enabled when the backup was made is not enabled now: the grant was
-    // consent given on another day, and its files are not in the backup
-    if members.iter().any(|m| m == "adapters.db") {
-        if let Err(e) = reset_restored_adapters(&home, &aside_dir.join("adapters.db")).await {
-            eprintln!("{} Could not reset the restored adapters: {:#}. Disable them with `oxidepm adapter disable <name>` before starting the daemon", style::err().paint(Role::Warn, "[WARN]"), e);
         }
     }
     for name in &members {
@@ -297,12 +300,12 @@ pub async fn execute_restore(file: &str, yes: bool, dry_run: bool) -> Result<()>
     Ok(())
 }
 
-/// After `adapters.db` is restored: every adapter is disabled and holds no grant (enabling it
-/// again needs fresh consent), and the index sequence kept for each signing key is the higher of
-/// the restored one and the one of the database that was there before (`previous`, if any).
-async fn reset_restored_adapters(home: &Path, previous: &Path) -> Result<()> {
+/// Before a staged `adapters.db` is moved into place: every adapter is disabled and holds no grant
+/// (enabling it again needs fresh consent), and the index sequence kept for each signing key is
+/// the higher of the restored one and the one of the live database (`previous`, if any).
+async fn reset_restored_adapters(staged: &Path, previous: &Path) -> Result<()> {
     use oxidepm_db::Database;
-    let restored = Database::open_adapters(&home.join("adapters.db"))
+    let restored = Database::open_adapters(&staged.join("adapters.db"))
         .await
         .context("Cannot open the restored adapters.db")?;
     let repo = restored.adapters();
@@ -331,9 +334,9 @@ async fn reset_restored_adapters(home: &Path, previous: &Path) -> Result<()> {
         old.close().await;
     }
     restored.close().await;
-    // the checkpoint left the file whole; no sidecar of the scratch copy belongs next to the real one
+    // the checkpoint left the file whole; remove sidecars created in the staging dir
     for sidecar in ["adapters.db-wal", "adapters.db-shm", "adapters.db-journal"] {
-        let _ = fs::remove_file(home.join(sidecar));
+        let _ = fs::remove_file(staged.join(sidecar));
     }
     Ok(())
 }

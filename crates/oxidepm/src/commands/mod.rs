@@ -100,6 +100,22 @@ pub fn plan_shown(response: &Response) -> Option<anyhow::Result<()>> {
     Some(crate::output::print_plan(plan))
 }
 
+/// Collect sanitized error lines for every failed item in a multi-item daemon response.
+pub(crate) fn item_errors(items: &[oxidepm_ipc::ItemResult]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match &item.result {
+            oxidepm_ipc::ItemOutcome::Err { code, message } => Some(format!(
+                "{}: {}: {}",
+                crate::output::sanitize_terminal(&item.name),
+                code.as_str(),
+                crate::output::sanitize_terminal(message)
+            )),
+            oxidepm_ipc::ItemOutcome::Ok { .. } => None,
+        })
+        .collect()
+}
+
 fn daemon_error(e: oxidepm_core::Error) -> anyhow::Error {
     match e {
         oxidepm_core::Error::DaemonNotRunning => anyhow::anyhow!(

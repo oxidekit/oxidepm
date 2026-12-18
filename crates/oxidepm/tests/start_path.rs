@@ -139,3 +139,58 @@ fn start_check_then_start_a_bare_file() {
     assert_eq!(invoke.argv, ["--", "app.py"]);
     assert_eq!(Path::new(&invoke.cwd), cwd);
 }
+
+#[test]
+fn start_env_file_fails_when_missing_and_uses_standard_envfile_parser() {
+    let home = TestHome::new();
+    let daemon = MockDaemon::start(&home, admit_start);
+
+    // Missing --env-file must fail closed before contacting the daemon.
+    let missing = home
+        .cmd()
+        .args(["start", "sleep", "--env-file", "does-not-exist.env"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success(), "missing --env-file must fail");
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("does-not-exist.env"),
+        "stderr: {}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    assert!(daemon.requests.lock().unwrap().is_empty());
+
+    // Valid --env-file parses export, quotes, escapes, and inline comments via envfile::parse.
+    let env_file = home.path().join("app.env");
+    std::fs::write(
+        &env_file,
+        "export GREETING=\"hello\\nworld\" # trailing comment\nLITERAL='a # b'\nPLAIN=val # note\n",
+    )
+    .unwrap();
+    let ok = home
+        .cmd()
+        .args([
+            "start",
+            "sleep",
+            "--env-file",
+            env_file.to_str().unwrap(),
+            "--env",
+            "PLAIN=override",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let requests = daemon.requests.lock().unwrap();
+    let [Request::Start { spec }] = requests.as_slice() else {
+        panic!("expected one start request: {requests:?}");
+    };
+    assert_eq!(
+        spec.env.get("GREETING").map(String::as_str),
+        Some("hello\nworld")
+    );
+    assert_eq!(spec.env.get("LITERAL").map(String::as_str), Some("a # b"));
+    assert_eq!(spec.env.get("PLAIN").map(String::as_str), Some("override"));
+}

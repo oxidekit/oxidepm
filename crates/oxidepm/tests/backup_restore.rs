@@ -243,12 +243,21 @@ fn restore_requires_yes_to_overwrite() {
 #[test]
 fn restore_into_empty_home_needs_no_confirmation() {
     let home = TestHome::new();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let seed_adapters = home.path().join("seed-adapters.db");
+    rt.block_on(async {
+        let db = oxidepm_db::Database::open_adapters(&seed_adapters)
+            .await
+            .unwrap();
+        db.close().await;
+    });
+    let adapters_bytes = std::fs::read(&seed_adapters).unwrap();
     let archive = home.path().join("ok.tar.gz");
     build_archive(
         &archive,
         &[
             Member::File("./saved.json", b"[]"),
-            Member::File("adapters.db", b"adb"),
+            Member::File("adapters.db", &adapters_bytes),
             Member::File("oxidepm.db", b"db"),
         ],
     );
@@ -417,4 +426,127 @@ fn backup_includes_the_state_database() {
         .unwrap();
     assert!(out.status.success());
     assert_eq!(std::fs::read(oxhome.join("state.db")).unwrap(), b"db bytes");
+}
+
+#[test]
+fn restore_fails_closed_without_mutating_home_when_adapters_db_is_corrupt() {
+    let home = TestHome::new();
+    let oxhome = home.oxidepm_dir();
+    std::fs::write(oxhome.join("saved.json"), b"ORIGINAL").unwrap();
+    let archive = home.path().join("corrupt-adapters.tar.gz");
+    build_archive(
+        &archive,
+        &[
+            Member::File("saved.json", b"REPLACED"),
+            Member::File("adapters.db", b"not a sqlite file"),
+        ],
+    );
+
+    let err = restore_fails(&home, &archive, &["--yes"]);
+    assert!(
+        err.contains("Could not reset the restored adapters"),
+        "stderr: {err}"
+    );
+    assert_eq!(
+        std::fs::read(oxhome.join("saved.json")).unwrap(),
+        b"ORIGINAL",
+        "failed restore must leave existing home files untouched"
+    );
+    assert!(
+        !oxhome.join("adapters.db").exists(),
+        "corrupt adapters.db must not be placed into home"
+    );
+}
+
+#[test]
+fn restore_resets_adapters_before_swap_and_preserves_higher_live_wal_sequence() {
+    let home = TestHome::new();
+    let oxhome = home.oxidepm_dir();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    // Build a backup adapters.db with an enabled adapter and older sequence 3.
+    let backup_db_path = home.path().join("backup-adapters.db");
+    rt.block_on(async {
+        let db = oxidepm_db::Database::open_adapters(&backup_db_path)
+            .await
+            .unwrap();
+        let repo = db.adapters();
+        repo.insert(&oxidepm_db::AdapterRow {
+            name: "demo".into(),
+            kind: "service".into(),
+            version: "0.1.0".into(),
+            exe_sha256: "a".repeat(64),
+            manifest_json: "{}".into(),
+            source: "index".into(),
+            trust: "signed:KEY1".into(),
+            enabled: true,
+            grant_json: Some("{\"level\":\"admin\"}".into()),
+            grant_fingerprint: Some("fp".into()),
+            enforced_json: None,
+            prev_version: None,
+            prev_exe_sha256: None,
+            prev_manifest_json: None,
+            prev_grant_json: None,
+            state_note: None,
+            installed_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        })
+        .await
+        .unwrap();
+        repo.set_meta("last_sequence:KEY1", "3").await.unwrap();
+        db.close().await;
+    });
+    let archive = home.path().join("adapters-backup.tar.gz");
+    build_archive(
+        &archive,
+        &[Member::File(
+            "adapters.db",
+            &std::fs::read(&backup_db_path).unwrap(),
+        )],
+    );
+
+    // Seed live home/adapters.db with higher sequence 9 left in WAL (pool closed without checkpoint).
+    let live_db_path = oxhome.join("adapters.db");
+    rt.block_on(async {
+        let db = oxidepm_db::Database::open_adapters(&live_db_path)
+            .await
+            .unwrap();
+        db.adapters()
+            .set_meta("last_sequence:KEY1", "9")
+            .await
+            .unwrap();
+        db.pool().close().await;
+    });
+
+    let out = home
+        .cmd()
+        .args(["restore", archive.to_str().unwrap(), "--yes"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(listing(&oxhome), vec!["adapters.db"]);
+
+    rt.block_on(async {
+        let db = oxidepm_db::Database::open_adapters(&live_db_path)
+            .await
+            .unwrap();
+        let repo = db.adapters();
+        let row = repo.get("demo").await.unwrap().unwrap();
+        assert!(!row.enabled, "restored adapter must be disabled");
+        assert!(row.grant_json.is_none(), "restored grant must be cleared");
+        assert!(
+            row.grant_fingerprint.is_none(),
+            "restored grant fingerprint must be cleared"
+        );
+        assert_eq!(
+            repo.get_meta("last_sequence:KEY1").await.unwrap().as_deref(),
+            Some("9"),
+            "higher anti-rollback sequence from live WAL must be preserved"
+        );
+        db.close().await;
+    });
 }

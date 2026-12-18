@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 use oxidepm_core::Selector;
 use oxidepm_ipc::{ItemOutcome, Request, Response};
 
-use crate::output::{is_json_mode, print_error, print_success};
+use crate::output::{is_json_mode, print_error, print_success, sanitize_terminal};
 
 pub async fn execute_set(
     selector: &str,
@@ -26,6 +26,7 @@ pub async fn execute_set(
 
     match response {
         Response::PolicySet { count, items } => {
+            let errors = super::item_errors(&items);
             if is_json_mode() {
                 let rows: Vec<serde_json::Value> = items
                     .iter()
@@ -39,6 +40,9 @@ pub async fn execute_set(
                     })
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&rows)?);
+                if !errors.is_empty() {
+                    bail!("{}", errors.join("\n"));
+                }
                 return Ok(());
             }
             if items.is_empty() {
@@ -47,13 +51,17 @@ pub async fn execute_set(
             }
             for item in &items {
                 if let ItemOutcome::Ok { changed, detail } = &item.result {
-                    let now = detail.as_deref().unwrap_or("");
+                    let name = sanitize_terminal(&item.name);
+                    let now = sanitize_terminal(detail.as_deref().unwrap_or(""));
                     if *changed {
-                        print_success(&format!("{}: {}", item.name, now));
+                        print_success(&format!("{}: {}", name, now));
                     } else {
-                        print_success(&format!("{}: {} (unchanged)", item.name, now));
+                        print_success(&format!("{}: {} (unchanged)", name, now));
                     }
                 }
+            }
+            if !errors.is_empty() {
+                bail!("{}", errors.join("\n"));
             }
             if count == 0 {
                 print_success("Nothing needed changing");
@@ -61,8 +69,9 @@ pub async fn execute_set(
             Ok(())
         }
         Response::Error { message, .. } => {
-            print_error(&message);
-            bail!(message)
+            let clean = sanitize_terminal(&message);
+            print_error(&clean);
+            bail!(clean)
         }
         _ => {
             print_error("Unexpected response from daemon");

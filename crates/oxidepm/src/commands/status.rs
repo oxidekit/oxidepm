@@ -30,7 +30,7 @@ pub async fn execute(show_more: bool, lanes: bool) -> Result<()> {
             }
             // Holds and waits are only in the status snapshot. A daemon that does not answer it
             // (an older one, or a socket that refuses it) just gets the table.
-            if !apps.is_empty() {
+            if !is_json_mode() && !apps.is_empty() {
                 if let Ok(Response::StatusSnapshot { apps }) =
                     super::send(&client, &Request::StatusSnapshot).await
                 {
