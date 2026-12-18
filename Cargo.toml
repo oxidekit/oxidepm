@@ -66,9 +66,6 @@ anyhow = "1.0"
 # Compression
 flate2 = "1.0"
 
-# Cron scheduling
-cron = "0.13"
-
 # Shell completions
 clap_complete = "4.4"
 clap_mangen = "0.2"

@@ -15,7 +15,6 @@ thiserror = { workspace = true }
 chrono = { workspace = true }
 oxidepm-time = { workspace = true }
 dirs = { workspace = true }
-cron = { workspace = true }
 tracing = { workspace = true }
 sha2 = { workspace = true }
 libc = "0.2"
