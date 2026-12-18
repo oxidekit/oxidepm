@@ -106,6 +106,8 @@ struct Setup {
     env: Vec<(&'static str, &'static str)>,
     /// The adapter may start programs and reach the daemon's home (and so its socket).
     reaches_daemon: bool,
+    /// Omit `$CWD` from the adapter's filesystem permissions (like a `$STATE`-only adapter).
+    without_cwd: bool,
 }
 
 impl Setup {
@@ -120,7 +122,12 @@ impl Setup {
             manifest: Vec::new(),
             env: Vec::new(),
             reaches_daemon: false,
+            without_cwd: false,
         }
+    }
+    fn without_cwd(mut self) -> Setup {
+        self.without_cwd = true;
+        self
     }
     fn perms(mut self, perms: Value) -> Setup {
         self.perms = perms;
@@ -145,9 +152,14 @@ impl Rig {
         let kit = Kit::new();
         let io = kit.io_dir();
         let io_text = io.display().to_string();
+        let fs = if setup.without_cwd {
+            json!({ "read": ["$STATE", io_text.clone()], "write": ["$STATE", io_text] })
+        } else {
+            json!({ "read": ["$STATE", io_text.clone(), "$CWD"], "write": ["$STATE", io_text, "$CWD"] })
+        };
         let mut p = json!({
             "env_pass": ["FIXTURE_SCRIPT", "FIXTURE_REPORT"],
-            "fs": { "read": ["$STATE", io_text.clone(), "$CWD"], "write": ["$STATE", io_text, "$CWD"] }
+            "fs": fs
         });
         for (k, v) in setup.perms.as_object().unwrap() {
             p[k.as_str()] = v.clone();
@@ -998,6 +1010,22 @@ async fn ai_claim_cannot_open_session_outside_ai_control_cwd() {
     // A person may still open a session in any directory.
     let human = rig.open_as_in(None, "watch", &outside);
     assert_eq!(human["response"]["kind"], "session", "{human}");
+}
+
+#[tokio::test]
+async fn ai_claim_may_open_state_only_session_without_ai_control_cwd() {
+    let rig = Rig::new(
+        Setup::new(json!([{ "on": "command.invoke", "do": "hang" }]))
+            .manifest("ai_driven", json!(true))
+            .without_cwd(),
+    );
+    let outside = rig.kit.dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+
+    // A $STATE-only read-only ai_driven session adapter (such as MCP) never gets $CWD in its
+    // sandbox, so an AI claim may open it from a directory without an ai_control app.
+    let allowed = rig.open_as_in(Some("ai:example-agent"), "watch", &outside);
+    assert_eq!(allowed["response"]["kind"], "session", "{allowed}");
 }
 
 #[tokio::test]

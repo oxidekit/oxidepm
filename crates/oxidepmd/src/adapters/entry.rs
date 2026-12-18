@@ -1437,6 +1437,15 @@ impl AdapterEntry {
         self.call_launch_with(call, None)
     }
 
+    /// Whether the adapter's filesystem permissions reference `$CWD`.
+    /// Fails closed when no sandbox recipe is attached.
+    pub fn grants_cwd(&self) -> bool {
+        self.spec.recipe.as_ref().is_none_or(|r| {
+            r.permissions.fs.read.iter().any(|p| p == "$CWD")
+                || r.permissions.fs.write.iter().any(|p| p == "$CWD")
+        })
+    }
+
     /// [`call_launch`](Self::call_launch) with an optional session socket granted `ResolveUnix`.
     fn call_launch_with(
         &self,
@@ -1462,7 +1471,7 @@ impl AdapterEntry {
         let input = oxidepm_sandbox::ProfileInput {
             state_dir: &self.spec.launch.state_dir,
             daemon_home: &recipe.daemon_home,
-            cwd: Some(&cwd),
+            cwd: self.grants_cwd().then_some(cwd.as_path()),
             search_path: &recipe.search_path,
         };
         let mut profile = oxidepm_sandbox::Profile::from_permissions(&permissions, &input);

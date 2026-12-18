@@ -1298,7 +1298,7 @@ impl RequestHandler {
                 if resolved.grant.admission { "admission" } else { policy::level_name(resolved.grant.level) }
             ));
         }
-        if !self.ai_may_work_in(cwd).await {
+        if resolved.entry.grants_cwd() && !self.ai_may_work_in(cwd).await {
             return Some(format!(
                 "{who} may not open the verb '{}' in {}: that is not the working directory of an app it may control (ai_control, not protected)",
                 resolved.verb.name,
