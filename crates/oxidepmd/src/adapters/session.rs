@@ -1039,7 +1039,10 @@ mod tests {
         std::fs::write(&keep, b"important").unwrap();
         symlink(&target, &fallback).unwrap();
         clean_sessions(&paths, Some(&runtime));
-        assert!(keep.exists(), "clean_sessions must not follow symlinked dir");
+        assert!(
+            keep.exists(),
+            "clean_sessions must not follow symlinked dir"
+        );
         std::fs::remove_file(&fallback).unwrap();
 
         // Non-private fallback dir must be skipped.

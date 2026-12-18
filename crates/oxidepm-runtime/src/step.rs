@@ -1041,7 +1041,9 @@ mod tests {
 
         let my_uid = nix::unistd::geteuid().as_raw();
         let mut probe = VenvProbe::default();
-        assert!(open_python_venv_for_uid(&app_dir, interpreter.clone(), &mut probe, my_uid).is_ok());
+        assert!(
+            open_python_venv_for_uid(&app_dir, interpreter.clone(), &mut probe, my_uid).is_ok()
+        );
         assert!(open_python_venv_for_uid(
             &app_dir,
             interpreter,

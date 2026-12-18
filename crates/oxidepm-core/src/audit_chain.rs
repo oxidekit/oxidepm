@@ -165,7 +165,12 @@ impl ChainVerifier {
             return;
         };
         if !torn.complete && torn.file == next_file {
-            self.report(&torn.file, torn.line, None, "missing newline inside audit file");
+            self.report(
+                &torn.file,
+                torn.line,
+                None,
+                "missing newline inside audit file",
+            );
         } else if torn.marked {
             let anchor = self
                 .previous

@@ -1441,13 +1441,17 @@ mod tests {
         // Mark spoke so adapter frames are accepted.
         let _ = conn.notify("ping", &serde_json::json!({}));
 
-        let req1 = Frame::request(1, "host.request", &serde_json::json!({})).unwrap().encode();
+        let req1 = Frame::request(1, "host.request", &serde_json::json!({}))
+            .unwrap()
+            .encode();
         adapter_out_w.write_all(&req1).await.unwrap();
         // Give the panicking task a moment to unwind and drop InboundGuard.
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(conn.shared.inbound_in_flight.load(Ordering::SeqCst), 0);
 
-        let req2 = Frame::request(2, "host.request", &serde_json::json!({})).unwrap().encode();
+        let req2 = Frame::request(2, "host.request", &serde_json::json!({}))
+            .unwrap()
+            .encode();
         adapter_out_w.write_all(&req2).await.unwrap();
         let mut reader = tokio::io::BufReader::new(&mut adapter_in_r);
         let mut line = String::new();

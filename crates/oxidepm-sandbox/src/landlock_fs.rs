@@ -196,10 +196,18 @@ fn apply_with(profile: &Profile, exe: Option<&File>) -> Result<bool, String> {
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
             .open(path)
-            .map_err(|e| err(&format!("cannot open session socket {}", path.display()), &e))?;
-        let meta = fd
-            .metadata()
-            .map_err(|e| err(&format!("cannot inspect session socket {}", path.display()), &e))?;
+            .map_err(|e| {
+                err(
+                    &format!("cannot open session socket {}", path.display()),
+                    &e,
+                )
+            })?;
+        let meta = fd.metadata().map_err(|e| {
+            err(
+                &format!("cannot inspect session socket {}", path.display()),
+                &e,
+            )
+        })?;
         // SAFETY: geteuid reads the process's effective user ID.
         if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
             return Err(format!(
@@ -210,7 +218,12 @@ fn apply_with(profile: &Profile, exe: Option<&File>) -> Result<bool, String> {
         if handled.contains(AccessFs::ResolveUnix) {
             ruleset = ruleset
                 .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))
-                .map_err(|e| err(&format!("cannot allow session socket {}", path.display()), &e))?;
+                .map_err(|e| {
+                    err(
+                        &format!("cannot allow session socket {}", path.display()),
+                        &e,
+                    )
+                })?;
         }
     }
     for port in &profile.listen_ports {
@@ -312,6 +325,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(blocked_err, Some(std::io::ErrorKind::PermissionDenied));
-        assert!(session_ok, "dedicated session_socket must remain connectable");
+        assert!(
+            session_ok,
+            "dedicated session_socket must remain connectable"
+        );
     }
 }

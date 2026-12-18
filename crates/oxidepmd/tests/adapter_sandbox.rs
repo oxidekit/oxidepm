@@ -575,8 +575,7 @@ async fn net_none_blocks_inet_sockets_but_not_unix() {
         );
     } else if std::env::var("OXIDEPM_TEST_LANDLOCK_ABI").as_deref() != Ok("8") {
         assert_eq!(
-            unix_connect["ok"],
-            true,
+            unix_connect["ok"], true,
             "AF_UNIX pathname connect stays open below ABI 9: {unix_connect}"
         );
     }

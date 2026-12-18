@@ -190,7 +190,14 @@ impl Rig {
         assert_eq!(imported.code, 0, "{}", imported.all());
         let fp = pkg.fingerprint();
         let enabled = if setup.reaches_daemon {
-            kit.run(&["adapter", "enable", NAME, "--accept", &fp, "--allow-unenforced"])
+            kit.run(&[
+                "adapter",
+                "enable",
+                NAME,
+                "--accept",
+                &fp,
+                "--allow-unenforced",
+            ])
         } else {
             kit.run(&["adapter", "enable", NAME, "--accept", &fp])
         };
@@ -968,7 +975,11 @@ async fn ai_claim_cannot_open_session_outside_ai_control_cwd() {
 
     for denied_dir in [&outside, &no_ai_dir, &protected_dir] {
         let refused = rig.open_as_in(Some("ai:example-agent"), "watch", denied_dir);
-        assert_eq!(code_of(&refused), "E_POLICY_DENIED", "{denied_dir:?}: {refused}");
+        assert_eq!(
+            code_of(&refused),
+            "E_POLICY_DENIED",
+            "{denied_dir:?}: {refused}"
+        );
         assert!(
             refused["response"]["message"]
                 .as_str()

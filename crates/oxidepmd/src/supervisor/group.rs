@@ -902,7 +902,11 @@ impl GroupActor {
             &kill,
             &changed,
             || self.publish(),
-            |id| ctx.registry().and_then(|r| r.get(id)).map(|h| h.subscribe()),
+            |id| {
+                ctx.registry()
+                    .and_then(|r| r.get(id))
+                    .map(|h| h.subscribe())
+            },
         )
         .await;
 
@@ -1262,15 +1266,8 @@ mod tests {
 
         drop(tx);
         let started = tokio::time::Instant::now();
-        let outcome = drive_scale_watchers(
-            &mut watchers,
-            deadline,
-            &kill,
-            &changed,
-            || {},
-            |_| None,
-        )
-        .await;
+        let outcome =
+            drive_scale_watchers(&mut watchers, deadline, &kill, &changed, || {}, |_| None).await;
         assert_eq!(outcome, ScaleWaitOutcome::Failed);
         assert!(watchers[0].closed);
         assert!(

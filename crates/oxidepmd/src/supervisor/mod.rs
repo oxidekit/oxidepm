@@ -1438,11 +1438,7 @@ impl Supervisor {
         Ok(Some(outcome))
     }
 
-    pub(super) fn refuse_cluster_instance_delete(
-        &self,
-        name: &str,
-        parent_id: AppId,
-    ) -> Error {
+    pub(super) fn refuse_cluster_instance_delete(&self, name: &str, parent_id: AppId) -> Error {
         let parent = self
             .registry
             .get(parent_id)

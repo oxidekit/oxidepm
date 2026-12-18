@@ -1234,7 +1234,10 @@ async fn dialing(
                     "cgroup_delegated": false
                 }
             })),
-            ..InstallSpec::service("dialer", json!([{ "on": "event", "times": 1, "do": action(&socket) }]))
+            ..InstallSpec::service(
+                "dialer",
+                json!([{ "on": "event", "times": 1, "do": action(&socket) }]),
+            )
         },
     )
     .await;

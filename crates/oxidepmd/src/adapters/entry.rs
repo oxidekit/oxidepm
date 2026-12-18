@@ -2276,6 +2276,9 @@ mod tests {
             let _ = tokio::time::timeout(Duration::from_millis(10), fut).await;
         }
         // ProbeGuard must have cleared `probing`, allowing another probe instead of rejecting.
-        assert_eq!(entry.inner.lock().breaker.admit(Instant::now()), Admit::Probe);
+        assert_eq!(
+            entry.inner.lock().breaker.admit(Instant::now()),
+            Admit::Probe
+        );
     }
 }

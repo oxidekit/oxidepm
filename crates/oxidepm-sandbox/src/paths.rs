@@ -62,7 +62,9 @@ pub fn elf_interpreter(file: &File, daemon_home: &Path) -> Option<PathBuf> {
     }
     for i in 0..phnum {
         let mut ph = [0u8; 56];
-        let ph_pos = i.checked_mul(phentsize).and_then(|o| phoff.checked_add(o))?;
+        let ph_pos = i
+            .checked_mul(phentsize)
+            .and_then(|o| phoff.checked_add(o))?;
         file.read_exact_at(&mut ph, ph_pos).ok()?;
         let kind = u32::from_le_bytes(ph[0..4].try_into().ok()?);
         if kind == 3 {
@@ -281,7 +283,10 @@ mod tests {
 
         let overflow = dir.path().join("overflow");
         std::fs::write(&overflow, synthetic_elf(u64::MAX, 56, 2, None)).unwrap();
-        assert_eq!(elf_interpreter(&File::open(&overflow).unwrap(), &home), None);
+        assert_eq!(
+            elf_interpreter(&File::open(&overflow).unwrap(), &home),
+            None
+        );
 
         let fake_loader = dir.path().join("ld-linux-fake.so.2");
         std::fs::write(&fake_loader, b"fake").unwrap();

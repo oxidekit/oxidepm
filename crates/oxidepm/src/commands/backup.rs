@@ -270,7 +270,9 @@ pub async fn execute_restore(file: &str, yes: bool, dry_run: bool) -> Result<()>
     if members.iter().any(|m| m == "adapters.db") {
         reset_restored_adapters(scratch.path(), &home.join("adapters.db"))
             .await
-            .context("Could not reset the restored adapters; the previous files were left in place")?;
+            .context(
+                "Could not reset the restored adapters; the previous files were left in place",
+            )?;
     }
 
     // 5. Move into place. Existing files are first moved aside so a failure

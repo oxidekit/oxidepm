@@ -195,12 +195,14 @@ fn read_line_bounded(reader: &mut BufReader<File>, cap: usize) -> io::Result<Lin
     }
 }
 
+type OpenedSeries = (Vec<(String, PathBuf, File)>, u32);
+
 /// Open the retained series files oldest first, retrying if a rotation moved files mid-open.
 fn open_series_stable(
     dir: &Path,
     file: &str,
     mut after_open: impl FnMut(&[PathBuf]),
-) -> Result<(Vec<(String, PathBuf, File)>, u32), AuditReadError> {
+) -> Result<OpenedSeries, AuditReadError> {
     let paths: Vec<PathBuf> = series_names(file).map(|name| dir.join(name)).collect();
     for _ in 0..3 {
         let mut opened = Vec::with_capacity(paths.len());
@@ -397,7 +399,9 @@ pub fn tail(
                     false
                 }
             } else {
-                value["req"].as_str().is_some_and(|r| wanted_set.contains(r))
+                value["req"]
+                    .as_str()
+                    .is_some_and(|r| wanted_set.contains(r))
                     && filter.since_ok(&value)
             };
             if !keep {
@@ -753,7 +757,10 @@ mod tests {
         std::fs::write(dir.path().join(MAIN), format!("{jumped}\n")).unwrap();
 
         let report = verify_series(dir.path(), MAIN, None).unwrap();
-        let broken = report.verdict.broken.expect("cross-file sequence gap must fail");
+        let broken = report
+            .verdict
+            .broken
+            .expect("cross-file sequence gap must fail");
         assert_eq!(broken.at.file, MAIN);
         assert_eq!(broken.at.line, 1);
         assert_eq!(broken.at.seq, Some(3));
@@ -761,7 +768,10 @@ mod tests {
 
         // Oversized line (> 64 KiB) fails verification without unbounded allocation and is skipped by tail.
         let dir2 = tempdir().unwrap();
-        let huge = format!("{{\"seq\":1,\"prev\":\"{GENESIS}\",\"ts\":\"{TS}\",\"text\":\"{}\"}}\n", "x".repeat(MAX_LINE_BYTES + 1024));
+        let huge = format!(
+            "{{\"seq\":1,\"prev\":\"{GENESIS}\",\"ts\":\"{TS}\",\"text\":\"{}\"}}\n",
+            "x".repeat(MAX_LINE_BYTES + 1024)
+        );
         std::fs::write(dir2.path().join(MAIN), &huge).unwrap();
         let report2 = verify_series(dir2.path(), MAIN, None).unwrap();
         assert_eq!(

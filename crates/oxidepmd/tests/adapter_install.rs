@@ -1812,7 +1812,13 @@ fn admin_grant_needs_an_interactive_terminal() {
         .package();
     kit.publish(&[&up_v1], &IndexOpts::default());
     import(&kit, "escalator");
-    let en = kit.run(&["adapter", "enable", "escalator", "--accept", &up_v1.fingerprint()]);
+    let en = kit.run(&[
+        "adapter",
+        "enable",
+        "escalator",
+        "--accept",
+        &up_v1.fingerprint(),
+    ]);
     assert_eq!(en.code, 0, "{}", en.all());
     kit.publish(&[&up_v2], &IndexOpts::default());
     let grow = kit.run(&[
@@ -1858,10 +1864,16 @@ fn admin_grant_needs_an_interactive_terminal() {
         let slave_out = slave.try_clone().unwrap();
         let slave_err = slave.try_clone().unwrap();
         let mut cmd = kit.cli();
-        cmd.args(["adapter", "enable", "boss2", "--accept", &boss2.fingerprint()])
-            .stdin(std::process::Stdio::from(slave_in))
-            .stdout(std::process::Stdio::from(slave_out))
-            .stderr(std::process::Stdio::from(slave_err));
+        cmd.args([
+            "adapter",
+            "enable",
+            "boss2",
+            "--accept",
+            &boss2.fingerprint(),
+        ])
+        .stdin(std::process::Stdio::from(slave_in))
+        .stdout(std::process::Stdio::from(slave_out))
+        .stderr(std::process::Stdio::from(slave_err));
         unsafe {
             cmd.pre_exec(|| {
                 if nix::libc::setsid() == -1

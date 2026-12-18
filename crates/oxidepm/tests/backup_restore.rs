@@ -543,7 +543,10 @@ fn restore_resets_adapters_before_swap_and_preserves_higher_live_wal_sequence() 
             "restored grant fingerprint must be cleared"
         );
         assert_eq!(
-            repo.get_meta("last_sequence:KEY1").await.unwrap().as_deref(),
+            repo.get_meta("last_sequence:KEY1")
+                .await
+                .unwrap()
+                .as_deref(),
             Some("9"),
             "higher anti-rollback sequence from live WAL must be preserved"
         );

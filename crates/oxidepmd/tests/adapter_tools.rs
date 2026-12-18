@@ -673,11 +673,20 @@ fn non_admission_write_service_dry_run_runs_isolated_with_read_grant() {
         if count >= 1 {
             break count;
         }
-        assert!(std::time::Instant::now() < deadline, "service did not start");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "service did not start"
+        );
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
 
-    let lines = read_all(&send_invoke(&daemon.socket(), None, "rehearse", &project, true));
+    let lines = read_all(&send_invoke(
+        &daemon.socket(),
+        None,
+        "rehearse",
+        &project,
+        true,
+    ));
     assert_eq!(last(&lines)["type"], "invoke_done", "{lines:?}");
 
     let report = oxidepm_adapter_fixture::report::read_report(&report_path);
@@ -697,8 +706,7 @@ fn non_admission_write_service_dry_run_runs_isolated_with_read_grant() {
         .find(|r| r["what"] == "host_answer")
         .expect("isolated dry_run process tried host_request");
     assert_eq!(
-        host_reply["frame"]["result"]["response"]["code"],
-        "E_POLICY_DENIED",
+        host_reply["frame"]["result"]["response"]["code"], "E_POLICY_DENIED",
         "read-only dry_run channel must refuse mutating host.request: {host_reply:?}"
     );
     drop(daemon);

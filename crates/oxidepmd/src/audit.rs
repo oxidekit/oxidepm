@@ -2860,7 +2860,10 @@ mod tests {
         symlink(&outside, dir.join("audit.jsonl")).unwrap();
 
         // recover_tail must ignore the symlink instead of trusting its seq.
-        assert_eq!(recover_tail(&dir, "audit.jsonl", 5), (0, GENESIS.to_string()));
+        assert_eq!(
+            recover_tail(&dir, "audit.jsonl", 5),
+            (0, GENESIS.to_string())
+        );
 
         // ensure_open must fail rather than writing through the symlink.
         let writer = AuditWriter::start(fast(&dir));

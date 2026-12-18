@@ -1581,9 +1581,18 @@ mod line_prefix_tests {
         splitter.finish(&mut |line| emitted.push(line));
 
         let joined = emitted.join("");
-        assert!(!joined.contains("AAAA_OVERLAP"), "secret_a leaked: {joined}");
-        assert!(!joined.contains("SECOND_SECRET_ZZZZ"), "secret_b leaked: {joined}");
-        assert!(!joined.contains("BRIDGE_1111"), "shared overlap leaked: {joined}");
+        assert!(
+            !joined.contains("AAAA_OVERLAP"),
+            "secret_a leaked: {joined}"
+        );
+        assert!(
+            !joined.contains("SECOND_SECRET_ZZZZ"),
+            "secret_b leaked: {joined}"
+        );
+        assert!(
+            !joined.contains("BRIDGE_1111"),
+            "shared overlap leaked: {joined}"
+        );
         assert!(joined.contains("tail"), "benign suffix lost: {joined}");
     }
 
@@ -1599,16 +1608,25 @@ mod line_prefix_tests {
             compress: true,
         };
         let mut writer = LogWriter::new(path.clone(), cfg).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
 
         writer.write_line(&"a".repeat(80)).unwrap();
         writer.wait_for_compression();
         writer.write_line(&"b".repeat(80)).unwrap();
         writer.wait_for_compression();
 
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let gz1 = rotated_path(&path, 1, ".gz");
         assert!(gz1.exists());
-        assert_eq!(fs::metadata(&gz1).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&gz1).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }
