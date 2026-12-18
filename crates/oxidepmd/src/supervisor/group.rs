@@ -883,68 +883,48 @@ impl GroupActor {
     ) -> Result<()> {
         let timeout = scale_ready_timeout(&self.spec);
         let deadline = tokio::time::Instant::now() + timeout;
-        let mut watchers: Vec<(String, watch::Receiver<Arc<Snapshot>>)> = new_handles
+        let mut watchers: Vec<ScaleWatcher> = new_handles
             .iter()
-            .map(|h| (h.snapshot().spec.name.clone(), h.subscribe()))
+            .map(|h| ScaleWatcher {
+                id: h.id,
+                name: h.snapshot().spec.name.clone(),
+                rx: h.subscribe(),
+                closed: false,
+            })
             .collect();
 
-        let timed_out = loop {
-            let mut all_running = true;
-            let mut any_pending = false;
-            for (_, rx) in &mut watchers {
-                match rx.borrow_and_update().state.status {
-                    AppStatus::Running => {}
-                    AppStatus::Unhealthy | AppStatus::Errored | AppStatus::Stopped => {
-                        all_running = false;
-                    }
-                    _ => {
-                        all_running = false;
-                        any_pending = true;
-                    }
-                }
-            }
-            if all_running {
+        let kill = self.kill.clone();
+        let changed = Arc::clone(&self.changed);
+        let ctx = Arc::clone(&self.ctx);
+        let outcome = drive_scale_watchers(
+            &mut watchers,
+            deadline,
+            &kill,
+            &changed,
+            || self.publish(),
+            |id| ctx.registry().and_then(|r| r.get(id)).map(|h| h.subscribe()),
+        )
+        .await;
+
+        let timed_out = match outcome {
+            ScaleWaitOutcome::AllRunning => {
                 self.publish();
                 return Ok(());
             }
-            if !any_pending {
-                break false;
-            }
-
-            let wait_children = async {
-                let pending: Vec<_> = watchers
-                    .iter_mut()
-                    .filter(|(_, rx)| {
-                        !matches!(
-                            rx.borrow().state.status,
-                            AppStatus::Running
-                                | AppStatus::Unhealthy
-                                | AppStatus::Errored
-                                | AppStatus::Stopped
-                        )
-                    })
-                    .map(|(_, rx)| Box::pin(rx.changed()))
-                    .collect();
-                if !pending.is_empty() {
-                    let _ = futures::future::select_all(pending).await;
-                }
-            };
-
-            tokio::select! {
-                biased;
-                _ = self.kill.cancelled() => return Err(Error::ShuttingDown),
-                _ = self.changed.notified() => self.publish(),
-                _ = wait_children => self.publish(),
-                _ = tokio::time::sleep_until(deadline) => break true,
-            }
+            ScaleWaitOutcome::ShuttingDown => return Err(Error::ShuttingDown),
+            ScaleWaitOutcome::Failed => false,
+            ScaleWaitOutcome::TimedOut => true,
         };
 
         self.publish();
         let failed: Vec<String> = watchers
             .iter_mut()
-            .filter_map(|(name, rx)| {
-                let status = rx.borrow_and_update().state.status;
-                (status != AppStatus::Running).then(|| format!("{name} ({status})"))
+            .filter_map(|watcher| {
+                if watcher.closed {
+                    return Some(format!("{} (closed)", watcher.name));
+                }
+                let status = watcher.rx.borrow_and_update().state.status;
+                (status != AppStatus::Running).then(|| format!("{} ({status})", watcher.name))
             })
             .collect();
         let not_running = self
@@ -1257,5 +1237,148 @@ mod tests {
         hc.retries = 10;
         spec.health_check = Some(hc);
         assert_eq!(scale_ready_timeout(&spec), Duration::from_secs(600));
+    }
+
+    #[tokio::test]
+    async fn closed_pending_scale_watcher_exits_promptly_instead_of_spinning() {
+        let spec = Arc::new(AppSpec::new(
+            "web-1".into(),
+            oxidepm_core::Runtime::CMD,
+            "true".into(),
+            "/".into(),
+        ));
+        let mut snap = Snapshot::new(spec, Desired::Running, Some(1));
+        snap.state.status = AppStatus::Starting;
+        let (tx, rx) = watch::channel(Arc::new(snap));
+        let mut watchers = vec![ScaleWatcher {
+            id: 2,
+            name: "web-1".into(),
+            rx,
+            closed: false,
+        }];
+        let kill = CancellationToken::new();
+        let changed = Notify::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+
+        drop(tx);
+        let started = tokio::time::Instant::now();
+        let outcome = drive_scale_watchers(
+            &mut watchers,
+            deadline,
+            &kill,
+            &changed,
+            || {},
+            |_| None,
+        )
+        .await;
+        assert_eq!(outcome, ScaleWaitOutcome::Failed);
+        assert!(watchers[0].closed);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "closed watcher spun for {:?}",
+            started.elapsed()
+        );
+    }
+}
+
+struct ScaleWatcher {
+    id: AppId,
+    name: String,
+    rx: watch::Receiver<Arc<Snapshot>>,
+    closed: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ScaleWaitOutcome {
+    AllRunning,
+    Failed,
+    TimedOut,
+    ShuttingDown,
+}
+
+async fn drive_scale_watchers(
+    watchers: &mut [ScaleWatcher],
+    deadline: tokio::time::Instant,
+    kill: &CancellationToken,
+    changed: &Notify,
+    mut on_change: impl FnMut(),
+    mut resubscribe: impl FnMut(AppId) -> Option<watch::Receiver<Arc<Snapshot>>>,
+) -> ScaleWaitOutcome {
+    loop {
+        let mut all_running = true;
+        let mut any_pending = false;
+        for watcher in watchers.iter_mut() {
+            if watcher.closed {
+                all_running = false;
+                continue;
+            }
+            match watcher.rx.borrow_and_update().state.status {
+                AppStatus::Running => {}
+                AppStatus::Unhealthy | AppStatus::Errored | AppStatus::Stopped => {
+                    all_running = false;
+                }
+                _ => {
+                    all_running = false;
+                    any_pending = true;
+                }
+            }
+        }
+        if all_running {
+            return ScaleWaitOutcome::AllRunning;
+        }
+        if !any_pending {
+            return ScaleWaitOutcome::Failed;
+        }
+
+        let wait_children = async {
+            let mut indices = Vec::new();
+            let mut pending = Vec::new();
+            for (idx, watcher) in watchers.iter_mut().enumerate() {
+                if watcher.closed {
+                    continue;
+                }
+                let is_pending = !matches!(
+                    watcher.rx.borrow().state.status,
+                    AppStatus::Running
+                        | AppStatus::Unhealthy
+                        | AppStatus::Errored
+                        | AppStatus::Stopped
+                );
+                if is_pending {
+                    indices.push(idx);
+                    pending.push(Box::pin(watcher.rx.changed()));
+                }
+            }
+            if pending.is_empty() {
+                None
+            } else {
+                let (res, pos, _) = futures::future::select_all(pending).await;
+                Some((indices[pos], res.is_err()))
+            }
+        };
+
+        tokio::select! {
+            biased;
+            _ = kill.cancelled() => return ScaleWaitOutcome::ShuttingDown,
+            _ = changed.notified() => on_change(),
+            ev = wait_children => {
+                if let Some((idx, closed)) = ev {
+                    if closed {
+                        let watcher = &mut watchers[idx];
+                        if let Some(fresh) = resubscribe(watcher.id) {
+                            if fresh.has_changed().is_ok() {
+                                watcher.rx = fresh;
+                            } else {
+                                watcher.closed = true;
+                            }
+                        } else {
+                            watcher.closed = true;
+                        }
+                    }
+                }
+                on_change();
+            }
+            _ = tokio::time::sleep_until(deadline) => return ScaleWaitOutcome::TimedOut,
+        }
     }
 }

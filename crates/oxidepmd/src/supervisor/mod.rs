@@ -1438,10 +1438,28 @@ impl Supervisor {
         Ok(Some(outcome))
     }
 
+    pub(super) fn refuse_cluster_instance_delete(
+        &self,
+        name: &str,
+        parent_id: AppId,
+    ) -> Error {
+        let parent = self
+            .registry
+            .get(parent_id)
+            .map_or_else(|| parent_id.to_string(), |p| p.snapshot().spec.name.clone());
+        Error::InvalidSelector(format!(
+            "'{name}' is an instance of cluster '{parent}'; use `oxidepm scale {parent} <n>` to resize it or `oxidepm delete {parent}` to remove the cluster"
+        ))
+    }
+
     /// Delete an application
     pub async fn delete(&self, id: u32) -> Result<bool> {
         match self.registry.get(id) {
             Some(handle) => {
+                let snap = handle.snapshot();
+                if let Some(parent_id) = snap.parent_id {
+                    return Err(self.refuse_cluster_instance_delete(&snap.spec.name, parent_id));
+                }
                 handle
                     .request(|reply| Command::Delete {
                         row_removed: false,
@@ -1452,11 +1470,18 @@ impl Supervisor {
             }
             // not registered (an app from before the daemon restarted): only the row
             None => {
-                let name = self
-                    .store()
-                    .record_by_id(id)
-                    .await?
-                    .map(|r| r.name().to_string());
+                let record = self.store().record_by_id(id).await?;
+                if let Some(record) = &record {
+                    let parent_id = match record {
+                        AppRecord::Ok { parent_id, .. } | AppRecord::Broken { parent_id, .. } => {
+                            *parent_id
+                        }
+                    };
+                    if let Some(parent_id) = parent_id {
+                        return Err(self.refuse_cluster_instance_delete(record.name(), parent_id));
+                    }
+                }
+                let name = record.map(|r| r.name().to_string());
                 self.store().delete(id).await?;
                 if let Some(name) = name {
                     self.ctx.runtimes.forget(&name).await;
@@ -1586,8 +1611,10 @@ impl Supervisor {
         values.extend(expanded_secrets.iter().copied());
         let max_value = values.iter().map(|value| value.len()).max().unwrap_or(0);
 
+        let read_out = stdout || !stderr;
+        let read_err = stderr || !stdout;
         let mut all_lines = Vec::new();
-        for (read, stream) in [(stdout || !stderr, "out"), (stderr || !stdout, "err")] {
+        for (read, stream) in [(read_out, "out"), (read_err, "err")] {
             if !read {
                 continue;
             }
@@ -1628,8 +1655,8 @@ impl Supervisor {
             all_lines.extend(tail.into_iter().skip(skip));
         }
 
-        // Sort by timestamp if we have both
-        if stdout && stderr {
+        // Sort by timestamp whenever both streams were read (including default stdout=false, stderr=false)
+        if read_out && read_err {
             all_lines.sort_by(|a, b| a.0.cmp(&b.0));
         }
 

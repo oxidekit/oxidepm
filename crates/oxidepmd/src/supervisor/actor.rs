@@ -1863,25 +1863,21 @@ impl ProcessActor {
         info!("Cron restart schedule active for app {}: {}", name, expr);
         self.cron = Some(AbortOnDrop::counted(
             tokio::spawn(async move {
+                let mut last_fired: Option<oxidepm_time::Timestamp> = None;
                 loop {
-                    let now = oxidepm_time::Timestamp::now();
-                    let Some(next) = schedule.next_after(now) else {
+                    let Some(next) = next_cron_tick(
+                        &schedule,
+                        last_fired,
+                        oxidepm_time::Timestamp::now,
+                        |until| tokio::time::sleep(until),
+                        &name,
+                    )
+                    .await
+                    else {
                         warn!("No upcoming cron times for app {}", name);
                         return;
                     };
-                    let diff = next.duration_since(now);
-                    let until = if diff.is_positive() {
-                        std::time::Duration::try_from(diff).unwrap_or(Duration::from_millis(1))
-                    } else {
-                        Duration::from_millis(1)
-                    };
-                    debug!(
-                        "App {} next cron restart in {:?} (at {})",
-                        name,
-                        until,
-                        next.display_utc()
-                    );
-                    tokio::time::sleep(until).await;
+                    last_fired = Some(next);
                     if !post(&tx, Command::CronRestart { cron_epoch: epoch })
                         && tx.upgrade().is_none()
                     {
@@ -2519,4 +2515,106 @@ async fn finish_preparation(
     }
     admission.report_wait(None);
     PipelineResult::Ready(ready, slot)
+}
+
+async fn next_cron_tick<F, Fut>(
+    schedule: &oxidepm_core::cron::Schedule,
+    last_fired: Option<oxidepm_time::Timestamp>,
+    mut now_fn: impl FnMut() -> oxidepm_time::Timestamp,
+    mut sleep_fn: F,
+    name: &str,
+) -> Option<oxidepm_time::Timestamp>
+where
+    F: FnMut(Duration) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let now = now_fn();
+    let anchor = last_fired.map_or(now, |prev| prev.max(now));
+    let next = schedule.next_after(anchor)?;
+    let initial = next.duration_since(now);
+    let initial_wait = if initial.is_positive() {
+        std::time::Duration::try_from(initial)
+            .unwrap_or(Duration::from_millis(1))
+            .max(Duration::from_millis(1))
+    } else {
+        Duration::ZERO
+    };
+    debug!(
+        "App {} next cron restart in {:?} (at {})",
+        name,
+        initial_wait,
+        next.display_utc()
+    );
+    loop {
+        let remaining = next.duration_since(now_fn());
+        if !remaining.is_positive() {
+            return Some(next);
+        }
+        let until = std::time::Duration::try_from(remaining)
+            .unwrap_or(Duration::from_millis(1))
+            .max(Duration::from_millis(1));
+        sleep_fn(until).await;
+    }
+}
+
+#[cfg(test)]
+mod cron_tests {
+    use super::*;
+    use oxidepm_time::Timestamp;
+    use std::cell::RefCell;
+
+    #[tokio::test]
+    async fn cron_waits_for_wall_clock_and_advances_from_last_fired_without_double_firing() {
+        let schedule = oxidepm_core::cron::normalize_cron("* * * * *").unwrap();
+        // Start 500 ms before 2026-01-01 00:01:00 UTC.
+        let t0 = Timestamp::from_unix(1_767_225_659, 500_000_000).unwrap();
+        let target = Timestamp::from_unix(1_767_225_660, 0).unwrap();
+        let next_minute = Timestamp::from_unix(1_767_225_720, 0).unwrap();
+
+        // Simulate monotonic sleep waking 1 ms early (wall clock still at 59.999 s), then reaching
+        // the target on the follow-up sleep.
+        let readings = RefCell::new(
+            vec![
+                t0,
+                t0,
+                Timestamp::from_unix(1_767_225_659, 999_000_000).unwrap(),
+                target,
+            ]
+            .into_iter(),
+        );
+        let sleeps = RefCell::new(Vec::new());
+        let first = next_cron_tick(
+            &schedule,
+            None,
+            || readings.borrow_mut().next().unwrap_or(target),
+            |d| {
+                sleeps.borrow_mut().push(d);
+                async {}
+            },
+            "app",
+        )
+        .await
+        .unwrap();
+        assert_eq!(first, target);
+        assert_eq!(
+            sleeps.borrow().len(),
+            2,
+            "early monotonic wake must re-sleep until wall clock reaches target"
+        );
+
+        // Even if the wall clock steps slightly backwards after firing, anchor = last_fired.max(now)
+        // advances strictly to the next minute instead of double-firing `target`.
+        let drifted_back = Timestamp::from_unix(1_767_225_659, 900_000_000).unwrap();
+        let readings2 = RefCell::new(vec![drifted_back, drifted_back, next_minute].into_iter());
+        let second = next_cron_tick(
+            &schedule,
+            Some(first),
+            || readings2.borrow_mut().next().unwrap_or(next_minute),
+            |_| async {},
+            "app",
+        )
+        .await
+        .unwrap();
+        assert_eq!(second, next_minute);
+    }
 }

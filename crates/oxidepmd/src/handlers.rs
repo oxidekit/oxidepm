@@ -907,7 +907,7 @@ impl RequestHandler {
             Request::Scale { instances, .. } => {
                 (self.supervisor.plan_scale(ids, instances)?, Vec::new())
             }
-            Request::Delete { .. } => (self.supervisor.plan_delete(ids), Vec::new()),
+            Request::Delete { .. } => (self.supervisor.plan_delete(ids)?, Vec::new()),
             Request::Flush { .. } => (self.supervisor.plan_flush(ids), Vec::new()),
             Request::Save { force } => self.supervisor.plan_save(force).await?,
             Request::Resurrect => self.supervisor.plan_resurrect().await?,

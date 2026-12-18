@@ -180,22 +180,12 @@ fn create_private_dir(dir: &Path) -> Result<()> {
         .map_err(|e| Error::DbError(format!("cannot create {}: {}", dir.display(), e)))
 }
 
-/// Check the published state file and restrict database permissions before SQLite opens it.
+/// Check the published database file header and restrict permissions before SQLite opens it.
 fn prepare_database_file(path: &Path, state_database: bool) -> Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let err = |e: io::Error| Error::DbError(format!("cannot prepare {}: {}", path.display(), e));
-    let file = if state_database {
-        let mut file = File::open(path).map_err(err)?;
-        check_state_header(&mut file, path)?;
-        file
-    } else {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(err)?
-    };
+    let mut file = File::open(path).map_err(err)?;
+    check_database_header(&mut file, path, state_database)?;
     let mode = file.metadata().map_err(err)?.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
         warn!(
@@ -209,7 +199,7 @@ fn prepare_database_file(path: &Path, state_database: bool) -> Result<()> {
     Ok(())
 }
 
-fn check_state_header(file: &mut File, path: &Path) -> Result<()> {
+fn check_database_header(file: &mut File, path: &Path, state_database: bool) -> Result<()> {
     let mut header = [0; 16];
     match file.read_exact(&mut header) {
         Ok(()) if &header == b"SQLite format 3\0" => return Ok(()),
@@ -223,13 +213,22 @@ fn check_state_header(file: &mut File, path: &Path) -> Result<()> {
             )));
         }
     }
-    Err(Error::DbError(format!(
-        "{}: file is not a database (empty or missing SQLite header). Move it aside to start fresh \
-         (from the data directory, run mv state.db state.db.broken). Move aside state.db-wal and \
-         state.db-shm too if they exist. The next start creates an empty database. The startup \
-         resurrect restores the apps in saved.json. Stopped apps stored only in the database are lost.",
-        path.display()
-    )))
+    if state_database {
+        Err(Error::DbError(format!(
+            "{}: file is not a database (empty or missing SQLite header). Move it aside to start fresh \
+             (from the data directory, run mv state.db state.db.broken). Move aside state.db-wal and \
+             state.db-shm too if they exist. The next start creates an empty database. The startup \
+             resurrect restores the apps in saved.json. Stopped apps stored only in the database are lost.",
+            path.display()
+        )))
+    } else {
+        Err(Error::DbError(format!(
+            "{}: file is not a database (empty or missing SQLite header). Refusing to overwrite \
+             existing adapter state; restore from a backup or move adapters.db (and any adapters.db-wal \
+             / adapters.db-shm sidecars) aside after verifying your adapters.",
+            path.display()
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -269,5 +268,32 @@ mod tests {
         let db = Database::new(&db_path).await.unwrap();
         assert!(db_path.exists());
         db.close().await;
+    }
+
+    #[tokio::test]
+    async fn truncated_or_corrupt_adapters_db_is_refused() {
+        let dir = tempdir().unwrap();
+        let empty = dir.path().join("adapters.db");
+        std::fs::File::create(&empty).unwrap();
+        let err = match Database::open_adapters(&empty).await {
+            Ok(_) => panic!("0-byte adapters.db must be refused"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(&err, Error::DbError(msg) if msg.contains("not a database")),
+            "{err}"
+        );
+        assert_eq!(std::fs::metadata(&empty).unwrap().len(), 0);
+
+        let garbage = dir.path().join("garbage-adapters.db");
+        std::fs::write(&garbage, b"not sqlite bytes at all").unwrap();
+        let err = match Database::open_adapters(&garbage).await {
+            Ok(_) => panic!("corrupt adapters.db must be refused"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(&err, Error::DbError(msg) if msg.contains("not a database")),
+            "{err}"
+        );
     }
 }

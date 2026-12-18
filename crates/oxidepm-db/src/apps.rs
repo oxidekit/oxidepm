@@ -193,10 +193,24 @@ impl AppsRepository {
         Ok(removed)
     }
 
-    /// Replace the stored spec. `created_at`, the parent and the desired state are kept.
+    /// Replace the stored spec. `created_at`, the parent, the desired state and log subscriptions
+    /// are kept.
     pub async fn update_spec(&self, id: u32, spec: &AppSpec) -> Result<()> {
-        self.apply_start(id, spec, &AppLogSubscriptions::new(), None)
-            .await
+        let result = sqlx::query(
+            "UPDATE apps SET name = ?, mode = ?, spec_json = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&spec.name)
+        .bind(spec.mode.as_str())
+        .bind(spec_json(spec)?)
+        .bind(rfc3339(Timestamp::now()))
+        .bind(id as i64)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| write_err(e, &spec.name))?;
+        if result.rows_affected() == 0 {
+            return Err(Error::AppNotFound(id.to_string()));
+        }
+        Ok(())
     }
 
     /// Commit a configuration and its operator-approved log subscriptions together.
@@ -576,5 +590,42 @@ mod tests {
 
         let all = apps.records().await.unwrap();
         assert_eq!(all.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn update_spec_preserves_log_subscriptions() {
+        let (db, _dir) = setup_db().await;
+        let apps = db.apps();
+
+        let mut spec = AppSpec::new(
+            "sub-app".to_string(),
+            Runtime::from_static("node"),
+            "app.js".to_string(),
+            PathBuf::from("/"),
+        );
+        let id = apps
+            .insert_with(&spec, None, Desired::Running)
+            .await
+            .unwrap();
+        let mut subs = AppLogSubscriptions::new();
+        subs.insert("collector".to_string(), 1);
+        apps.apply_start(id, &spec, &subs, Some(Desired::Running))
+            .await
+            .unwrap();
+
+        spec.args = vec!["--flag".to_string()];
+        apps.update_spec(id, &spec).await.unwrap();
+
+        match apps.record_by_id(id).await.unwrap().unwrap() {
+            AppRecord::Ok {
+                spec: stored,
+                log_subscriptions,
+                ..
+            } => {
+                assert_eq!(stored.args, vec!["--flag".to_string()]);
+                assert_eq!(log_subscriptions, subs);
+            }
+            other => panic!("unexpected record: {other:?}"),
+        }
     }
 }

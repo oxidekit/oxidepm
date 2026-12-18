@@ -307,7 +307,7 @@ impl Supervisor {
 
     /// `delete`: the apps, in the order they are deleted (the order of the request, an app's
     /// instances with it), and the log files that stay on disk.
-    pub fn plan_delete(&self, ids: &[u32]) -> Vec<PlannedItem> {
+    pub fn plan_delete(&self, ids: &[u32]) -> Result<Vec<PlannedItem>> {
         let mut items = Vec::new();
         let mut seen = HashSet::new();
         let mut order = 0u32;
@@ -323,6 +323,9 @@ impl Supervisor {
                 }
             };
             let snap = handle.snapshot();
+            if let Some(parent_id) = snap.parent_id {
+                return Err(self.refuse_cluster_instance_delete(&snap.spec.name, parent_id));
+            }
             let children = self.instances_of(&handle);
             let mut detail = format!("status {}", snap.state.status);
             if handle.kind == HandleKind::Group {
@@ -357,7 +360,7 @@ impl Supervisor {
             }
             order += 1;
         }
-        items
+        Ok(items)
     }
 
     fn log_remainder(&self, name: &str) -> String {

@@ -2173,3 +2173,68 @@ async fn scale_down_with_a_stuck_instance_aborts_and_reports_how_many_were_remov
     fx.handle("ut-scale-stuck-1").kill_now();
     let _ = fx.sup.stop(fx.handle("ut-scale-stuck-0").id).await;
 }
+
+#[tokio::test]
+async fn delete_and_plan_delete_refuse_individual_cluster_instances() {
+    let fx = fixture().await;
+    let mut cluster = fx.cmd("web", "true");
+    cluster.instances = 2;
+    fx.sup.import_spec(cluster).await.unwrap();
+    let parent = fx.handle("web");
+    let child = fx.handle("web-0");
+
+    let err = fx
+        .sup
+        .delete(child.id)
+        .await
+        .expect_err("deleting a single cluster instance must be refused");
+    assert!(
+        matches!(&err, Error::InvalidSelector(msg) if msg.contains("scale web") && msg.contains("delete web")),
+        "{err}"
+    );
+    let plan_err = fx
+        .sup
+        .plan_delete(&[child.id])
+        .expect_err("plan_delete for a single cluster instance must be refused");
+    assert!(matches!(plan_err, Error::InvalidSelector(_)), "{plan_err}");
+
+    // Cluster and both instances remain intact until the parent cluster is deleted.
+    assert!(fx.sup.registry.by_name("web-0").is_some());
+    assert!(fx.sup.registry.by_name("web-1").is_some());
+    fx.sup.delete(parent.id).await.unwrap();
+    assert!(fx.sup.registry.by_name("web").is_none());
+    assert!(fx.sup.registry.by_name("web-0").is_none());
+    assert!(fx.sup.registry.by_name("web-1").is_none());
+}
+
+#[tokio::test]
+async fn read_logs_with_default_streams_interleaves_stdout_and_stderr_by_timestamp() {
+    let fx = fixture().await;
+    fx.paths.ensure_dirs().unwrap();
+    fx.sup.import_spec(fx.cmd("web", "true")).await.unwrap();
+    std::fs::write(
+        fx.paths.log_path("web", "out"),
+        "[2026-01-01 00:00:01.000] out-1\n[2026-01-01 00:00:03.000] out-2\n[2026-01-01 00:00:05.000] out-3\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fx.paths.log_path("web", "err"),
+        "[2026-01-01 00:00:02.000] err-1\n[2026-01-01 00:00:04.000] err-2\n[2026-01-01 00:00:06.000] err-3\n",
+    )
+    .unwrap();
+
+    let lines = fx
+        .sup
+        .logs(&Selector::ByName("web".into()), 4, false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        lines,
+        vec![
+            "[2026-01-01 00:00:03.000] out-2",
+            "[2026-01-01 00:00:04.000] err-2",
+            "[2026-01-01 00:00:05.000] out-3",
+            "[2026-01-01 00:00:06.000] err-3",
+        ]
+    );
+}
