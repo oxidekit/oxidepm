@@ -7,8 +7,8 @@
 
 use super::handle::{AppId, Cause};
 use super::hooks::{HookCtx, HookRunner};
-use chrono::{DateTime, Utc};
 use oxidepm_core::{AppSpec, HookEvent};
+use oxidepm_time::Timestamp;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tracing::debug;
@@ -70,7 +70,7 @@ pub struct EventDraft {
 pub struct LifecycleEvent {
     /// Monotonic across the daemon.
     pub seq: u64,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub app_id: AppId,
     pub app: Arc<str>,
     pub kind: LifecycleKind,
@@ -101,7 +101,7 @@ impl Lifecycle {
     pub fn emit(&self, draft: EventDraft) {
         let event = LifecycleEvent {
             seq: self.seq.fetch_add(1, Ordering::SeqCst) + 1,
-            at: Utc::now(),
+            at: Timestamp::now(),
             app_id: draft.app_id,
             app: Arc::from(draft.detail.spec.name.as_str()),
             kind: draft.kind,
@@ -111,7 +111,12 @@ impl Lifecycle {
         };
         debug!(
             "event #{} {:?} for {} ({:?}, by {:?}) at {}",
-            event.seq, event.kind, event.app, event.cause, event.actor, event.at
+            event.seq,
+            event.kind,
+            event.app,
+            event.cause,
+            event.actor,
+            event.at.display_utc()
         );
         for sink in &self.sinks {
             sink.on_event(&event);

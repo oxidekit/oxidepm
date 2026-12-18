@@ -1,10 +1,10 @@
 //! IPC Protocol - Request/Response types
 
-use chrono::{DateTime, Utc};
 use oxidepm_core::approval::{Approval, ApprovalState};
 use oxidepm_core::{
     AppInfo, AppSpec, AppStatus, Desired, ErrorCode, ProcessTreeStats, ReloadSpec, Selector,
 };
+use oxidepm_time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ApprovalBinding, ApprovalDecision, ApprovalInput};
@@ -138,7 +138,7 @@ pub struct AppStatusSnapshot {
     #[serde(default)]
     pub hold_reason: Option<String>,
     #[serde(default)]
-    pub hold_until: Option<DateTime<Utc>>,
+    pub hold_until: Option<Timestamp>,
     /// The dependency or startup delay currently holding up the launch.
     #[serde(default)]
     pub wait_reason: Option<String>,
@@ -149,7 +149,7 @@ pub struct AppStatusSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusHealth {
     pub healthy: bool,
-    pub last_check_at: Option<DateTime<Utc>>,
+    pub last_check_at: Option<Timestamp>,
     pub failures: u32,
 }
 
@@ -631,7 +631,7 @@ pub enum Response {
         protocol_max: u32,
         daemon_version: String,
         pid: u32,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         phase: DaemonPhase,
         features: Vec<String>,
     },

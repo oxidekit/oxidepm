@@ -17,11 +17,11 @@
 //! boots. A write that fails is counted, the writer tries again every few seconds, and the
 //! lines it could not write are reported by one `dropped` line when it recovers.
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_core::actor::{ActorClass, ActorId};
 use oxidepm_core::audit_chain::{link, GENESIS, TORN_WRITE_SUFFIX};
 use oxidepm_core::{Error, Paths, Tier};
 use oxidepm_ipc::protocol::ReapVia;
+use oxidepm_time::{Precision, Timestamp};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -235,7 +235,7 @@ impl HoldAudit {
                 "{:x}",
                 Sha256::digest(hold.value.reason.as_bytes())
             )),
-            expires: hold.value.expires.map(|at| at.to_rfc3339()),
+            expires: hold.value.expires.map(|at| at.rfc3339_plus00()),
             gate_crash_restarts: Some(hold.value.gate_crash_restarts),
             revision: Some(hold.revision.clone()),
             setter: Some(hold.value.setter.clone()),
@@ -407,13 +407,13 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
 }
 
 /// Format an instant as an audit log timestamp: `2026-11-02T09:14:07.512Z`.
-pub fn format_ts(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+pub fn format_ts(at: Timestamp) -> String {
+    at.rfc3339(Precision::Millis)
 }
 
 /// The current time as the log writes it: `2026-11-02T09:14:07.512Z`.
 pub fn now_ts() -> String {
-    format_ts(Utc::now())
+    format_ts(Timestamp::now())
 }
 
 impl Record {

@@ -6,7 +6,6 @@
 //! request cannot be carried out without the witness the policy hands out.
 
 use crate::supervisor::HoldChange;
-use chrono::{DateTime, Utc};
 use oxidepm_adapter_proto::messages::{ActorView as ActorWire, OutputStream};
 use oxidepm_adapter_proto::VerbTier;
 use oxidepm_core::actor::ActorClass;
@@ -19,6 +18,7 @@ use oxidepm_ipc::{
     AdapterReply, AdapterRequest, AuditBreak, AuditCheckpoint, AuditTornWrite, DryRunPlan,
     InvokeArgs, ItemOutcome, ItemResult, Request, Response,
 };
+use oxidepm_time::Timestamp;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -236,7 +236,7 @@ impl RequestHandler {
         if hold_selector(&request).is_some() {
             let id = auth.ids()[0];
             if dry {
-                let result = HoldChange::from_request(&request, &ctx.actor, Utc::now())
+                let result = HoldChange::from_request(&request, &ctx.actor, Timestamp::now())
                     .and_then(|change| self.supervisor.plan_hold(id, &ctx.actor, change))
                     .map(|item| Response::DryRun {
                         plan: DryRunPlan::allowed(request.name(), vec![item], Vec::new()),
@@ -536,7 +536,7 @@ impl RequestHandler {
             self.supervisor
                 .check_hold_owner(id, &ctx.actor)
                 .map_err(denied)?;
-            HoldChange::from_request(request, &ctx.actor, Utc::now())?;
+            HoldChange::from_request(request, &ctx.actor, Timestamp::now())?;
             return Ok((auth, Vec::new()));
         }
         if let Request::Reap { selector, list } = request {
@@ -1793,12 +1793,12 @@ impl RequestHandler {
                         "audit filter 'since' must be an RFC 3339 timestamp".to_string(),
                     ));
                 }
-                let parsed = DateTime::parse_from_rfc3339(&raw).map_err(|_| {
+                let parsed = Timestamp::parse_rfc3339(&raw).map_err(|_| {
                     Error::InvalidSpec(
                         "audit filter 'since' must be an RFC 3339 timestamp".to_string(),
                     )
                 })?;
-                Some(parsed.with_timezone(&Utc))
+                Some(parsed)
             }
         };
 
@@ -2047,8 +2047,8 @@ fn decision_record(
                 reason_sha256: Some(format!("{:x}", Sha256::digest(reason.trim().as_bytes()))),
                 expires: expires
                     .as_deref()
-                    .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-                    .map(|at| at.to_utc().to_rfc3339()),
+                    .and_then(|at| Timestamp::parse_rfc3339(at).ok())
+                    .map(|at| at.rfc3339_plus00()),
                 gate_crash_restarts: Some(*gate_crash_restarts),
                 ..audit::HoldAudit::default()
             });

@@ -1,11 +1,11 @@
 //! The exact text of every time in socket answers (also the `--json` output), and the texts they
 //! are read from.
 
-use chrono::{DateTime, Utc};
 use oxidepm_core::approval::{Approval, ApprovalState};
 use oxidepm_core::{AppInfo, AppSpec, AppStatus, Desired, ProcessTreeStats, RunState, Runtime};
 use oxidepm_ipc::protocol::{AppStatusSnapshot, DaemonPhase, StatusHealth};
 use oxidepm_ipc::Response;
+use oxidepm_time::Timestamp;
 use serde_json::{json, Value};
 
 #[allow(dead_code)]
@@ -18,14 +18,14 @@ mod cases {
 
 use cases::{check_timestamp_reader, Profile};
 
-type Time = DateTime<Utc>;
+type Time = Timestamp;
 
 fn at(secs: i64, nanos: u32) -> Time {
-    DateTime::from_timestamp(secs, nanos).unwrap()
+    Timestamp::from_unix(secs, nanos).unwrap()
 }
 
 fn parts(time: Time) -> (i64, u32) {
-    (time.timestamp(), time.timestamp_subsec_nanos())
+    (time.unix_seconds(), time.subsec_nanos())
 }
 
 /// 2026-12-10T12:34:56Z

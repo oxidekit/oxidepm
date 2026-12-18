@@ -26,7 +26,6 @@ use super::secrets::{
 use super::stats::{Counted, Kind, Stats};
 use super::store::AppStore;
 use crate::adapters::runtime::{spawn_runtime, uses_pinned_binary};
-use chrono::{DateTime, Utc};
 use nix::sys::signal::Signal;
 use oxidepm_core::restart::{CrashTracker, Decision, ExitCause};
 use oxidepm_core::validate::{MAX_APP_TIMER_MS, MAX_APP_TIMER_SECS};
@@ -37,6 +36,7 @@ use oxidepm_runtime::{
     build_env, group_exists, kill_group, script_env, spawn_group_with_extra, terminate_group,
     BuiltinRuntimes, GroupChild, LaunchPlan, Origin, Runner, RuntimeSource, Terminated,
 };
+use oxidepm_time::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use std::future::Future;
 use std::os::unix::process::ExitStatusExt;
@@ -326,7 +326,7 @@ pub struct ProcessActor {
     backoff_attempt: u32,
     /// Why the pending automatic restart was scheduled.
     backoff_cause: Cause,
-    started_at: Option<DateTime<Utc>>,
+    started_at: Option<Timestamp>,
     /// Pid of the last child (still named in the events about its end).
     last_pid: Option<u32>,
     /// Who sent the command being handled (copied into the events it causes).
@@ -583,7 +583,7 @@ impl ProcessActor {
         let backoff_until = match self.state {
             State::Backoff { until } => {
                 let left = until.saturating_duration_since(Instant::now());
-                Some(Utc::now() + chrono::Duration::from_std(left).unwrap_or_default())
+                Some(Timestamp::now() + SignedDuration::try_from(left).unwrap_or_default())
             }
             _ => None,
         };
@@ -1296,7 +1296,7 @@ impl ProcessActor {
     // ---- pipeline ----------------------------------------------------------------------
 
     fn held(&self, cause: Cause) -> bool {
-        admission(self.hold.borrow().as_deref(), cause, Utc::now()).is_some()
+        admission(self.hold.borrow().as_deref(), cause, Timestamp::now()).is_some()
     }
 
     fn begin_pipeline(&mut self, mode: PipelineMode, launch: Launch) {
@@ -1663,7 +1663,7 @@ impl ProcessActor {
         };
         let mut child = {
             let hold = self.hold.borrow();
-            if admission(hold.as_deref(), self.launch_kind.cause(), Utc::now()).is_some() {
+            if admission(hold.as_deref(), self.launch_kind.cause(), Timestamp::now()).is_some() {
                 drop(resolved_secrets);
                 drop(secret_bundle);
                 return Ok(LaunchCommit::Deferred);
@@ -1814,7 +1814,7 @@ impl ProcessActor {
         self.live.clear_health();
         let token = CancellationToken::new();
         self.launch_token = Some(token.clone());
-        self.started_at = Some(Utc::now());
+        self.started_at = Some(Timestamp::now());
         self.last_pid = Some(pid);
         let since = Instant::now();
         self.uptime_deadline = self
@@ -2281,7 +2281,7 @@ async fn hold_changed(hold: &mut HoldView) {
 impl PipelineAdmission {
     fn current(&self) -> Option<Arc<oxidepm_db::AppHold>> {
         let view = self.hold.borrow();
-        admission(view.as_deref(), self.cause, Utc::now())?;
+        admission(view.as_deref(), self.cause, Timestamp::now())?;
         view.clone()
     }
 
@@ -2292,7 +2292,7 @@ impl PipelineAdmission {
             match hold.value.expires {
                 None => hold_changed(&mut self.hold).await,
                 Some(at) => {
-                    let delay = (at - Utc::now()).to_std().unwrap_or_default();
+                    let delay = Duration::try_from(at - Timestamp::now()).unwrap_or_default();
                     tokio::select! {
                         _ = hold_changed(&mut self.hold) => {}
                         _ = tokio::time::sleep(delay.min(Duration::from_secs(60))) => {}
@@ -2308,7 +2308,7 @@ impl PipelineAdmission {
             let held = admission(
                 self.hold.borrow_and_update().as_deref(),
                 self.cause,
-                Utc::now(),
+                Timestamp::now(),
             )
             .is_some();
             if held {

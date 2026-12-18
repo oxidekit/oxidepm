@@ -527,10 +527,10 @@ fn request_expiry_respects_the_default_and_configured_limit() {
             row["approval"][field]
                 .as_str()
                 .unwrap()
-                .parse::<chrono::DateTime<chrono::Utc>>()
+                .parse::<oxidepm_time::Timestamp>()
                 .unwrap()
         };
-        (date("expires_at") - date("created_at")).num_seconds()
+        (date("expires_at") - date("created_at")).as_secs()
     };
     assert_eq!(lifetime(daemon.rpc(request("default"))), 600);
     let mut create = request("long");

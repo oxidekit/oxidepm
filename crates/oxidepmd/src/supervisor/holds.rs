@@ -4,11 +4,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
 use oxidepm_core::actor::{ActorClass, ActorId, Via};
 use oxidepm_core::{Error, Result, Selector, Tier};
 use oxidepm_db::{AppHold, NewHold};
 use oxidepm_ipc::{PlannedItem, Request};
+use oxidepm_time::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 use tokio::sync::{watch, Notify};
 use tracing::warn;
@@ -22,11 +22,7 @@ use crate::policy::{self, AdapterGrant};
 pub(super) type HoldView = watch::Receiver<Option<Arc<AppHold>>>;
 
 /// The same decision is used for real launches and dry runs. A deadline is exclusive.
-pub(super) fn admission(
-    hold: Option<&AppHold>,
-    cause: Cause,
-    now: DateTime<Utc>,
-) -> Option<&AppHold> {
+pub(super) fn admission(hold: Option<&AppHold>, cause: Cause, now: Timestamp) -> Option<&AppHold> {
     hold.filter(|hold| {
         hold.value.expires.is_none_or(|at| now < at)
             && (cause != Cause::Crash || hold.value.gate_crash_restarts)
@@ -81,7 +77,7 @@ impl Holds {
         &self,
         id: AppId,
         cause: Cause,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Option<Arc<AppHold>> {
         self.stored(id)
             .filter(|hold| admission(Some(hold), cause, now).is_some())
@@ -97,7 +93,7 @@ impl Holds {
         self.changed.notify_one();
     }
 
-    fn timed(&self) -> Vec<(Arc<AppHold>, DateTime<Utc>)> {
+    fn timed(&self) -> Vec<(Arc<AppHold>, Timestamp)> {
         self.slots
             .lock()
             .values()
@@ -116,11 +112,7 @@ pub(crate) enum HoldChange {
 }
 
 impl HoldChange {
-    pub(crate) fn from_request(
-        request: &Request,
-        actor: &ActorId,
-        now: DateTime<Utc>,
-    ) -> Result<Self> {
+    pub(crate) fn from_request(request: &Request, actor: &ActorId, now: Timestamp) -> Result<Self> {
         let Request::SetHold {
             reason,
             expires,
@@ -137,11 +129,9 @@ impl HoldChange {
         let expires = expires
             .as_deref()
             .map(|text| {
-                DateTime::parse_from_rfc3339(text)
-                    .map(|date| date.to_utc())
-                    .map_err(|_| {
-                        Error::BadRequest("hold expiry must be an RFC 3339 timestamp".into())
-                    })
+                Timestamp::parse_rfc3339(text).map_err(|_| {
+                    Error::BadRequest("hold expiry must be an RFC 3339 timestamp".into())
+                })
             })
             .transpose()?;
         if expires.is_some_and(|at| at <= now) {
@@ -150,7 +140,7 @@ impl HoldChange {
             ));
         }
         if actor.class == ActorClass::Adapter
-            && expires.is_none_or(|at| at - now > TimeDelta::hours(24))
+            && expires.is_none_or(|at| at - now > SignedDuration::from_hours(24))
         {
             return Err(Error::BadRequest(
                 "adapter holds need an expiry within 24 hours".into(),
@@ -220,7 +210,7 @@ impl Supervisor {
         self.store().holds.effective(
             handle.snapshot().parent_id.unwrap_or(handle.id),
             cause,
-            Utc::now(),
+            Timestamp::now(),
         )
     }
 
@@ -251,7 +241,7 @@ impl Supervisor {
         check_owner(
             self.store()
                 .holds
-                .effective(id, Cause::User, Utc::now())
+                .effective(id, Cause::User, Timestamp::now())
                 .as_deref(),
             actor,
         )
@@ -304,7 +294,7 @@ impl Supervisor {
             vec![id],
             &self.target_views(&[id]),
         )?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let current = store.holds.effective(id, Cause::User, now);
         check_owner(current.as_deref(), actor)?;
         let change = HoldChange::from_request(request, actor, now)?;
@@ -343,7 +333,7 @@ impl Supervisor {
     pub(super) async fn expire_hold(
         &self,
         scheduled: &AppHold,
-        now: DateTime<Utc>,
+        now: Timestamp,
         audit: &Audit,
     ) -> Result<()> {
         let store = self.store();
@@ -396,7 +386,7 @@ impl Supervisor {
     async fn expire_due_holds(&self, audit: &Audit) -> Duration {
         const RECHECK: Duration = Duration::from_secs(60);
         let mut sleep = RECHECK;
-        let now = Utc::now();
+        let now = Timestamp::now();
         for (hold, expires) in self.store().holds.timed() {
             if expires <= now {
                 if let Err(error) = self.expire_hold(&hold, now, audit).await {
@@ -407,7 +397,7 @@ impl Supervisor {
                     sleep = sleep.min(Duration::from_secs(1));
                 }
             } else {
-                sleep = sleep.min((expires - now).to_std().unwrap_or(RECHECK));
+                sleep = sleep.min(Duration::try_from(expires - now).unwrap_or(RECHECK));
             }
         }
         sleep
@@ -436,7 +426,7 @@ impl Supervisor {
 
 pub(super) fn wait_description(hold: &NewHold) -> String {
     match hold.expires {
-        Some(at) => format!("{} (until {})", hold.reason, at.to_rfc3339()),
+        Some(at) => format!("{} (until {})", hold.reason, at.rfc3339_plus00()),
         None => format!("{} (indefinite)", hold.reason),
     }
 }
@@ -453,12 +443,12 @@ mod timestamp_tests {
         ));
     }
 
-    fn at(secs: i64, nanos: u32) -> DateTime<Utc> {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+    fn at(secs: i64, nanos: u32) -> Timestamp {
+        Timestamp::from_unix(secs, nanos).unwrap()
     }
 
-    fn parts(time: DateTime<Utc>) -> (i64, u32) {
-        (time.timestamp(), time.timestamp_subsec_nanos())
+    fn parts(time: Timestamp) -> (i64, u32) {
+        (time.unix_seconds(), time.subsec_nanos())
     }
 
     /// 2026-12-10T12:34:56Z
@@ -473,7 +463,7 @@ mod timestamp_tests {
         }
     }
 
-    fn expiry(request: &Request, actor: &ActorId, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    fn expiry(request: &Request, actor: &ActorId, now: Timestamp) -> Option<Timestamp> {
         match HoldChange::from_request(request, actor, now) {
             Ok(HoldChange::Set(hold)) => hold.expires,
             Ok(HoldChange::Clear) => panic!("expected a hold"),
@@ -528,7 +518,7 @@ mod timestamp_tests {
 
     #[test]
     fn the_wait_text_names_the_expiry_with_a_plus_zero_offset() {
-        let hold = |expires: Option<DateTime<Utc>>| NewHold {
+        let hold = |expires: Option<Timestamp>| NewHold {
             reason: "Maintenance".into(),
             expires,
             setter: "human:cli".into(),

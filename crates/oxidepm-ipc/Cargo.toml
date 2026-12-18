@@ -14,7 +14,7 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 nix = { workspace = true }
 libc = "0.2"
-chrono = { workspace = true }
+oxidepm-time = { workspace = true }
 
 [dev-dependencies]
 socket2 = "0.6"

@@ -1,6 +1,6 @@
 //! Core types for OxidePM
 
-use chrono::{DateTime, Utc};
+use oxidepm_time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -281,7 +281,7 @@ pub struct AppSpec {
     /// Clean up recorded survivors after an app or build job ends.
     #[serde(default)]
     pub reap_on_exit: bool,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     // Clustering
     #[serde(default = "default_instances")]
     pub instances: u32,
@@ -472,7 +472,7 @@ impl AppSpec {
             restart_policy: RestartPolicy::default(),
             kill_timeout_ms: DEFAULT_KILL_TIMEOUT_MS,
             reap_on_exit: false,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             instances: 1,
             instance_id: None,
             reload: None,
@@ -859,7 +859,7 @@ pub struct AppStats {
 /// Output activity for the current capture.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OutputStats {
-    pub last_output_at: Option<DateTime<Utc>>,
+    pub last_output_at: Option<Timestamp>,
     /// Counts from capture start until the first bytes arrive.
     pub seconds_since_output: Option<u64>,
 }
@@ -883,12 +883,12 @@ pub struct RunState {
     #[serde(default)]
     pub last_exit_code: Option<i32>,
     #[serde(default)]
-    pub started_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
     // Health check status
     #[serde(default)]
     pub healthy: bool,
     #[serde(default)]
-    pub last_health_check: Option<DateTime<Utc>>,
+    pub last_health_check: Option<Timestamp>,
     #[serde(default)]
     pub health_check_failures: u32,
     // Port info
@@ -902,7 +902,7 @@ pub struct RunState {
     pub backoff_attempt: u32,
     /// When the automatic restart of a `backoff` app fires.
     #[serde(default)]
-    pub backoff_until: Option<DateTime<Utc>>,
+    pub backoff_until: Option<Timestamp>,
     /// Why the app is `errored` (or why the last launch failed).
     #[serde(default)]
     pub last_error: Option<String>,
@@ -945,7 +945,7 @@ impl RunState {
             cpu_percent: 0.0,
             memory_bytes: 0,
             last_exit_code: None,
-            started_at: Some(Utc::now()),
+            started_at: Some(Timestamp::now()),
             healthy: true,
             last_health_check: None,
             health_check_failures: 0,

@@ -110,7 +110,7 @@ pub fn status_notes(theme: &Theme, apps: &[AppStatusSnapshot]) -> Vec<String> {
         if let Some(reason) = &app.hold_reason {
             let until = app
                 .hold_until
-                .map(|t| format!(" (until {})", t.format("%Y-%m-%d %H:%M UTC")))
+                .map(|t| format!(" (until {})", t.strftime("%Y-%m-%d %H:%M UTC")))
                 .unwrap_or_default();
             notes.push(format!(
                 "{}     {name}: {}{}",
@@ -971,13 +971,13 @@ mod tests {
 #[cfg(test)]
 mod hold_note_tests {
     use super::*;
-    use chrono::{DateTime, Utc};
+    use oxidepm_time::Timestamp;
 
-    fn at(secs: i64, nanos: u32) -> DateTime<Utc> {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+    fn at(secs: i64, nanos: u32) -> Timestamp {
+        Timestamp::from_unix(secs, nanos).unwrap()
     }
 
-    fn held(until: DateTime<Utc>) -> AppStatusSnapshot {
+    fn held(until: Timestamp) -> AppStatusSnapshot {
         let mut row: AppStatusSnapshot = serde_json::from_value(serde_json::json!({
             "id": 1, "name": "worker", "state": "stopped", "desired": "stopped", "pid": null,
             "tree": {"process_count": 0, "cpu_percent": 0.0, "memory_bytes": 0},

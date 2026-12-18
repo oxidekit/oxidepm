@@ -1,6 +1,5 @@
 //! Main daemon orchestration
 
-use chrono::{DateTime, Utc};
 use oxidepm_adapter_proto::messages::OutputStream;
 use oxidepm_core::actor::{ActorClass, Via};
 use oxidepm_core::paths::HomeDir;
@@ -9,6 +8,7 @@ use oxidepm_db::Database;
 use oxidepm_ipc::protocol::{DaemonPhase, FEATURES, PROTOCOL_MIN, PROTOCOL_VERSION};
 use oxidepm_ipc::server::{Incoming, IpcConnection, ReadError, ServerLimits};
 use oxidepm_ipc::{AdapterRequest, InvokeArgs, IpcServer, Request, Response, ResponseEnvelope};
+use oxidepm_time::Timestamp;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -172,7 +172,7 @@ impl Signals {
 /// Everything the connection tasks and the main loop share.
 struct Core {
     pid: u32,
-    started_at: DateTime<Utc>,
+    started_at: Timestamp,
     phase: watch::Sender<DaemonPhase>,
     handler: RequestHandler,
     supervisor: Arc<Supervisor>,
@@ -550,7 +550,7 @@ impl Daemon {
         secrets.bind(Arc::clone(&adapters));
         let core = Arc::new(Core {
             pid: std::process::id(),
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             phase: watch::channel(DaemonPhase::Booting).0,
             handler,
             supervisor,

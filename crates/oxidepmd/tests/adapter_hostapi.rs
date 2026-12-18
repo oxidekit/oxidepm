@@ -1794,7 +1794,7 @@ fn the_golden_host_request_is_a_request_the_daemon_can_read() {
 fn hold_request(app: &str) -> Value {
     json!({
         "type": "set_hold", "app": by_name(app), "reason": "Maintenance",
-        "expires": (chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339(),
+        "expires": (oxidepm_time::Timestamp::now() + oxidepm_time::SignedDuration::from_hours(1)).rfc3339_plus00(),
     })
 }
 
@@ -1851,9 +1851,10 @@ async fn hold_requires_admission_and_obeys_target_scope() {
     missing.as_object_mut().unwrap().remove("expires");
     assert_eq!(code_of(&rig.ask(missing).await), "E_BAD_REQUEST");
     let mut long = hold_request("allowed");
-    long["expires"] = (chrono::Utc::now() + chrono::TimeDelta::hours(25))
-        .to_rfc3339()
-        .into();
+    long["expires"] = (oxidepm_time::Timestamp::now()
+        + oxidepm_time::SignedDuration::from_hours(25))
+    .rfc3339_plus00()
+    .into();
     assert_eq!(code_of(&rig.ask(long).await), "E_BAD_REQUEST");
     assert_eq!(rig.ask(hold_request("allowed")).await["type"], "ok");
     assert_eq!(rig.ask(clear_request("allowed")).await["type"], "ok");

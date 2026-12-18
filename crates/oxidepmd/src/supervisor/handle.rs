@@ -6,8 +6,8 @@
 //! `show` do not wait for a slow stop.
 
 use super::stats::Reading;
-use chrono::{DateTime, Utc};
 use oxidepm_core::{AppSpec, AppStatus, Desired, Error, Result, RunState};
+use oxidepm_time::Timestamp;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -349,7 +349,7 @@ impl Live {
     pub fn record_health(&self, failures: u32) {
         self.health_failures.store(failures, Ordering::Relaxed);
         self.last_health_unix_ms
-            .store(Utc::now().timestamp_millis(), Ordering::Relaxed);
+            .store(Timestamp::now().unix_millis(), Ordering::Relaxed);
     }
 
     pub fn clear_health(&self) {
@@ -361,10 +361,10 @@ impl Live {
         self.health_failures.load(Ordering::Relaxed)
     }
 
-    pub fn last_health(&self) -> Option<DateTime<Utc>> {
+    pub fn last_health(&self) -> Option<Timestamp> {
         match self.last_health_unix_ms.load(Ordering::Relaxed) {
             0 => None,
-            ms => DateTime::from_timestamp_millis(ms),
+            ms => Timestamp::from_unix_millis(ms),
         }
     }
 
@@ -501,7 +501,7 @@ impl ProcessHandle {
         let mut state = snap.state.clone();
         if state.pid.is_some() {
             if let Some(started) = state.started_at {
-                state.uptime_secs = (Utc::now() - started).num_seconds().max(0) as u64;
+                state.uptime_secs = (Timestamp::now() - started).as_secs().max(0) as u64;
             }
             let metrics = self.live.metrics();
             state.cpu_percent = metrics.cpu_percent;

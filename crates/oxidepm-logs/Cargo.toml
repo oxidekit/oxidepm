@@ -10,7 +10,7 @@ description = "Log management for OxidePM (rotation, streaming)"
 oxidepm-core = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-chrono = { workspace = true }
+oxidepm-time = { workspace = true }
 flate2 = { workspace = true }
 
 [dev-dependencies]

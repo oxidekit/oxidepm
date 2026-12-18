@@ -3,10 +3,10 @@
 use std::io::{self, IsTerminal, Write};
 
 use anyhow::{bail, Result};
-use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_core::approval::{payload_digest, sanitize_text, Approval, ApprovalState};
 use oxidepm_ipc::approval::ApprovalDecision;
 use oxidepm_ipc::{IpcClient, Request, Response};
+use oxidepm_time::{Precision, Timestamp};
 
 use crate::cli::{ApprovalCommands, ApprovalDecisionArgs};
 use crate::output::is_json_mode;
@@ -157,8 +157,8 @@ fn print_approval(approval: &Approval) -> Result<()> {
     Ok(())
 }
 
-fn timestamp(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+fn timestamp(time: Timestamp) -> String {
+    time.rfc3339(Precision::Auto)
 }
 
 fn write_approval(out: &mut impl Write, row: &Approval) -> io::Result<()> {
@@ -225,8 +225,8 @@ fn write_payload(out: &mut impl Write, payload: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn at(secs: i64, nanos: u32) -> DateTime<Utc> {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+    fn at(secs: i64, nanos: u32) -> Timestamp {
+        Timestamp::from_unix(secs, nanos).unwrap()
     }
 
     fn shown(row: &Approval) -> String {

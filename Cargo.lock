@@ -1500,7 +1500,6 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
- "chrono",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -1564,7 +1563,6 @@ dependencies = [
 name = "oxidepm-core"
 version = "0.6.0"
 dependencies = [
- "chrono",
  "dirs",
  "libc",
  "oxidepm-time",
@@ -1583,8 +1581,8 @@ dependencies = [
 name = "oxidepm-db"
 version = "0.6.0"
 dependencies = [
- "chrono",
  "oxidepm-core",
+ "oxidepm-time",
  "serde_json",
  "sqlx",
  "tempfile",
@@ -1626,10 +1624,10 @@ dependencies = [
 name = "oxidepm-ipc"
 version = "0.6.0"
 dependencies = [
- "chrono",
  "libc",
  "nix",
  "oxidepm-core",
+ "oxidepm-time",
  "serde",
  "serde_json",
  "socket2",
@@ -1642,9 +1640,9 @@ dependencies = [
 name = "oxidepm-logs"
 version = "0.6.0"
 dependencies = [
- "chrono",
  "flate2",
  "oxidepm-core",
+ "oxidepm-time",
  "tempfile",
  "tokio",
  "tracing",
@@ -1694,7 +1692,6 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "chrono",
  "flate2",
  "futures",
  "libc",

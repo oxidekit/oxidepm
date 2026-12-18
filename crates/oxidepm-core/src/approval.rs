@@ -1,6 +1,6 @@
 //! Stored approval requests and their states.
 
-use chrono::{DateTime, Utc};
+use oxidepm_time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TTL_SECS: u64 = 600;
@@ -52,12 +52,12 @@ pub struct Approval {
     pub subject_sha256: Option<String>,
     pub purpose: String,
     pub state: ApprovalState,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
     pub decider: Option<String>,
-    pub decided_at: Option<DateTime<Utc>>,
+    pub decided_at: Option<Timestamp>,
     pub decision_note: Option<String>,
-    pub consumed_at: Option<DateTime<Utc>>,
+    pub consumed_at: Option<Timestamp>,
     /// The adapter that acts on the request once it is approved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handler: Option<String>,

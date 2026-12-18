@@ -70,7 +70,8 @@ fn held_start_reports_wait_and_launches_once_on_release() {
     assert_eq!(start(&daemon, &app)["type"], "started");
     wait_for(|| spawns(tmp.path(), "worker") == 1);
     assert_eq!(command(&daemon, "stop", "worker")["type"], "stopped");
-    let expires = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let expires = (oxidepm_time::Timestamp::now() + oxidepm_time::SignedDuration::from_hours(1))
+        .rfc3339_plus00();
     let set = hold(&daemon, "worker", Some(expires.clone()));
     assert_eq!(set["type"], "ok", "{set}");
     let mut delayed = app;
@@ -84,9 +85,9 @@ fn held_start_reports_wait_and_launches_once_on_release() {
         row["hold_until"]
             .as_str()
             .unwrap()
-            .parse::<chrono::DateTime<chrono::Utc>>()
+            .parse::<oxidepm_time::Timestamp>()
             .unwrap(),
-        expires.parse::<chrono::DateTime<chrono::Utc>>().unwrap()
+        expires.parse::<oxidepm_time::Timestamp>().unwrap()
     );
     assert!(row["pid"].is_null());
     assert_eq!(spawns(tmp.path(), "worker"), 1);
@@ -177,7 +178,7 @@ fn hold_request_validates_target_reason_and_expiry() {
     for expires in [
         "yesterday".to_string(),
         "2000-01-01T00:00:00Z".into(),
-        chrono::Utc::now().to_rfc3339(),
+        oxidepm_time::Timestamp::now().rfc3339_plus00(),
     ] {
         let reply = hold(&daemon, "worker", Some(expires));
         assert_eq!(reply["code"], "E_BAD_REQUEST", "{reply}");
@@ -290,7 +291,8 @@ fn active_hold_survives_daemon_restart() {
     assert_eq!(start(&daemon, &app)["type"], "started");
     wait_for(|| spawns(tmp.path(), "worker") == 1);
     command(&daemon, "stop", "worker");
-    let expires = (chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339();
+    let expires = (oxidepm_time::Timestamp::now() + oxidepm_time::SignedDuration::from_hours(1))
+        .rfc3339_plus00();
     let set = daemon.rpc_on(
         &daemon.socket(),
         "hold-boot",
@@ -316,12 +318,9 @@ fn active_hold_survives_daemon_restart() {
     let actual = row["hold_until"]
         .as_str()
         .unwrap()
-        .parse::<chrono::DateTime<chrono::Utc>>()
+        .parse::<oxidepm_time::Timestamp>()
         .unwrap();
-    assert_eq!(
-        actual,
-        expires.parse::<chrono::DateTime<chrono::Utc>>().unwrap()
-    );
+    assert_eq!(actual, expires.parse::<oxidepm_time::Timestamp>().unwrap());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let db = oxidepm_db::Database::new(&home.join("state.db"))
@@ -347,7 +346,7 @@ fn expired_holds_are_cleared_on_boot() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let db = Database::new(&home.join("state.db")).await.unwrap();
-        let now = chrono::Utc::now();
+        let now = oxidepm_time::Timestamp::now();
         for (app, desired) in [("starts", Desired::Running), ("stays", Desired::Stopped)] {
             let id = db
                 .apps()
@@ -359,8 +358,8 @@ fn expired_holds_are_cleared_on_boot() {
                     id,
                     NewHold {
                         reason: "Maintenance".into(),
-                        expires: Some(now - chrono::TimeDelta::minutes(1)),
-                        set_at: now - chrono::TimeDelta::hours(1),
+                        expires: Some(now - oxidepm_time::SignedDuration::from_mins(1)),
+                        set_at: now - oxidepm_time::SignedDuration::from_hours(1),
                         setter: "human:operator".into(),
                         gate_crash_restarts: true,
                     },

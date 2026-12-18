@@ -5,9 +5,9 @@ use super::group::derive_status;
 use super::handle::{Cause, CmdCtx, Command, HandleKind, ProcessHandle, Reply, RestartCause};
 use super::handle::{RestartKind, RestartOutcome};
 use super::holds::held_restart;
-use chrono::Utc;
 use oxidepm_core::{AppSpec, AppStatus, Error, ReloadSpec, Result};
 use oxidepm_runtime::{run_script, script_env, ScriptGroupCleanup, ScriptOutcome, ScriptSpec};
+use oxidepm_time::Timestamp;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
@@ -208,7 +208,7 @@ async fn roll(
     let held = || {
         ctx.store
             .holds
-            .effective(spec.id, Cause::Reload, Utc::now())
+            .effective(spec.id, Cause::Reload, Timestamp::now())
             .is_some()
     };
 

@@ -20,8 +20,8 @@ use super::holds::held_restart;
 use super::instance_count_message;
 use super::roll;
 use super::stats::{Counted, Kind};
-use chrono::Utc;
 use oxidepm_core::{AppSpec, AppStatus, Desired, Error, Result, RunState};
+use oxidepm_time::Timestamp;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
@@ -688,7 +688,7 @@ impl GroupActor {
             .ctx
             .store
             .holds
-            .effective(self.id, cause.cause(), Utc::now())
+            .effective(self.id, cause.cause(), Timestamp::now())
             .is_some();
         if held
             && children
@@ -782,7 +782,7 @@ impl GroupActor {
                 .ctx
                 .store
                 .holds
-                .effective(self.id, Cause::User, Utc::now())
+                .effective(self.id, Cause::User, Timestamp::now())
                 .is_some()
             {
                 return Err(held_restart(&self.spec.name));

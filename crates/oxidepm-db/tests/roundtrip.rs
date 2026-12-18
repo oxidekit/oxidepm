@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use chrono::{TimeZone, Utc};
 use oxidepm_core::{AppSpec, HealthCheck, Hooks, RestartMode, RestartPolicy, Runtime};
 use oxidepm_db::{AppRecord, AppsRepository, Database};
+use oxidepm_time::Timestamp;
 use sqlx::Row;
 use tempfile::tempdir;
 
@@ -31,7 +31,7 @@ fn full_spec(name: &str) -> AppSpec {
         stable_uptime_secs: 17,
     };
     spec.kill_timeout_ms = 4321;
-    spec.created_at = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
+    spec.created_at = Timestamp::parse_rfc3339("2020-01-01T00:00:00Z").unwrap();
     spec.instances = 3;
     spec.port = Some(4000);
     spec.health_check = Some(HealthCheck {
@@ -170,15 +170,13 @@ async fn created_at_is_rfc3339() {
         .unwrap();
     for col in ["created_at", "updated_at"] {
         let text: String = row.get(col);
-        chrono::DateTime::parse_from_rfc3339(&text)
+        Timestamp::parse_rfc3339(&text)
             .unwrap_or_else(|e| panic!("{col} {text:?} is not RFC 3339: {e}"));
     }
     let created: String = row.get("created_at");
     assert_eq!(
-        chrono::DateTime::parse_from_rfc3339(&created)
-            .unwrap()
-            .with_timezone(&Utc),
-        Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap()
+        Timestamp::parse_rfc3339(&created).unwrap(),
+        Timestamp::parse_rfc3339("2020-01-01T00:00:00Z").unwrap()
     );
     db.close().await;
 }

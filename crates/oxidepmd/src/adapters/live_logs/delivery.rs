@@ -701,7 +701,7 @@ mod tests {
         ));
         hub.publish_lifecycle(&LifecycleEvent {
             seq: 1,
-            at: chrono::Utc::now(),
+            at: Timestamp::now(),
             app_id: 1,
             app: Arc::from("service-app"),
             kind: LifecycleKind::Crashed,

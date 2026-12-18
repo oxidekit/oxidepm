@@ -500,7 +500,7 @@ async fn migration2_adds_marker_columns_and_keeps_rows() {
     let db = Database::open(&path, v1).await.unwrap();
     for name in ["a", "b"] {
         let mut s = spec(name);
-        s.created_at = chrono::Utc::now();
+        s.created_at = oxidepm_time::Timestamp::now();
         let json = serde_json::to_string(&s).unwrap();
         sqlx::query(
             "INSERT INTO apps (name, mode, parent_id, desired_state, spec_json, created_at, updated_at) \

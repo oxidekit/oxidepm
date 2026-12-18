@@ -10,7 +10,7 @@ description = "SQLite database layer for OxidePM"
 oxidepm-core = { workspace = true }
 sqlx = { workspace = true }
 tracing = { workspace = true }
-chrono = { workspace = true }
+oxidepm-time = { workspace = true }
 serde_json = { workspace = true }
 
 tempfile = { workspace = true }

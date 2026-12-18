@@ -2,7 +2,7 @@
 //!
 //! Shared by the daemon (over IPC) and the CLI (reading files directly when the daemon is down).
 
-use chrono::{DateTime, Utc};
+use oxidepm_time::Timestamp;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -41,7 +41,7 @@ pub struct Filter {
     /// `class:label`, `class` or `label`.
     pub actor: Option<String>,
     pub op: Option<String>,
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
 }
 
 impl Filter {
@@ -85,7 +85,7 @@ impl Filter {
         let Some(since) = self.since else { return true };
         line["ts"]
             .as_str()
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .and_then(|t| Timestamp::parse_rfc3339(t).ok())
             .is_some_and(|t| t >= since)
     }
 }
@@ -629,15 +629,18 @@ mod timestamp_tests {
         ));
     }
 
-    fn at(secs: i64, nanos: u32) -> DateTime<Utc> {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+    fn at(secs: i64, nanos: u32) -> Timestamp {
+        Timestamp::from_unix(secs, nanos).unwrap()
     }
 
     #[test]
     fn the_since_filter_reads_line_times_with_the_strict_rfc3339_profile() {
         cases::check_timestamp_filter(cases::Profile::Strict, |text, (secs, nanos)| {
+            let Some(since) = Timestamp::from_unix(secs, nanos) else {
+                return false;
+            };
             let filter = Filter {
-                since: Some(at(secs, nanos)),
+                since: Some(since),
                 ..Filter::default()
             };
             filter.since_ok(&json!({ "ts": text }))

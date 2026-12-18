@@ -6,10 +6,10 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use common::daemon::DaemonProc;
 use oxidepm_core::{AppSpec, Runtime};
 use oxidepm_db::{AppHold, NewHold};
+use oxidepm_time::Timestamp;
 use oxidepmd::adapters::events::{adapter_params, AdapterEvent};
 use oxidepmd::audit::{format_ts, now_ts, HoldAudit};
 use serde_json::{json, Value};
@@ -23,10 +23,10 @@ mod cases {
     ));
 }
 
-type Time = DateTime<Utc>;
+type Time = Timestamp;
 
 fn at(secs: i64, nanos: u32) -> Time {
-    DateTime::from_timestamp(secs, nanos).unwrap()
+    Timestamp::from_unix(secs, nanos).unwrap()
 }
 
 /// 2026-12-10T12:34:56Z

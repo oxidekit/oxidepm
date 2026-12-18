@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use oxidepm_core::actor::{ActorClass, ActorId, Via};
 use oxidepm_core::approval::{
     payload_digest, sanitize_text, valid_id, Approval, ApprovalState, DEFAULT_TTL_SECS,
@@ -14,6 +13,7 @@ use oxidepm_core::{Error, Result};
 use oxidepm_db::approvals::{ApprovalsRepository, PAGE_SIZE};
 use oxidepm_ipc::approval::{ApprovalDecision, DECISION_NOTE_MAX_CHARS};
 use oxidepm_ipc::{Request, Response};
+use oxidepm_time::{SignedDuration, Timestamp};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
@@ -28,12 +28,12 @@ const BOTH: Lanes = Lanes {
 
 #[derive(Clone, Copy)]
 struct Deadline {
-    wall: DateTime<Utc>,
+    wall: Timestamp,
     monotonic: Instant,
 }
 
 impl Deadline {
-    fn elapsed(self, wall: DateTime<Utc>, monotonic: Instant) -> bool {
+    fn elapsed(self, wall: Timestamp, monotonic: Instant) -> bool {
         wall >= self.wall || monotonic >= self.monotonic
     }
 }
@@ -63,10 +63,10 @@ impl ApprovalInbox {
     ) -> Result<()> {
         self.max_ttl_secs = max_ttl_secs;
         let active = self.repo.active().await?;
-        let (wall, monotonic) = (Utc::now(), Instant::now());
+        let (wall, monotonic) = (Timestamp::now(), Instant::now());
         let mut deadlines = HashMap::new();
         for row in active {
-            let remaining = (row.expires_at - wall).to_std().unwrap_or_default();
+            let remaining = Duration::try_from(row.expires_at - wall).unwrap_or_default();
             deadlines.insert(
                 row.id,
                 Deadline {
@@ -97,7 +97,7 @@ impl ApprovalInbox {
         audit: &Audit,
         events: Option<&EventHub>,
     ) -> Result<()> {
-        let (wall, monotonic) = (Utc::now(), Instant::now());
+        let (wall, monotonic) = (Timestamp::now(), Instant::now());
         let due: Vec<_> = deadlines
             .iter()
             .filter(|(_, deadline)| deadline.elapsed(wall, monotonic))
@@ -169,7 +169,7 @@ impl ApprovalInbox {
                 let mut random = [0u8; 16];
                 std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
                 let id = format!("apr_{:032x}", u128::from_be_bytes(random));
-                let (wall, monotonic) = (Utc::now(), Instant::now());
+                let (wall, monotonic) = (Timestamp::now(), Instant::now());
                 let row = Approval {
                     id,
                     requester: wire,
@@ -180,7 +180,7 @@ impl ApprovalInbox {
                     purpose: sanitize_text(&input.purpose),
                     state: ApprovalState::Pending,
                     created_at: wall,
-                    expires_at: wall + chrono::TimeDelta::seconds(ttl as i64),
+                    expires_at: wall + SignedDuration::from_secs(ttl as i64),
                     decider: None,
                     decided_at: None,
                     decision_note: None,
@@ -267,7 +267,7 @@ impl ApprovalInbox {
                 row.decider = Some(wire);
                 row.decision_note = decision_note.map(|note| sanitize_text(&note));
                 ack(audit, ctx, op, &row).await?;
-                row.decided_at = Some(Utc::now());
+                row.decided_at = Some(Timestamp::now());
                 self.transition(&row, ApprovalState::Pending, deadlines, audit, events)
                     .await?;
                 row
@@ -296,7 +296,7 @@ impl ApprovalInbox {
                 }
                 row.state = ApprovalState::Consumed;
                 ack(audit, ctx, op, &row).await?;
-                row.consumed_at = Some(Utc::now());
+                row.consumed_at = Some(Timestamp::now());
                 self.transition(&row, ApprovalState::Approved, deadlines, audit, events)
                     .await?;
                 row
@@ -351,7 +351,7 @@ impl ApprovalInbox {
         let result = self
             .repo
             .transition(row, previous, || {
-                !deadline.elapsed(Utc::now(), Instant::now())
+                !deadline.elapsed(Timestamp::now(), Instant::now())
             })
             .await;
         if matches!(result, Err(Error::ApprovalExpired)) {
@@ -724,7 +724,7 @@ mod tests {
             let mut guard = rig.inbox.deadlines.lock().await;
             let deadlines = guard.as_mut().unwrap();
             deadlines.get_mut(&pending.id).unwrap().monotonic = Instant::now();
-            deadlines.get_mut(&accepted.id).unwrap().wall = Utc::now();
+            deadlines.get_mut(&accepted.id).unwrap().wall = Timestamp::now();
         }
         assert_eq!(
             rig.call(&human, decide(&pending)).await.unwrap_err().code(),

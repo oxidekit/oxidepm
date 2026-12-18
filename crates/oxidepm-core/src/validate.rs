@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use chrono::Utc;
+use oxidepm_time::Timestamp;
 
 use crate::error::{Error, Result};
 use crate::graph;
@@ -361,7 +361,7 @@ impl AppSpec {
     pub fn sanitize_ingress(&mut self) {
         self.id = 0;
         self.instance_id = None;
-        self.created_at = Utc::now();
+        self.created_at = Timestamp::now();
     }
 
     /// Pure validation of everything that can be checked without looking at
@@ -1034,7 +1034,7 @@ mod tests {
         let mut s = base();
         s.id = 99;
         s.instance_id = Some(3);
-        let old = chrono::DateTime::from_timestamp(0, 0).unwrap();
+        let old = Timestamp::UNIX_EPOCH;
         s.created_at = old;
         s.sanitize_ingress();
         assert_eq!(s.id, 0);

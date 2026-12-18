@@ -1714,7 +1714,7 @@ async fn log_replies_keep_a_bounded_tail_from_each_stream() {
 async fn change_hold(
     fx: &Fixture,
     id: u32,
-    expires: Option<chrono::DateTime<chrono::Utc>>,
+    expires: Option<oxidepm_time::Timestamp>,
     gate: bool,
 ) -> CoreResult<()> {
     use oxidepm_core::actor::{ActorClass, ActorId, Via};
@@ -1727,7 +1727,7 @@ async fn change_hold(
             &oxidepm_ipc::Request::SetHold {
                 app: Selector::ById(id),
                 reason: "Maintenance".into(),
-                expires: expires.map(|at| at.to_rfc3339()),
+                expires: expires.map(|at| at.rfc3339_plus00()),
                 gate_crash_restarts: gate,
             },
         )
@@ -1754,10 +1754,10 @@ async fn release_hold(fx: &Fixture, id: u32) -> CoreResult<()> {
 #[test]
 fn admission_follows_launch_cause_and_expiry() {
     use super::{holds::admission, Cause};
-    use chrono::{TimeDelta, Utc};
     use oxidepm_db::{AppHold, NewHold};
+    use oxidepm_time::{SignedDuration, Timestamp};
 
-    let now: chrono::DateTime<Utc> = "2030-01-01T12:00:00Z".parse().unwrap();
+    let now: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
     let mut hold = AppHold {
         app_id: 1,
         revision: "first".into(),
@@ -1784,9 +1784,9 @@ fn admission_follows_launch_cause_and_expiry() {
             hold.value.gate_crash_restarts = gate;
             for expires in [
                 None,
-                Some(now + TimeDelta::seconds(1)),
+                Some(now + SignedDuration::from_secs(1)),
                 Some(now),
-                Some(now - TimeDelta::seconds(1)),
+                Some(now - SignedDuration::from_secs(1)),
             ] {
                 hold.value.expires = expires;
                 let expected = expires.is_none_or(|at| at > now) && (cause != Cause::Crash || gate);
@@ -1802,14 +1802,14 @@ fn admission_follows_launch_cause_and_expiry() {
 
 #[tokio::test]
 async fn hold_expiry_resumes_once_and_ignores_old_timer() {
-    use chrono::{TimeDelta, Utc};
+    use oxidepm_time::{SignedDuration, Timestamp};
     let fx = fixture().await;
     let (spec, _) = fx.sleeper("ut-expiry");
     let id = fx.sup.start(spec.clone()).await.unwrap();
     fx.sup.stop(id).await.unwrap();
-    let now = Utc::now();
-    let first_at = now + TimeDelta::minutes(1);
-    let next_at = now + TimeDelta::minutes(2);
+    let now = Timestamp::now();
+    let first_at = now + SignedDuration::from_mins(1);
+    let next_at = now + SignedDuration::from_mins(2);
     change_hold(&fx, id, Some(first_at), true).await.unwrap();
     let handle = fx.handle("ut-expiry");
     let first = fx.sup.effective_hold(&handle, super::Cause::User).unwrap();

@@ -423,7 +423,7 @@ async fn saved_file_is_versioned_atomic_and_0600() {
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["version"], 1, "{text}");
     assert!(
-        chrono::DateTime::parse_from_rfc3339(value["saved_at"].as_str().unwrap()).is_ok(),
+        oxidepm_time::Timestamp::parse_rfc3339(value["saved_at"].as_str().unwrap()).is_ok(),
         "{text}"
     );
     assert_eq!(value["apps"].as_array().unwrap().len(), 1);

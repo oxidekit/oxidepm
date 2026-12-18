@@ -1,14 +1,14 @@
 //! Approval transitions on the SQLite repository.
 
-use chrono::{TimeDelta, Utc};
 use oxidepm_core::approval::{Approval, ApprovalState};
 use oxidepm_core::Error;
 use oxidepm_db::Database;
+use oxidepm_time::{SignedDuration, Timestamp};
 
 use ApprovalState::{Approved, Cancelled, Consumed, Denied, Expired, Pending};
 
 fn pending(index: u32) -> Approval {
-    let now = chrono::DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap();
+    let now = Timestamp::from_unix(1_800_000_000, 0).unwrap();
     Approval {
         id: format!("apr_{index:032x}"),
         requester: "ai:publisher".into(),
@@ -19,7 +19,7 @@ fn pending(index: u32) -> Approval {
         purpose: "Publish the release notes".into(),
         state: Pending,
         created_at: now,
-        expires_at: now + TimeDelta::minutes(10),
+        expires_at: now + SignedDuration::from_mins(10),
         decider: None,
         decided_at: None,
         decision_note: None,
@@ -34,11 +34,11 @@ fn next_state(row: &Approval, state: ApprovalState) -> Approval {
     next.state = state;
     if matches!(state, Approved | Denied) {
         next.decider = Some("human:operator".into());
-        next.decided_at = Some(row.created_at + TimeDelta::seconds(1));
+        next.decided_at = Some(row.created_at + SignedDuration::from_secs(1));
         next.decision_note = Some("Checked the release notes".into());
     }
     if state == Consumed {
-        next.consumed_at = Some(row.created_at + TimeDelta::seconds(2));
+        next.consumed_at = Some(row.created_at + SignedDuration::from_secs(2));
     }
     next
 }

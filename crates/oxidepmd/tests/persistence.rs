@@ -185,7 +185,7 @@ async fn status_after_daemon_restart_shows_full_spec() {
         }),
     );
     let before = serde_json::to_value(&web).unwrap();
-    let started_after = chrono::Utc::now();
+    let started_after = oxidepm_time::Timestamp::now();
     h.start(web).await.expect("start web");
     h.pid_of("full-web").await;
 

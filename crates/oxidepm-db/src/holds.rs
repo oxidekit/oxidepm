@@ -1,7 +1,7 @@
 //! Persistent app admission holds.
 
-use chrono::{DateTime, Utc};
 use oxidepm_core::{Error, Result};
+use oxidepm_time::Timestamp;
 use sqlx::{
     sqlite::{SqlitePool, SqliteRow},
     Row,
@@ -10,9 +10,9 @@ use sqlx::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewHold {
     pub reason: String,
-    pub expires: Option<DateTime<Utc>>,
+    pub expires: Option<Timestamp>,
     pub setter: String,
-    pub set_at: DateTime<Utc>,
+    pub set_at: Timestamp,
     pub gate_crash_restarts: bool,
 }
 
@@ -54,9 +54,9 @@ impl HoldsRepository {
              RETURNING revision",
         )
         .bind(&value.reason)
-        .bind(value.expires.map(|at| at.to_rfc3339()))
+        .bind(value.expires.map(|at| at.rfc3339_plus00()))
         .bind(&value.setter)
-        .bind(value.set_at.to_rfc3339())
+        .bind(value.set_at.rfc3339_plus00())
         .bind(value.gate_crash_restarts)
         .bind(i64::from(app_id))
         .fetch_optional(&mut *tx)
@@ -83,7 +83,7 @@ impl HoldsRepository {
 }
 
 fn decode(row: &SqliteRow) -> Result<AppHold> {
-    let date = |text: String| text.parse::<DateTime<Utc>>().map_err(db_error);
+    let date = |text: String| text.parse::<Timestamp>().map_err(db_error);
     let app_id = row.try_get::<i64, _>("app_id").map_err(db_error)?;
     let expires: Option<String> = row.try_get("expires").map_err(db_error)?;
     Ok(AppHold {

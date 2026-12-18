@@ -610,7 +610,7 @@ impl AppConfig {
             restart_policy,
             kill_timeout_ms: self.kill_timeout.unwrap_or(DEFAULT_KILL_TIMEOUT_MS),
             reap_on_exit: self.reap_on_exit,
-            created_at: chrono::Utc::now(),
+            created_at: oxidepm_time::Timestamp::now(),
             instances: self.instances,
             instance_id: None,
             reload: self.reload,

@@ -445,7 +445,7 @@ fn frozen_daemon_resumes_without_touching_apps() {
     }
     assert!(!Harness::pid_alive(crashed), "app did not exit before thaw");
 
-    let thawed_at = chrono::Utc::now().timestamp_millis();
+    let thawed_at = oxidepm_time::Timestamp::now().unix_millis();
     let thaw = Instant::now();
     let status_timeout = Duration::from_secs(2);
     daemon.signal(Signal::SIGCONT);
@@ -467,8 +467,8 @@ fn frozen_daemon_resumes_without_touching_apps() {
             assert_eq!(state["healthy"], true, "{state}");
             assert_eq!(state["health_check_failures"], 0, "{state}");
             let last_check = state["last_health_check"].as_str().unwrap();
-            let last_check = chrono::DateTime::parse_from_rfc3339(last_check).unwrap();
-            probes_finished &= last_check.timestamp_millis() >= thawed_at;
+            let last_check = oxidepm_time::Timestamp::parse_rfc3339(last_check).unwrap();
+            probes_finished &= last_check.unix_millis() >= thawed_at;
         }
         let restarted = app_state(&status, CRASH_APP);
         assert!(restarted["restarts"].as_u64().unwrap() <= 1, "{restarted}");

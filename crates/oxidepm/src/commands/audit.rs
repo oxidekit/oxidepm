@@ -4,11 +4,11 @@
 //! Every string that came from an actor goes through the terminal sanitizer before it is printed.
 
 use anyhow::{bail, Result};
-use chrono::{DateTime, Duration, Utc};
 use oxidepm_core::audit_chain::TornWrite;
 use oxidepm_core::audit_read::{self, AuditReadError, Checkpoint, Filter};
 use oxidepm_core::constants::{AUDIT_LOG_FILE, AUDIT_SECURITY_FILE};
 use oxidepm_core::Paths;
+use oxidepm_time::{SignedDuration, Timestamp};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -23,12 +23,15 @@ pub enum AuditExit {
 }
 
 /// The time `--since` means: a length of time ago (`30m`) or an RFC 3339 time.
-pub fn parse_since(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
-    if let Ok(t) = DateTime::parse_from_rfc3339(text.trim()) {
-        return Ok(t.with_timezone(&Utc));
+pub fn parse_since(text: &str, now: Timestamp) -> Result<Timestamp> {
+    if let Ok(t) = Timestamp::parse_rfc3339(text.trim()) {
+        return Ok(t);
     }
     match parse_duration(text) {
-        Ok(secs) => Ok(now - Duration::seconds(secs.min(i64::MAX as u64 / 2000) as i64)),
+        Ok(secs) => i64::try_from(secs)
+            .ok()
+            .and_then(|s| now.checked_sub(SignedDuration::from_secs(s)))
+            .ok_or_else(|| anyhow::anyhow!("--since duration '{text}' is out of range")),
         Err(_) => bail!("--since wants a length of time such as 30m, 2h or 1d, or an RFC 3339 time, not '{text}'"),
     }
 }
@@ -304,7 +307,7 @@ pub fn execute(args: AuditArgs) -> Result<AuditExit> {
         since: args
             .since
             .as_deref()
-            .map(|s| parse_since(s, Utc::now()))
+            .map(|s| parse_since(s, Timestamp::now()))
             .transpose()?,
     };
     let shown = audit_read::tail(&paths.audit_dir(), file, &filter, args.tail, usize::MAX)
@@ -363,21 +366,19 @@ mod tests {
 
     #[test]
     fn since_takes_a_length_of_time_or_a_time() {
-        let now = DateTime::parse_from_rfc3339("2026-11-02T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = Timestamp::parse_rfc3339("2026-11-02T12:00:00Z").unwrap();
         assert_eq!(
-            parse_since("30m", now).unwrap().to_rfc3339(),
+            parse_since("30m", now).unwrap().rfc3339_plus00(),
             "2026-11-02T11:30:00+00:00"
         );
         assert_eq!(
-            parse_since("1d", now).unwrap().to_rfc3339(),
+            parse_since("1d", now).unwrap().rfc3339_plus00(),
             "2026-11-01T12:00:00+00:00"
         );
         assert_eq!(
             parse_since("2026-11-02T08:00:00Z", now)
                 .unwrap()
-                .to_rfc3339(),
+                .rfc3339_plus00(),
             "2026-11-02T08:00:00+00:00"
         );
         assert!(parse_since("yesterday", now).is_err());
@@ -440,16 +441,16 @@ mod since_tests {
         ));
     }
 
-    fn at(secs: i64, nanos: u32) -> DateTime<Utc> {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+    fn at(secs: i64, nanos: u32) -> Timestamp {
+        Timestamp::from_unix(secs, nanos).unwrap()
     }
 
-    fn parts(time: DateTime<Utc>) -> (i64, u32) {
-        (time.timestamp(), time.timestamp_subsec_nanos())
+    fn parts(time: Timestamp) -> (i64, u32) {
+        (time.unix_seconds(), time.subsec_nanos())
     }
 
     /// 2026-12-10T12:34:56.5Z
-    fn now() -> DateTime<Utc> {
+    fn now() -> Timestamp {
         at(1_796_906_096, 500_000_000)
     }
 

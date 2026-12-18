@@ -1,7 +1,7 @@
 //! Apps repository - CRUD operations for applications
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_core::{AppSpec, Desired, Error, Result};
+use oxidepm_time::{Precision, Timestamp};
 use sqlx::sqlite::{SqlitePool, SqliteRow};
 use sqlx::{AssertSqlSafe, Row};
 use std::collections::BTreeMap;
@@ -75,8 +75,8 @@ fn write_err(e: sqlx::Error, name: &str) -> Error {
     db_err(e)
 }
 
-fn rfc3339(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+fn rfc3339(t: Timestamp) -> String {
+    t.rfc3339(Precision::Auto)
 }
 
 /// `spec_json` of a spec: the id is stored as 0, the `id` column is authoritative.
@@ -149,7 +149,7 @@ impl AppsRepository {
         }
         let result = sqlx::query("UPDATE apps SET spec_json = ?, updated_at = ? WHERE id = ?")
             .bind(spec_json(parent)?)
-            .bind(rfc3339(Utc::now()))
+            .bind(rfc3339(Timestamp::now()))
             .bind(parent_id as i64)
             .execute(&mut *tx)
             .await
@@ -181,7 +181,7 @@ impl AppsRepository {
         }
         let result = sqlx::query("UPDATE apps SET spec_json = ?, updated_at = ? WHERE id = ?")
             .bind(spec_json(parent)?)
-            .bind(rfc3339(Utc::now()))
+            .bind(rfc3339(Timestamp::now()))
             .bind(parent_id as i64)
             .execute(&mut *tx)
             .await
@@ -216,7 +216,7 @@ impl AppsRepository {
         .bind(spec_json(spec)?)
         .bind(serde_json::to_string(log_subscriptions)?)
         .bind(desired.map(|state| state.as_str()))
-        .bind(rfc3339(Utc::now()))
+        .bind(rfc3339(Timestamp::now()))
         .bind(id as i64)
         .execute(&self.pool)
         .await
@@ -237,7 +237,7 @@ impl AppsRepository {
         ai_control: Option<bool>,
     ) -> Result<usize> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        let now = rfc3339(Utc::now());
+        let now = rfc3339(Timestamp::now());
         let mut changed = 0;
         for id in ids {
             let result = sqlx::query(
@@ -264,7 +264,7 @@ impl AppsRepository {
     pub async fn set_desired(&self, id: u32, desired: Desired) -> Result<()> {
         let result = sqlx::query("UPDATE apps SET desired_state = ?, updated_at = ? WHERE id = ?")
             .bind(desired.as_str())
-            .bind(rfc3339(Utc::now()))
+            .bind(rfc3339(Timestamp::now()))
             .bind(id as i64)
             .execute(&self.pool)
             .await
@@ -328,7 +328,7 @@ async fn insert_row(
     parent_id: Option<u32>,
     desired: Desired,
 ) -> Result<u32> {
-    let now = rfc3339(Utc::now());
+    let now = rfc3339(Timestamp::now());
     let result = sqlx::query(
         "INSERT INTO apps (name, mode, parent_id, desired_state, spec_json, created_at, updated_at, \
          protected, ai_control) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -439,9 +439,8 @@ fn parse_spec(
     spec.id = id;
     spec.protected = protected;
     spec.ai_control = ai_control;
-    spec.created_at = DateTime::parse_from_rfc3339(created_at)
-        .map_err(|e| format!("created_at {:?} is not RFC 3339: {}", created_at, e))?
-        .with_timezone(&Utc);
+    spec.created_at = Timestamp::parse_rfc3339(created_at)
+        .map_err(|e| format!("created_at {:?} is not RFC 3339: {}", created_at, e))?;
     Ok(spec)
 }
 

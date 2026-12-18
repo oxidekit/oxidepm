@@ -3,10 +3,10 @@
 use std::collections::BTreeSet;
 use std::fs;
 
-use chrono::{DateTime, TimeDelta, Utc};
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
 use oxidepm_core::AppStatus;
+use oxidepm_time::{SignedDuration, Timestamp};
 use oxidepmd::supervisor::start_ticks;
 
 use super::*;
@@ -24,7 +24,7 @@ fn snapshot(daemon: &DaemonProc, name: &str) -> Value {
         .clone()
 }
 
-fn park_on_hold(daemon: &DaemonProc, spec: &AppSpec, expires: DateTime<Utc>) {
+fn park_on_hold(daemon: &DaemonProc, spec: &AppSpec, expires: Timestamp) {
     let held = daemon.rpc(json!({
         "type": "set_hold", "app": selector(&spec.name),
         "reason": "Maintenance", "expires": expires,
@@ -35,13 +35,13 @@ fn park_on_hold(daemon: &DaemonProc, spec: &AppSpec, expires: DateTime<Utc>) {
     assert_waiting_on_hold(daemon, &spec.name, expires);
 }
 
-fn assert_waiting_on_hold(daemon: &DaemonProc, name: &str, expires: DateTime<Utc>) {
+fn assert_waiting_on_hold(daemon: &DaemonProc, name: &str, expires: Timestamp) {
     let row = snapshot(daemon, name);
     assert_eq!(row["state"], "waiting", "{row}");
     assert_eq!(row["desired"], "running", "{row}");
     assert_eq!(row["hold_reason"], "Maintenance", "{row}");
     assert!(row["pid"].is_null(), "{row}");
-    let until = serde_json::from_value::<DateTime<Utc>>(row["hold_until"].clone()).unwrap();
+    let until = serde_json::from_value::<Timestamp>(row["hold_until"].clone()).unwrap();
     assert_eq!(until, expires);
 }
 
@@ -77,13 +77,13 @@ fn power_off(daemon: &mut DaemonProc, marker: &Marker, children: &[u32]) {
     marker.assert_pids(&[]);
 }
 
-fn wait_for_downtime_expiry(expires: DateTime<Utc>) {
+fn wait_for_downtime_expiry(expires: Timestamp) {
     assert!(
-        Utc::now() < expires,
+        Timestamp::now() < expires,
         "hold expired before the simulated downtime"
     );
     wait_for("the hold to expire with the daemon down", POLL, || {
-        (Utc::now() >= expires).then_some(())
+        (Timestamp::now() >= expires).then_some(())
     });
 }
 
@@ -141,9 +141,9 @@ fn reboot_brings_back_only_desired_running_apps_with_holds_and_counts() {
     });
     assert_eq!(snapshot(&daemon, "crash")["desired"], "running");
 
-    let future = Utc::now() + TimeDelta::hours(1);
+    let future = Timestamp::now() + SignedDuration::from_hours(1);
     park_on_hold(&daemon, &sleeper("held"), future);
-    let expires = Utc::now() + TimeDelta::seconds(3);
+    let expires = Timestamp::now() + SignedDuration::from_secs(3);
     park_on_hold(&daemon, &sleeper("expires"), expires);
     assert_saved_apps(&daemon, &["cluster", "crash", "expires", "held", "worker"]);
     let old_pids = running_pids(&daemon, &["worker", "cluster-0", "cluster-1"]);
@@ -199,7 +199,7 @@ fn expired_hold_does_not_survive_downtime() {
     let spec = case.shell("worker", format!("exec sleep {}", marker.duration()));
     start(&daemon, &spec);
     stop(&daemon, "worker");
-    let expires = Utc::now() + TimeDelta::seconds(3);
+    let expires = Timestamp::now() + SignedDuration::from_secs(3);
     park_on_hold(&daemon, &spec, expires);
     power_off(&mut daemon, &marker, &[]);
     wait_for_downtime_expiry(expires);

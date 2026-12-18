@@ -4,8 +4,8 @@ use std::fs;
 use std::thread;
 use std::time::Instant;
 
-use chrono::{DateTime, Utc};
 use oxidepm_core::{AppStatus, RunState};
+use oxidepm_time::Timestamp;
 
 use super::*;
 use crate::chaos::{kill9, restart_on, wait_for, Marker};
@@ -87,8 +87,8 @@ fn restart_storm_backs_off_and_stays_cheap() {
     let start = Instant::now();
     run_crasher(&daemon, &case, &marker, 400, 1_200);
 
-    let mut previous_launch: Option<DateTime<Utc>> = None;
-    let mut previous_deadline: Option<DateTime<Utc>> = None;
+    let mut previous_launch: Option<Timestamp> = None;
+    let mut previous_deadline: Option<Timestamp> = None;
     let mut delays = Vec::new();
     for attempt in 1..=5 {
         let state = wait_for_attempt(&daemon, attempt);
@@ -97,10 +97,12 @@ fn restart_storm_backs_off_and_stays_cheap() {
         assert_eq!(state.restarts, attempt, "{state:?}");
         let at = state.started_at.expect("launch time before backoff");
         if let (Some(previous), Some(deadline)) = (previous_launch, previous_deadline) {
-            let elapsed = (at - previous).num_milliseconds();
+            let elapsed = (at - previous).as_millis();
             assert!(
                 at >= deadline,
-                "relaunched at {at} before backoff ended at {deadline}"
+                "relaunched at {} before backoff ended at {}",
+                at.display_utc(),
+                deadline.display_utc()
             );
             delays.push(elapsed);
         }
@@ -149,7 +151,7 @@ fn kill_in_backoff_does_not_busy_loop() {
     run_crasher(&daemon, &case, &marker, 1_100, 3_500);
     let before = wait_for_attempt(&daemon, 3);
     assert_eq!(before.pid, None, "{before:?}");
-    assert!(before.backoff_until.unwrap() > Utc::now());
+    assert!(before.backoff_until.unwrap() > Timestamp::now());
     kill9(&mut daemon);
 
     let launches = case.dir().join("launches");
@@ -162,7 +164,7 @@ fn kill_in_backoff_does_not_busy_loop() {
         first.restarts, 1,
         "the daemon starts a new backoff sequence: {first:?}"
     );
-    assert!(first.backoff_until.unwrap() > Utc::now());
+    assert!(first.backoff_until.unwrap() > Timestamp::now());
 
     // A boot launch and at most two relaunches fit before 1.1 + 2.2 + 3.5 seconds.
     thread::sleep(WINDOW.saturating_sub(start.elapsed()));

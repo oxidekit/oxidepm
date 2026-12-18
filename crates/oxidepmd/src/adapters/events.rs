@@ -33,13 +33,13 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_adapter_proto::messages::{method, EventApp, EventParams};
 use oxidepm_adapter_proto::permissions::EVENT_FAMILIES;
 use oxidepm_adapter_proto::{HostScope, Limits};
 use oxidepm_core::approval::{Approval, ApprovalState};
 use oxidepm_core::scrub_text;
 use oxidepm_core::validate::MAX_ADAPTER_OPTIONS_BYTES;
+use oxidepm_time::{Precision, Timestamp};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Map, Value};
 use tokio::sync::Notify;
@@ -104,7 +104,7 @@ impl Default for QueueLimits {
 pub struct AdapterEvent {
     /// From the hub's own counter.
     pub seq: u64,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// `started`, `exited`, `killed`, `disabled`, `failed`, `imported` or `rolled_back`.
     pub kind: String,
     /// The adapter it is about.
@@ -519,8 +519,8 @@ pub fn lifecycle_is_critical(kind: LifecycleKind) -> bool {
     )
 }
 
-fn rfc3339(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+fn rfc3339(at: Timestamp) -> String {
+    at.rfc3339(Precision::Millis)
 }
 
 /// `text` cut to at most `max` characters.
@@ -800,7 +800,7 @@ impl EventHub {
                 }
                 .into(),
                 family: FAMILY_APPROVAL.into(),
-                at: rfc3339(Utc::now()),
+                at: rfc3339(Timestamp::now()),
                 app: None,
                 data,
                 options: None,
@@ -827,7 +827,7 @@ impl EventHub {
         }
         let event = Arc::new(AdapterEvent {
             seq: self.adapter_seq.fetch_add(1, Ordering::SeqCst) + 1,
-            at: Utc::now(),
+            at: Timestamp::now(),
             kind: kind.to_string(),
             adapter: about.to_string(),
             version: version.map(str::to_string),
@@ -869,12 +869,12 @@ impl EventSink for AdapterEventSink {
 
 #[cfg(test)]
 mod event_time_tests {
-    use super::{rfc3339, DateTime, Utc};
+    use super::{rfc3339, Timestamp};
 
-    type Time = DateTime<Utc>;
+    type Time = Timestamp;
 
     fn at(secs: i64, nanos: u32) -> Time {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+        Timestamp::from_unix(secs, nanos).unwrap()
     }
 
     /// 2026-12-10T12:34:56Z

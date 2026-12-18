@@ -1434,7 +1434,8 @@ fn hold_plans_match_admission_without_side_effects() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(20));
     }
-    let expiry = (chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339();
+    let expiry = (oxidepm_time::Timestamp::now() + oxidepm_time::SignedDuration::from_hours(1))
+        .rfc3339_plus00();
     let set = |name| {
         json!({
             "type":"set_hold", "app":by_name(name), "reason":"Maintenance", "expires":expiry,

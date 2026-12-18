@@ -1,8 +1,8 @@
 //! Persistent approval inbox.
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_core::approval::{Approval, ApprovalState};
 use oxidepm_core::{Error, Result};
+use oxidepm_time::{Precision, Timestamp};
 use sqlx::{
     sqlite::{SqlitePool, SqliteRow},
     AssertSqlSafe, QueryBuilder, Row, Sqlite,
@@ -210,12 +210,12 @@ impl ApprovalsRepository {
     }
 }
 
-fn stamp(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::Nanos, true)
+fn stamp(time: Timestamp) -> String {
+    time.rfc3339(Precision::Nanos)
 }
 
 fn decode(row: &SqliteRow) -> Result<Approval> {
-    let date = |value: String| value.parse::<DateTime<Utc>>().map_err(db_error);
+    let date = |value: String| value.parse::<Timestamp>().map_err(db_error);
     let state: String = row.try_get("state").map_err(db_error)?;
     Ok(Approval {
         id: row.try_get("id").map_err(db_error)?,

@@ -9,11 +9,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
 use common::daemon::{DaemonProc, Signal};
 use common::fixture::{install, wait_adapter_state, wait_state, wait_until, InstallSpec, Rig};
 use oxidepm_adapter_proto::{HostScope, Kind};
 use oxidepm_core::{AppSpec, Runtime};
+use oxidepm_time::Timestamp;
 use oxidepmd::adapters::entry::EntryState;
 use oxidepmd::adapters::events::{
     adapter_params, fit_event_line, lifecycle_params, AdapterEvent, AdapterEventSink, EventHub,
@@ -98,7 +98,7 @@ fn spec(name: &str) -> AppSpec {
 fn event(seq: u64, kind: LifecycleKind, spec: &AppSpec) -> LifecycleEvent {
     LifecycleEvent {
         seq,
-        at: Utc::now(),
+        at: Timestamp::now(),
         app_id: 7,
         app: Arc::from(spec.name.as_str()),
         kind,
@@ -244,7 +244,7 @@ fn events_have_only_allow_listed_fields() {
     // the adapter family has its own keys, and no app
     let adapter = AdapterEvent {
         seq: 1,
-        at: Utc::now(),
+        at: Timestamp::now(),
         kind: "failed".to_string(),
         adapter: "notifier".to_string(),
         version: Some("1.0.0".to_string()),
@@ -1020,7 +1020,7 @@ async fn opted_in_live_logs_are_scrubbed_and_omit_options() {
             last_seq = Some(seq);
             assert_eq!(line["untrusted"], true);
             assert!(line["ts"].as_str().unwrap().ends_with('Z'));
-            chrono::DateTime::parse_from_rfc3339(line["ts"].as_str().unwrap()).unwrap();
+            Timestamp::parse_rfc3339(line["ts"].as_str().unwrap()).unwrap();
             text.push((
                 line["stream"].clone(),
                 line["level"].clone(),

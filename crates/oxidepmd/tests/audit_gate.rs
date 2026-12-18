@@ -526,7 +526,10 @@ async fn hold_audit_attributes_changes_denials_and_expiry() {
     let set = Request::SetHold {
         app: selector("worker"),
         reason: reason.into(),
-        expires: Some((chrono::Utc::now() + chrono::TimeDelta::hours(1)).to_rfc3339()),
+        expires: Some(
+            (oxidepm_time::Timestamp::now() + oxidepm_time::SignedDuration::from_hours(1))
+                .rfc3339_plus00(),
+        ),
         gate_crash_restarts: false,
     };
     let clear = Request::ClearHold {
@@ -635,7 +638,7 @@ async fn hold_audit_attributes_changes_denials_and_expiry() {
         Some("human:operator"),
         json!({
             "type":"set_hold","app":{"by":"name","value":"worker"},"reason":reason,
-            "expires":(chrono::Utc::now() + chrono::TimeDelta::seconds(2)).to_rfc3339(),
+            "expires": (oxidepm_time::Timestamp::now() + oxidepm_time::SignedDuration::from_secs(2)).rfc3339_plus00(),
         }),
     );
     assert_eq!(reply["response"]["type"], "ok", "{reply}");

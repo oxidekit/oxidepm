@@ -1,9 +1,9 @@
 //! Log writer with rotation support
 
-use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use oxidepm_core::{OutputStats, Result};
+use oxidepm_time::Timestamp;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
@@ -100,7 +100,7 @@ impl LogWriter {
     /// Used by capture, which flushes once per batch of lines instead of
     /// once per line. Call `flush` to make the data visible to readers.
     pub fn append_line(&mut self, line: &str) -> Result<()> {
-        let formatted = format_log_line(Utc::now(), line);
+        let formatted = format_log_line(Timestamp::now(), line);
         let bytes = formatted.as_bytes();
 
         self.writer.write_all(bytes)?;
@@ -370,7 +370,7 @@ fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct OutputActivity {
     started: Instant,
-    last: Mutex<Option<(DateTime<Utc>, Instant)>>,
+    last: Mutex<Option<(Timestamp, Instant)>>,
 }
 
 fn capture_activity() -> &'static Mutex<HashMap<PathBuf, Weak<OutputActivity>>> {
@@ -388,7 +388,7 @@ impl OutputActivity {
 
     fn record(&self) {
         let mut last = locked(&self.last);
-        *last = Some((Utc::now(), Instant::now()));
+        *last = Some((Timestamp::now(), Instant::now()));
     }
 
     fn stats(&self) -> OutputStats {
@@ -1443,8 +1443,8 @@ mod tests {
 }
 
 /// Format one log line with its UTC millisecond prefix.
-fn format_log_line(at: DateTime<Utc>, line: &str) -> String {
-    let timestamp = at.format("%Y-%m-%d %H:%M:%S%.3f");
+fn format_log_line(at: Timestamp, line: &str) -> String {
+    let timestamp = at.strftime("%Y-%m-%d %H:%M:%S%.3f");
     format!("[{}] {}\n", timestamp, line)
 }
 
@@ -1453,10 +1453,10 @@ mod line_prefix_tests {
     use super::*;
     use tempfile::TempDir;
 
-    type Time = DateTime<Utc>;
+    type Time = Timestamp;
 
     fn at(secs: i64, nanos: u32) -> Time {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+        Timestamp::from_unix(secs, nanos).unwrap()
     }
 
     /// 2026-12-10T12:34:56Z

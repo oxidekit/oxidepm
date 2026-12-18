@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use oxidepm_core::AppStatus;
+use oxidepm_time::Timestamp;
 use serde_json::Value;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 use sqlx::{Connection, SqliteConnection};
@@ -92,7 +92,7 @@ async fn connect(home: &Path) -> SqliteConnection {
     .unwrap()
 }
 
-fn with_wal_copies(use_copies: impl FnOnce(&Case, u64, DateTime<Utc>)) {
+fn with_wal_copies(use_copies: impl FnOnce(&Case, u64, Timestamp)) {
     let case = clean_shutdown_fixture(true, true);
     let frame = FRAME_HEADER + page_size(&case.home);
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -130,7 +130,7 @@ fn with_wal_copies(use_copies: impl FnOnce(&Case, u64, DateTime<Utc>)) {
     runtime.block_on(writer.close()).unwrap();
 }
 
-fn assert_running_and_stopped_apps(home: &Path) -> DateTime<Utc> {
+fn assert_running_and_stopped_apps(home: &Path) -> Timestamp {
     let mut daemon = restart_on(home);
     let apps = status(&daemon);
     assert_eq!(apps.len(), 2, "registry changed during recovery: {apps:?}");
@@ -197,7 +197,7 @@ fn truncated_wal_keeps_the_registry_and_replays_only_complete_commits() {
         copy_state(&case.home, &intact);
         assert_eq!(
             assert_running_and_stopped_apps(&intact),
-            SECOND_COMMIT.parse::<DateTime<Utc>>().unwrap()
+            SECOND_COMMIT.parse::<Timestamp>().unwrap()
         );
 
         let payload = frame - FRAME_HEADER;
