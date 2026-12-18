@@ -17,7 +17,7 @@
 //! boots. A write that fails is counted, the writer tries again every few seconds, and the
 //! lines it could not write are reported by one `dropped` line when it recovers.
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_core::actor::{ActorClass, ActorId};
 use oxidepm_core::audit_chain::{link, GENESIS, TORN_WRITE_SUFFIX};
 use oxidepm_core::{Error, Paths, Tier};
@@ -406,9 +406,14 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
+/// Format an instant as an audit log timestamp: `2026-11-02T09:14:07.512Z`.
+pub fn format_ts(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
 /// The current time as the log writes it: `2026-11-02T09:14:07.512Z`.
 pub fn now_ts() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    format_ts(Utc::now())
 }
 
 impl Record {

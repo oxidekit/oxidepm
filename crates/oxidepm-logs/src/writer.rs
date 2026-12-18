@@ -100,8 +100,7 @@ impl LogWriter {
     /// Used by capture, which flushes once per batch of lines instead of
     /// once per line. Call `flush` to make the data visible to readers.
     pub fn append_line(&mut self, line: &str) -> Result<()> {
-        let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S%.3f");
-        let formatted = format!("[{}] {}\n", timestamp, line);
+        let formatted = format_log_line(Utc::now(), line);
         let bytes = formatted.as_bytes();
 
         self.writer.write_all(bytes)?;
@@ -1443,10 +1442,46 @@ mod tests {
     }
 }
 
+/// Format one log line with its UTC millisecond prefix.
+fn format_log_line(at: DateTime<Utc>, line: &str) -> String {
+    let timestamp = at.format("%Y-%m-%d %H:%M:%S%.3f");
+    format!("[{}] {}\n", timestamp, line)
+}
+
 #[cfg(test)]
 mod line_prefix_tests {
     use super::*;
     use tempfile::TempDir;
+
+    type Time = DateTime<Utc>;
+
+    fn at(secs: i64, nanos: u32) -> Time {
+        DateTime::from_timestamp(secs, nanos).unwrap()
+    }
+
+    /// 2026-12-10T12:34:56Z
+    const BASE: i64 = 1_796_906_096;
+
+    #[test]
+    fn line_prefix_formats_fixed_instants_to_the_millisecond() {
+        for ((secs, nanos), want) in [
+            ((BASE, 0), "[2026-12-10 12:34:56.000] ready\n"),
+            ((BASE, 1_000), "[2026-12-10 12:34:56.000] ready\n"),
+            ((BASE, 100_000), "[2026-12-10 12:34:56.000] ready\n"),
+            ((BASE, 120_000_000), "[2026-12-10 12:34:56.120] ready\n"),
+            ((BASE, 123_400_000), "[2026-12-10 12:34:56.123] ready\n"),
+            ((BASE, 123_456_780), "[2026-12-10 12:34:56.123] ready\n"),
+            ((BASE, 123_456_789), "[2026-12-10 12:34:56.123] ready\n"),
+            ((BASE, 999_999_999), "[2026-12-10 12:34:56.999] ready\n"),
+            ((0, 0), "[1970-01-01 00:00:00.000] ready\n"),
+            (
+                (4_102_444_799, 500_000_000),
+                "[2099-12-31 23:59:59.500] ready\n",
+            ),
+        ] {
+            assert_eq!(format_log_line(at(secs, nanos), "ready"), want);
+        }
+    }
 
     /// `[YYYY-MM-DD HH:MM:SS.fff] ` with exactly three fraction digits, also when they are zero.
     fn has_time_prefix(line: &str) -> bool {

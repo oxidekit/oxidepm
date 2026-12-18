@@ -171,6 +171,71 @@ fn index_times_serialise_with_z_and_the_shortest_si_fraction() {
 }
 
 #[test]
+fn pretty_index_json_and_signed_comment_are_pinned_byte_for_byte() {
+    let mut idx = index(at(BASE, 0), at(BASE + 90 * 86_400, 0));
+    idx.sequence = 5;
+    idx.adapters.push(IndexAdapter {
+        name: "check".into(),
+        kind: Kind::Service,
+        tags: vec!["dev".into()],
+        summary: "Checks".into(),
+        description: String::new(),
+        releases: vec![release(day(2026, 12, 10))],
+    });
+    let mut body = serde_json::to_vec_pretty(&idx).unwrap();
+    body.push(b'\n');
+    let expected = format!(
+        concat!(
+            "{{\n",
+            "  \"schema\": 1,\n",
+            "  \"sequence\": 5,\n",
+            "  \"generated\": \"2026-12-10T12:34:56Z\",\n",
+            "  \"expires\": \"2027-03-10T12:34:56Z\",\n",
+            "  \"revoked\": [],\n",
+            "  \"adapters\": [\n",
+            "    {{\n",
+            "      \"name\": \"check\",\n",
+            "      \"kind\": \"service\",\n",
+            "      \"tags\": [\n",
+            "        \"dev\"\n",
+            "      ],\n",
+            "      \"summary\": \"Checks\",\n",
+            "      \"description\": \"\",\n",
+            "      \"releases\": [\n",
+            "        {{\n",
+            "          \"version\": \"1.0.0\",\n",
+            "          \"released\": \"2026-12-10\",\n",
+            "          \"min_daemon\": \"0.1.0\",\n",
+            "          \"protocol\": [\n",
+            "            1\n",
+            "          ],\n",
+            "          \"yanked\": false,\n",
+            "          \"yank_reason\": null,\n",
+            "          \"artifacts\": {{\n",
+            "            \"x86_64-unknown-linux-gnu\": {{\n",
+            "              \"url\": \"https://example.invalid/check-1.0.0.tar.gz\",\n",
+            "              \"size\": 1,\n",
+            "              \"sha256\": \"{zero}\",\n",
+            "              \"exe_sha256\": \"{one}\"\n",
+            "            }}\n",
+            "          }}\n",
+            "        }}\n",
+            "      ]\n",
+            "    }}\n",
+            "  ]\n",
+            "}}\n",
+        ),
+        zero = "0".repeat(64),
+        one = "1".repeat(64),
+    );
+    assert_eq!(String::from_utf8(body).unwrap(), expected);
+    assert_eq!(
+        trusted_comment_for(&idx),
+        "index sequence=5 generated=2026-12-10T12:34:56Z"
+    );
+}
+
+#[test]
 fn release_dates_serialise_as_year_month_day() {
     for (date, want) in [
         (day(2026, 12, 10), "2026-12-10"),

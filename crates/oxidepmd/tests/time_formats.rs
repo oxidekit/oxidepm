@@ -11,7 +11,7 @@ use common::daemon::DaemonProc;
 use oxidepm_core::{AppSpec, Runtime};
 use oxidepm_db::{AppHold, NewHold};
 use oxidepmd::adapters::events::{adapter_params, AdapterEvent};
-use oxidepmd::audit::{now_ts, HoldAudit};
+use oxidepmd::audit::{format_ts, now_ts, HoldAudit};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -63,6 +63,20 @@ fn audit_lines_are_stamped_to_the_millisecond() {
     assert!(is_utc_text("2026-11-02T09:14:07.000Z", 3));
     assert!(!is_utc_text("2026-11-02T09:14:07Z", 3));
     assert!(!is_utc_text("2026-11-02T09:14:07.512000Z", 3));
+    for ((secs, nanos), want) in [
+        ((BASE, 0), "2026-12-10T12:34:56.000Z"),
+        ((BASE, 1_000), "2026-12-10T12:34:56.000Z"),
+        ((BASE, 100_000), "2026-12-10T12:34:56.000Z"),
+        ((BASE, 120_000_000), "2026-12-10T12:34:56.120Z"),
+        ((BASE, 123_400_000), "2026-12-10T12:34:56.123Z"),
+        ((BASE, 123_456_780), "2026-12-10T12:34:56.123Z"),
+        ((BASE, 123_456_789), "2026-12-10T12:34:56.123Z"),
+        ((BASE, 999_999_999), "2026-12-10T12:34:56.999Z"),
+        ((0, 0), "1970-01-01T00:00:00.000Z"),
+        ((4_102_444_799, 500_000_000), "2099-12-31T23:59:59.500Z"),
+    ] {
+        assert_eq!(format_ts(at(secs, nanos)), want);
+    }
 }
 
 #[test]

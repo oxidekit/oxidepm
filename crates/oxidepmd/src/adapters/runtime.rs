@@ -619,7 +619,7 @@ impl AdapterRunner {
             exe_sha256: self.entry.exe_sha256().to_string(),
             had_steps,
             plan_json: serde_json::to_string(saved).unwrap_or_default(),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: format_plan_created_at(chrono::Utc::now()),
         };
         if let Err(e) = store.repo().put_plan(&row).await {
             warn!("Could not store the launch plan of {}: {e}", spec.name);
@@ -996,6 +996,45 @@ mod tests {
             Error::Internal(s()),
         ] {
             assert!(!is_outage(&e), "{e:?}");
+        }
+    }
+}
+
+fn format_plan_created_at(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339()
+}
+
+#[cfg(test)]
+mod plan_time_tests {
+    use super::format_plan_created_at;
+
+    type Time = chrono::DateTime<chrono::Utc>;
+
+    fn at(secs: i64, nanos: u32) -> Time {
+        chrono::DateTime::from_timestamp(secs, nanos).unwrap()
+    }
+
+    /// 2026-12-10T12:34:56Z
+    const BASE: i64 = 1_796_906_096;
+
+    #[test]
+    fn stored_plan_created_at_formats_fixed_instants_with_plus_zero_offset() {
+        for ((secs, nanos), want) in [
+            ((BASE, 0), "2026-12-10T12:34:56+00:00"),
+            ((BASE, 1_000), "2026-12-10T12:34:56.000001+00:00"),
+            ((BASE, 100_000), "2026-12-10T12:34:56.000100+00:00"),
+            ((BASE, 120_000_000), "2026-12-10T12:34:56.120+00:00"),
+            ((BASE, 123_400_000), "2026-12-10T12:34:56.123400+00:00"),
+            ((BASE, 123_456_780), "2026-12-10T12:34:56.123456780+00:00"),
+            ((BASE, 123_456_789), "2026-12-10T12:34:56.123456789+00:00"),
+            ((BASE, 999_999_999), "2026-12-10T12:34:56.999999999+00:00"),
+            ((0, 0), "1970-01-01T00:00:00+00:00"),
+            (
+                (4_102_444_799, 500_000_000),
+                "2099-12-31T23:59:59.500+00:00",
+            ),
+        ] {
+            assert_eq!(format_plan_created_at(at(secs, nanos)), want);
         }
     }
 }

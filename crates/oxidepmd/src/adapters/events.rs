@@ -800,7 +800,7 @@ impl EventHub {
                 }
                 .into(),
                 family: FAMILY_APPROVAL.into(),
-                at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                at: rfc3339(Utc::now()),
                 app: None,
                 data,
                 options: None,
@@ -863,6 +863,38 @@ impl EventSink for AdapterEventSink {
     fn on_event(&self, ev: &LifecycleEvent) {
         if let Some(hub) = self.hub.get() {
             hub.publish_lifecycle(ev);
+        }
+    }
+}
+
+#[cfg(test)]
+mod event_time_tests {
+    use super::{rfc3339, DateTime, Utc};
+
+    type Time = DateTime<Utc>;
+
+    fn at(secs: i64, nanos: u32) -> Time {
+        DateTime::from_timestamp(secs, nanos).unwrap()
+    }
+
+    /// 2026-12-10T12:34:56Z
+    const BASE: i64 = 1_796_906_096;
+
+    #[test]
+    fn event_timestamps_format_fixed_instants_to_the_millisecond() {
+        for ((secs, nanos), want) in [
+            ((BASE, 0), "2026-12-10T12:34:56.000Z"),
+            ((BASE, 1_000), "2026-12-10T12:34:56.000Z"),
+            ((BASE, 100_000), "2026-12-10T12:34:56.000Z"),
+            ((BASE, 120_000_000), "2026-12-10T12:34:56.120Z"),
+            ((BASE, 123_400_000), "2026-12-10T12:34:56.123Z"),
+            ((BASE, 123_456_780), "2026-12-10T12:34:56.123Z"),
+            ((BASE, 123_456_789), "2026-12-10T12:34:56.123Z"),
+            ((BASE, 999_999_999), "2026-12-10T12:34:56.999Z"),
+            ((0, 0), "1970-01-01T00:00:00.000Z"),
+            ((4_102_444_799, 500_000_000), "2099-12-31T23:59:59.500Z"),
+        ] {
+            assert_eq!(rfc3339(at(secs, nanos)), want);
         }
     }
 }

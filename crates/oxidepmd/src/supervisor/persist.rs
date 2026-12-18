@@ -13,7 +13,7 @@
 //! every entry on its own, so one bad entry never hides the others. A bare JSON array (the
 //! format of earlier releases) is refused, never parsed leniently.
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_core::{AppSpec, Error, Paths, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -33,12 +33,16 @@ pub enum SavedEntry {
     },
 }
 
+fn format_saved_at(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
 /// Write the saved file for `specs` (atomic, owner-only, version 1).
 pub fn write_saved(paths: &Paths, specs: &[AppSpec]) -> Result<usize> {
     let path = paths.saved();
     let document = json!({
         "version": SAVED_VERSION,
-        "saved_at": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        "saved_at": format_saved_at(Utc::now()),
         "apps": specs,
     });
     write_atomic(
@@ -243,6 +247,30 @@ mod tests {
 #[cfg(test)]
 mod saved_at_tests {
     use super::*;
+
+    type Time = DateTime<Utc>;
+
+    fn at(secs: i64, nanos: u32) -> Time {
+        DateTime::from_timestamp(secs, nanos).unwrap()
+    }
+
+    /// 2026-12-10T12:34:56Z
+    const BASE: i64 = 1_796_906_096;
+
+    #[test]
+    fn saved_at_formats_fixed_instants_as_whole_utc_seconds() {
+        for ((secs, nanos), want) in [
+            ((BASE, 0), "2026-12-10T12:34:56Z"),
+            ((BASE, 1_000), "2026-12-10T12:34:56Z"),
+            ((BASE, 120_000_000), "2026-12-10T12:34:56Z"),
+            ((BASE, 123_400_000), "2026-12-10T12:34:56Z"),
+            ((BASE, 999_999_999), "2026-12-10T12:34:56Z"),
+            ((0, 0), "1970-01-01T00:00:00Z"),
+            ((4_102_444_799, 500_000_000), "2099-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(format_saved_at(at(secs, nanos)), want);
+        }
+    }
 
     /// `YYYY-MM-DDTHH:MM:SSZ`: whole seconds, no fraction.
     fn is_whole_second_z(text: &str) -> bool {

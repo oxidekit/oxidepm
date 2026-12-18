@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use nix::errno::Errno;
 use nix::fcntl::{openat, OFlag};
 use nix::sys::stat::Mode;
@@ -297,8 +297,12 @@ mod housekeeping_tests {
 
 // ---- small helpers ---------------------------------------------------------------------------
 
+fn format_install_time(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
 pub(super) fn now_text() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+    format_install_time(Utc::now())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -2306,7 +2310,31 @@ impl AdapterHost {
 
 #[cfg(test)]
 mod now_text_tests {
-    use super::now_text;
+    use super::{format_install_time, now_text, DateTime, Utc};
+
+    type Time = DateTime<Utc>;
+
+    fn at(secs: i64, nanos: u32) -> Time {
+        DateTime::from_timestamp(secs, nanos).unwrap()
+    }
+
+    /// 2026-12-10T12:34:56Z
+    const BASE: i64 = 1_796_906_096;
+
+    #[test]
+    fn install_times_format_fixed_instants_as_whole_utc_seconds() {
+        for ((secs, nanos), want) in [
+            ((BASE, 0), "2026-12-10T12:34:56Z"),
+            ((BASE, 1_000), "2026-12-10T12:34:56Z"),
+            ((BASE, 120_000_000), "2026-12-10T12:34:56Z"),
+            ((BASE, 123_400_000), "2026-12-10T12:34:56Z"),
+            ((BASE, 999_999_999), "2026-12-10T12:34:56Z"),
+            ((0, 0), "1970-01-01T00:00:00Z"),
+            ((4_102_444_799, 500_000_000), "2099-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(format_install_time(at(secs, nanos)), want);
+        }
+    }
 
     #[test]
     fn install_times_are_whole_utc_seconds() {
