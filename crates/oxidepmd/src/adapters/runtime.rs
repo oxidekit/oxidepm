@@ -619,7 +619,7 @@ impl AdapterRunner {
             exe_sha256: self.entry.exe_sha256().to_string(),
             had_steps,
             plan_json: serde_json::to_string(saved).unwrap_or_default(),
-            created_at: format_plan_created_at(chrono::Utc::now()),
+            created_at: format_plan_created_at(oxidepm_time::Timestamp::now()),
         };
         if let Err(e) = store.repo().put_plan(&row).await {
             warn!("Could not store the launch plan of {}: {e}", spec.name);
@@ -1000,18 +1000,18 @@ mod tests {
     }
 }
 
-fn format_plan_created_at(at: chrono::DateTime<chrono::Utc>) -> String {
-    at.to_rfc3339()
+fn format_plan_created_at(at: oxidepm_time::Timestamp) -> String {
+    at.rfc3339_plus00()
 }
 
 #[cfg(test)]
 mod plan_time_tests {
     use super::format_plan_created_at;
 
-    type Time = chrono::DateTime<chrono::Utc>;
+    type Time = oxidepm_time::Timestamp;
 
     fn at(secs: i64, nanos: u32) -> Time {
-        chrono::DateTime::from_timestamp(secs, nanos).unwrap()
+        oxidepm_time::Timestamp::from_unix(secs, nanos).unwrap()
     }
 
     /// 2026-12-10T12:34:56Z

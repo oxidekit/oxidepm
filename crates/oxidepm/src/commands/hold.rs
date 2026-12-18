@@ -1,19 +1,19 @@
 //! Change admission for an existing app.
 
 use anyhow::{bail, Context, Result};
-use chrono::{DateTime, TimeDelta, Utc};
 use oxidepm_core::Selector;
 use oxidepm_ipc::{Request, Response};
+use oxidepm_time::{SignedDuration, Timestamp};
 
 use crate::output::print_success;
 
-fn format_hold_expiry(now: DateTime<Utc>, seconds: u64) -> Result<String> {
+fn format_hold_expiry(now: Timestamp, seconds: u64) -> Result<String> {
     i64::try_from(seconds)
         .ok()
-        .and_then(TimeDelta::try_seconds)
-        .and_then(|delta| now.checked_add_signed(delta))
+        .map(SignedDuration::from_secs)
+        .and_then(|delta| now.checked_add(delta))
         .context("hold duration is too large")
-        .map(|at| at.to_rfc3339())
+        .map(|at| at.rfc3339_plus00())
 }
 
 pub async fn set(
@@ -22,7 +22,7 @@ pub async fn set(
     duration: Option<u64>,
     allow_crash_restarts: bool,
 ) -> Result<()> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let expires = duration
         .map(|seconds| format_hold_expiry(now, seconds))
         .transpose()?;
@@ -59,12 +59,12 @@ async fn send(request: Request) -> Result<()> {
 
 #[cfg(test)]
 mod hold_expiry_tests {
-    use super::{format_hold_expiry, DateTime, Utc};
+    use super::{format_hold_expiry, Timestamp};
 
-    type Time = DateTime<Utc>;
+    type Time = Timestamp;
 
     fn at(secs: i64, nanos: u32) -> Time {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+        Timestamp::from_unix(secs, nanos).unwrap()
     }
 
     /// 2026-12-10T12:34:56Z

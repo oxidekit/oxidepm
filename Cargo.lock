@@ -1612,9 +1612,9 @@ dependencies = [
 name = "oxidepm-health"
 version = "0.6.0"
 dependencies = [
- "chrono",
  "oxidepm-core",
  "oxidepm-runtime",
+ "oxidepm-time",
  "rustls",
  "tokio",
  "tokio-rustls",

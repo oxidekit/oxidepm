@@ -13,8 +13,8 @@
 //! every entry on its own, so one bad entry never hides the others. A bare JSON array (the
 //! format of earlier releases) is refused, never parsed leniently.
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use oxidepm_core::{AppSpec, Error, Paths, Result};
+use oxidepm_time::{Precision, Timestamp};
 use serde_json::{json, Value};
 use std::path::Path;
 use tracing::info;
@@ -33,8 +33,8 @@ pub enum SavedEntry {
     },
 }
 
-fn format_saved_at(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn format_saved_at(at: Timestamp) -> String {
+    at.rfc3339(Precision::Secs)
 }
 
 /// Write the saved file for `specs` (atomic, owner-only, version 1).
@@ -42,7 +42,7 @@ pub fn write_saved(paths: &Paths, specs: &[AppSpec]) -> Result<usize> {
     let path = paths.saved();
     let document = json!({
         "version": SAVED_VERSION,
-        "saved_at": format_saved_at(Utc::now()),
+        "saved_at": format_saved_at(Timestamp::now()),
         "apps": specs,
     });
     write_atomic(
@@ -248,10 +248,10 @@ mod tests {
 mod saved_at_tests {
     use super::*;
 
-    type Time = DateTime<Utc>;
+    type Time = Timestamp;
 
     fn at(secs: i64, nanos: u32) -> Time {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+        Timestamp::from_unix(secs, nanos).unwrap()
     }
 
     /// 2026-12-10T12:34:56Z

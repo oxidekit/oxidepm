@@ -977,7 +977,7 @@ fn hold_and_release_send_one_named_request_each() {
         Request::SetHold { .. } | Request::ClearHold { .. } => Some(Response::ok("Done")),
         _ => None,
     });
-    let before = chrono::Utc::now();
+    let before = oxidepm_time::Timestamp::now();
     home.cmd()
         .args([
             "hold",
@@ -1004,9 +1004,9 @@ fn hold_and_release_send_one_named_request_each() {
     assert_eq!(app, &Selector::ByName("web".into()));
     assert_eq!(reason, "Maintenance");
     assert!(!gate_crash_restarts);
-    let at: chrono::DateTime<chrono::Utc> = expires.as_deref().unwrap().parse().unwrap();
-    assert!((before + chrono::TimeDelta::minutes(30)
-        ..=chrono::Utc::now() + chrono::TimeDelta::minutes(30))
+    let at: oxidepm_time::Timestamp = expires.as_deref().unwrap().parse().unwrap();
+    assert!((before + oxidepm_time::SignedDuration::from_mins(30)
+        ..=oxidepm_time::Timestamp::now() + oxidepm_time::SignedDuration::from_mins(30))
         .contains(&at));
     assert_eq!(released, &Selector::ById(42));
 }

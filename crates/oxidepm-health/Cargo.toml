@@ -14,4 +14,4 @@ tokio-rustls = { workspace = true }
 rustls = { workspace = true }
 webpki-roots = { workspace = true }
 tracing = { workspace = true }
-chrono = { workspace = true }
+oxidepm-time = { workspace = true }

@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use nix::errno::Errno;
 use nix::fcntl::{openat, OFlag};
 use nix::sys::stat::Mode;
@@ -42,6 +41,7 @@ use oxidepm_ipc::{
     AdapterInfo, AdapterReply, AdapterRequest, EnableArgs, InstallArgs, PlannedItem,
 };
 use oxidepm_sandbox::{enforce_name, EnforcedRecord, Profile, ProfileInput};
+use oxidepm_time::{Precision, Timestamp};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tracing::warn;
@@ -297,12 +297,12 @@ mod housekeeping_tests {
 
 // ---- small helpers ---------------------------------------------------------------------------
 
-fn format_install_time(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn format_install_time(at: Timestamp) -> String {
+    at.rfc3339(Precision::Secs)
 }
 
 pub(super) fn now_text() -> String {
-    format_install_time(Utc::now())
+    format_install_time(Timestamp::now())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -2310,12 +2310,12 @@ impl AdapterHost {
 
 #[cfg(test)]
 mod now_text_tests {
-    use super::{format_install_time, now_text, DateTime, Utc};
+    use super::{format_install_time, now_text, Timestamp};
 
-    type Time = DateTime<Utc>;
+    type Time = Timestamp;
 
     fn at(secs: i64, nanos: u32) -> Time {
-        DateTime::from_timestamp(secs, nanos).unwrap()
+        Timestamp::from_unix(secs, nanos).unwrap()
     }
 
     /// 2026-12-10T12:34:56Z

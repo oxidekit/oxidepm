@@ -6,11 +6,11 @@
 
 mod http;
 
-use chrono::{DateTime, Utc};
 use oxidepm_core::HealthCheck;
 use oxidepm_runtime::{
     run_script, script_base_env, ChildEnv, ScriptGroupCleanup, ScriptOutcome, ScriptSpec,
 };
+use oxidepm_time::Timestamp;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -21,7 +21,7 @@ use tracing::{debug, warn};
 #[derive(Debug, Clone)]
 pub struct HealthCheckResult {
     pub healthy: bool,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub duration_ms: u64,
     pub message: Option<String>,
 }
@@ -30,7 +30,7 @@ impl HealthCheckResult {
     pub fn healthy(duration_ms: u64) -> Self {
         Self {
             healthy: true,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             duration_ms,
             message: None,
         }
@@ -39,7 +39,7 @@ impl HealthCheckResult {
     pub fn unhealthy(duration_ms: u64, message: impl Into<String>) -> Self {
         Self {
             healthy: false,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             duration_ms,
             message: Some(message.into()),
         }
