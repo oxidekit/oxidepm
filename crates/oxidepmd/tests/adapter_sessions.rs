@@ -506,14 +506,17 @@ async fn session_socket_is_private_and_its_path_is_short() {
     let offer = rig.open();
     use std::os::unix::fs::PermissionsExt;
     let socket = Path::new(&offer.socket);
+    let sessions_dir = socket.parent().unwrap();
     assert!(offer.socket.len() < 100, "{}", offer.socket);
-    assert_eq!(socket.parent().unwrap(), rig.sessions_dir());
+    if rig.sessions_dir().as_os_str().len() + "/12345678.sock".len() < 100 {
+        assert_eq!(sessions_dir, rig.sessions_dir());
+    }
     assert_eq!(
         std::fs::metadata(socket).unwrap().permissions().mode() & 0o777,
         0o600
     );
     assert_eq!(
-        std::fs::metadata(rig.sessions_dir())
+        std::fs::metadata(sessions_dir)
             .unwrap()
             .permissions()
             .mode()
@@ -1235,10 +1238,11 @@ async fn stale_session_sockets_are_removed_when_the_daemon_starts() {
     let rig = Rig::new(Setup::new(json!([])));
     let offer = rig.open();
     assert!(Path::new(&offer.socket).exists());
-    let (kit, home) = (&rig.kit, rig.kit.home.clone());
+    let sessions_dir = Path::new(&offer.socket).parent().unwrap().to_path_buf();
+    let kit = &rig.kit;
     drop(rig.daemon);
     // the daemon is gone; what it left behind stays until the next one starts
-    let stale = home.join("adapters").join("sessions").join("deadbeef.sock");
+    let stale = sessions_dir.join("deadbeef.sock");
     std::fs::write(&stale, b"").unwrap();
     let daemon = kit.daemon();
     assert!(

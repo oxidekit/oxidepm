@@ -958,9 +958,19 @@ mod tests {
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
     }
 
+    /// Keep unit-test runtime directories short enough for Unix socket path limits even when
+    /// `TMPDIR` is a deep directory.
+    fn short_tempdir() -> tempfile::TempDir {
+        if std::env::temp_dir().as_os_str().len() <= 45 {
+            tempfile::tempdir().unwrap()
+        } else {
+            tempfile::tempdir_in("/var/tmp").unwrap()
+        }
+    }
+
     #[test]
     fn a_short_home_keeps_its_sockets_and_a_deep_one_moves_them_to_the_runtime_directory() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = short_tempdir();
         let short = Paths::new(dir.path().join("h"));
         let runtime = dir.path().join("run");
         std::fs::create_dir(&runtime).unwrap();
@@ -992,7 +1002,7 @@ mod tests {
     #[test]
     fn a_fallback_directory_that_is_not_private_is_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = short_tempdir();
         let runtime = dir.path().join("run");
         std::fs::create_dir(&runtime).unwrap();
         let mut deep = dir.path().to_path_buf();
@@ -1010,7 +1020,7 @@ mod tests {
 
     #[test]
     fn old_session_sockets_are_removed_at_start() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = short_tempdir();
         let paths = Paths::new(dir.path().join("h"));
         let sessions = session_dir(&paths, None).unwrap();
         std::fs::write(sessions.join("deadbeef.sock"), b"").unwrap();
@@ -1021,7 +1031,7 @@ mod tests {
     #[test]
     fn clean_sessions_refuses_symlinks_and_non_private_fallback_dirs() {
         use std::os::unix::fs::{symlink, PermissionsExt};
-        let dir = tempfile::tempdir().unwrap();
+        let dir = short_tempdir();
         let runtime = dir.path().join("run");
         std::fs::create_dir(&runtime).unwrap();
         let mut deep = dir.path().to_path_buf();
